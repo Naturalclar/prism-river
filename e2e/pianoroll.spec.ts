@@ -154,7 +154,8 @@ test("最新のノート列を移調し、再編集・復元後も同じWAVに�
   await page.getByRole("button", { name: "ピアノロールを閉じる" }).click();
   await page.getByRole("button", { name: "打ち込み 1 の移調・テンポ" }).click();
   await page.getByTestId("stretch-pitch").press("End");
-  await expect(page.getByTestId("stretch-pitch-val")).toHaveText("+12 半音");
+  await page.getByRole("button", { name: "このキーを適用" }).click();
+  await expect(page.locator(".pitch-controls [role=status]")).toContainText("適用中 +12 半音");
   const first = await exportMix(page);
   expect(wavWindowPeak(first, 0, 0.2)).toBeGreaterThan(1000);
   const hz = wavWindowHz(first, 0.03, 0.18);
@@ -212,6 +213,7 @@ test("移調中の編集は順に反映し、再計算失敗後も元の音か�
     };
   });
   await page.getByTestId("stretch-pitch").press("End");
+  await page.getByRole("button", { name: "このキーを適用" }).click();
   await page.getByTestId("roll-60-8").click();
   await expect(page.getByTestId("log")).toContainText("再計算失敗");
   await expect(page.getByTestId("roll-60-8")).toHaveAttribute("aria-pressed", "false");

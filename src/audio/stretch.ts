@@ -1,5 +1,15 @@
 import type { StretchParams } from "../lib/stretch";
 
+export function slicePhrase(ctx: BaseAudioContext, source: AudioBuffer, start: number, seconds: number) {
+  const first = Math.min(source.length - 1, Math.max(0, Math.round(start * source.sampleRate)));
+  const frames = Math.min(source.length - first, Math.max(1, Math.round(seconds * source.sampleRate)));
+  const clip = ctx.createBuffer(source.numberOfChannels, frames, source.sampleRate);
+  for (let ch = 0; ch < source.numberOfChannels; ch++) {
+    source.copyFromChannel(clip.getChannelData(ch), ch, first);
+  }
+  return clip;
+}
+
 /**
  * AudioBuffer に Worker でタイムストレッチをかけて、新しい AudioBuffer を返す（#25）。
  *

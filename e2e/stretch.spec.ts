@@ -61,13 +61,10 @@ test("ピッチだけ +12半音 上げると尺は変わらず高さが倍にな
   await load(page, [makeTone("up.wav", 220, 3)]);
   await openPanel(page, "up");
 
-  await page.getByTestId("stretch-pitch").evaluate((el) => {
-    const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
-    set?.call(el, "12");
-    el.dispatchEvent(new Event("change", { bubbles: true }));
-  });
+  await page.getByTestId("stretch-pitch").press("End");
+  await page.getByRole("button", { name: "このキーを適用" }).click();
   await expect(page.getByTestId("log")).toContainText("ピッチ +12半音", { timeout: 30_000 });
-  await expect(page.getByTestId("stretch-pitch-val")).toHaveText("+12 半音");
+  await expect(page.locator(".pitch-controls [role=status]")).toContainText("適用中 +12 半音");
   /* 尺は動かない。 */
   await expect(page.locator(".clock i")).toHaveText("/ 00:03.00");
 
@@ -137,14 +134,16 @@ test("複製したトラックは元音源から掛け直し、保存後も移�
   await expect(page.getByTestId("stretch-tempo-val")).toHaveText("0.50x");
   const pitch = page.getByTestId("stretch-pitch");
   await pitch.press("End");
-  await expect(page.getByTestId("stretch-pitch-val")).toHaveText("+12 半音");
+  await page.getByRole("button", { name: "このキーを適用" }).click();
+  await expect(page.locator(".pitch-controls [role=status]")).toContainText("適用中 +12 半音");
   await page.getByTestId("track-head").first().click({ button: "right" });
   await page.getByRole("menuitem", { name: "複製" }).click();
   await page.getByRole("button", { name: "source のコピー をソロ" }).click();
-  await expect(page.getByTestId("stretch-pitch-val")).toHaveText("+12 半音");
+  await expect(page.locator(".pitch-controls [role=status]")).toContainText("適用中 +12 半音");
   await expect(page.getByTestId("stretch-tempo-val")).toHaveText("0.50x");
   await pitch.press("ArrowLeft");
-  await expect(page.getByTestId("stretch-pitch-val")).toHaveText("+11 半音");
+  await page.getByRole("button", { name: "このキーを適用" }).click();
+  await expect(page.locator(".pitch-controls [role=status]")).toContainText("適用中 +11 半音");
   const hz = wavWindowHz(await exportWav(page), 3.5, 4.5);
   expect(hz).toBeGreaterThan(400);
   expect(hz).toBeLessThan(430);
@@ -153,14 +152,60 @@ test("複製したトラックは元音源から掛け直し、保存後も移�
   await page.reload();
   await expect(page.getByTestId("track-head")).toHaveCount(2);
   await openPanel(page, "source のコピー");
-  await expect(page.getByTestId("stretch-pitch-val")).toHaveText("+11 半音");
+  await expect(page.locator(".pitch-controls [role=status]")).toContainText("適用中 +11 半音");
   expect(wavWindowHz(await exportWav(page), 3.5, 4.5)).toBe(hz);
   await openPanel(page, "source");
-  await expect(page.getByTestId("stretch-pitch-val")).toHaveText("+12 半音");
+  await expect(page.locator(".pitch-controls [role=status]")).toContainText("適用中 +12 半音");
   await expect(page.getByRole("button", { name: "source の移調・テンポ", exact: true })).toHaveText("移調 +12");
   await page.getByRole("button", { name: "移調を0に戻す" }).click();
-  await expect(page.getByTestId("stretch-pitch-val")).toHaveText("±0 半音");
+  await page.getByRole("button", { name: "このキーを適用" }).click();
+  await expect(page.locator(".pitch-controls [role=status]")).toContainText("適用中 ±0 半音");
   await expect(page.getByTestId("stretch-tempo-val")).toHaveText("0.50x");
   await openPanel(page, "source のコピー");
-  await expect(page.getByTestId("stretch-pitch-val")).toHaveText("+11 半音");
+  await expect(page.locator(".pitch-controls [role=status]")).toContainText("適用中 +11 半音");
+});
+
+test("半音ボタンは短い区間だけを試聴し、採用時に全尺を変換する", async ({ page }) => {
+  await load(page, [makeTone("phrase.wav", 220, 12)]);
+  await openPanel(page, "phrase");
+  await page.evaluate(() => {
+    const send = Worker.prototype.postMessage;
+    Worker.prototype.postMessage = function(data, transfer) {
+      if (data.params) {
+        const seconds = data.channels[0].length / data.sampleRate;
+        document.body.dataset.pitchJobs = (document.body.dataset.pitchJobs ?? "") + `/${data.params.semitones}@${seconds}`;
+      }
+      Reflect.apply(send, this, [data, transfer]);
+    };
+  });
+  const up = page.getByRole("button", { name: "1半音上げる" });
+  await up.dblclick();
+  await expect(page.getByTestId("stretch-pitch-val")).toHaveText("+2 半音");
+  const status = page.locator(".pitch-controls [role=status]");
+  await expect(status).toContainText("適用中 ±0 半音 ・ 試聴中 +2 半音");
+  await expect(page.locator("body")).toHaveAttribute("data-pitch-jobs", "/2@5");
+  await page.getByRole("button", { name: "適用済みの音を聴く" }).click();
+  await expect(status).toContainText("適用済みの音を試聴中");
+  await page.getByRole("button", { name: "ストレッチを閉じる" }).click();
+  await openPanel(page, "phrase");
+  await expect(page.getByTestId("stretch-pitch-val")).toHaveText("±0 半音");
+  await up.click();
+  await page.getByRole("button", { name: "このキーを適用" }).click();
+  await expect(status).toContainText("適用中 +1 半音");
+  await expect(page.locator("body")).toHaveAttribute("data-pitch-jobs", /\/1@12$/);
+});
+
+test("移調試聴中にFXパネルを開閉しても比較操作は移調側に残る", async ({ page }) => {
+  await load(page, [makeTone("phrase.wav", 220, 2)]);
+  await openPanel(page, "phrase");
+  await page.getByRole("button", { name: "1半音上げる" }).click();
+  const status = page.locator(".pitch-controls [role=status]");
+  await expect(status).toContainText("試聴中 +1 半音");
+  await page.getByRole("button", { name: /のエフェクト$/ }).click();
+  await expect(page.getByTestId("fxpanel")).toBeVisible();
+  await expect(page.getByRole("button", { name: "B: FXあり" })).toHaveCount(0);
+  await page.getByRole("button", { name: "エフェクトを閉じる" }).click();
+  await expect(status).toContainText("試聴中 +1 半音");
+  await page.getByRole("button", { name: "適用済みの音を聴く" }).click();
+  await expect(status).toContainText("適用済みの音を試聴中");
 });
