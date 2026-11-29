@@ -252,7 +252,7 @@ input[type=range]::-moz-range-thumb{
 .pitch-stepper{display:flex; align-items:center; justify-content:space-between; gap:8px}
 .pitch-stepper strong{font-variant-numeric:tabular-nums}
 .pitch-stepper button{min-width:40px; min-height:32px}
-.pitch-controls .seg-row{flex-wrap:wrap}
+.pitch-controls .seg-row{display:grid; grid-template-columns:repeat(2,minmax(0,1fr))}
 .stretchpanel{left:auto; right:12px; width:262px; max-height:calc(100dvh - 72px); overflow:auto}
 .group-pitch{display:grid; gap:6px; font-size:12px}
 .group-pitch fieldset{max-height:8rem; overflow:auto; border:1px solid var(--line-strong)}

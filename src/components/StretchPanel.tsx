@@ -130,11 +130,13 @@ function PitchControls({ id, current, busy }: { id: string; current: StretchPara
     </div>
     <div className="seg-row">
       <button className="ghost" disabled={busy || value === current.semitones} onClick={apply}>このキーを適用</button>
-      {side && <button className="ghost" onClick={() => engine.stopTrackPitchPreview(id)}>試聴を停止</button>}
-      {!side && value !== current.semitones && <button className="ghost" disabled={busy} onClick={() => choose(value)}>もう一度試聴</button>}
-      {(side === "A" || side === "B") && <button className="ghost" onClick={() => engine.switchComparison(side === "A" ? "B" : "A")}>
-        {side === "B" ? "適用済みの音を聴く" : "候補を聴く"}
-      </button>}
+      <button className="ghost" disabled={busy} onClick={() => side ? engine.stopTrackPitchPreview(id) : choose(value)}>
+        {side ? "試聴を停止" : "候補を試聴"}
+      </button>
+      <button className="ghost" disabled={side !== "A" && side !== "B"}
+        onClick={() => engine.switchComparison(side === "A" ? "B" : "A")}>
+        {side === "A" ? "候補を聴く" : "適用済みの音を聴く"}
+      </button>
       <button className="ghost" disabled={busy || value === 0} onClick={() => choose(0)}>移調を0に戻す</button>
     </div>
   </div>;
