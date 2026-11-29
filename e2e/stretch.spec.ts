@@ -194,3 +194,18 @@ test("半音ボタンは短い区間だけを試聴し、採用時に全尺を�
   await expect(status).toContainText("適用中 +1 半音");
   await expect(page.locator("body")).toHaveAttribute("data-pitch-jobs", /\/1@12$/);
 });
+
+test("移調試聴中にFXパネルを開閉しても比較操作は移調側に残る", async ({ page }) => {
+  await load(page, [makeTone("phrase.wav", 220, 2)]);
+  await openPanel(page, "phrase");
+  await page.getByRole("button", { name: "1半音上げる" }).click();
+  const status = page.locator(".pitch-controls [role=status]");
+  await expect(status).toContainText("試聴中 +1 半音");
+  await page.getByRole("button", { name: /のエフェクト$/ }).click();
+  await expect(page.getByTestId("fxpanel")).toBeVisible();
+  await expect(page.getByRole("button", { name: "B: FXあり" })).toHaveCount(0);
+  await page.getByRole("button", { name: "エフェクトを閉じる" }).click();
+  await expect(status).toContainText("試聴中 +1 半音");
+  await page.getByRole("button", { name: "適用済みの音を聴く" }).click();
+  await expect(status).toContainText("適用済みの音を試聴中");
+});

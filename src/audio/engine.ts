@@ -125,7 +125,7 @@ export class Engine {
   private master: GainNode | null = null;
   private monitor: GainNode | null = null;
   private pitchPreview: AbortController | null = null;
-  private compare: Snapshot["compare"] = null;
+  private compare: Snapshot["fxComparison"] = null;
   private comparison: ReturnType<typeof playComparison> | null = null;
   private compareGeneration = 0;
   /** グループバス。トラックは pan → busGain → master。作成は audio() で。 */
@@ -279,7 +279,7 @@ export class Engine {
       message: this.message,
       hasRender: this.lastRender !== null,
       auditioning: this.auditionSrc !== null,
-      compare: this.compare,
+      fxComparison: this.listeningPlan === null ? this.compare : null,
       bouncing: this.bouncing,
       exporting: this.exporting,
       recording: this.rec !== null,
@@ -1593,7 +1593,7 @@ export class Engine {
   /* ── エフェクト ────────────────────────────────────────────────────── */
 
   toggleFxPanel(id: string): void {
-    this.cancelComparison();
+    if (this.listeningPlan === null) this.cancelComparison();
     this.fxId = this.fxId === id ? null : id;
     /* 開いたパネルと選択を食い違わせない（#79）。閉じるときは選択に触らない。 */
     if (this.fxId) this.selectedId = id;
@@ -2293,7 +2293,9 @@ export class Engine {
 
   async compareFx(id: string): Promise<void> {
     const range = this.loop;
-    if (!range || !this.find(id) || this.exporting || this.compare) return;
+    if (!range || !this.find(id) || this.exporting) return;
+    if (this.listeningPlan !== null) this.cancelComparison();
+    if (this.compare) return;
     const ctx = this.audio();
     this.halt();
     this.stopAudition();

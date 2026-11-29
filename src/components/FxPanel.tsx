@@ -47,7 +47,7 @@ export function FxPanel({ snap }: { snap: Snapshot }) {
       </div>
 
       <div className="fx-top">
-        {snap.compare === null ? (
+        {snap.fxComparison === null ? (
           <button disabled={!snap.loop || snap.exporting} onClick={() => void engine.compareFx(t.id)}
             title="ルーラーで比較する区間を指定">
             {snap.loop ? `FXをA/B比較（先頭から最大${MAX_COMPARE_SECONDS}秒）` : "A/B比較には範囲を選択"}
@@ -55,7 +55,7 @@ export function FxPanel({ snap }: { snap: Snapshot }) {
         ) : (
           <>
             {(["A", "B"] as const).map((side) => (
-              <button key={side} disabled={snap.compare === "preparing"} aria-pressed={snap.compare === side}
+              <button key={side} disabled={snap.fxComparison === "preparing"} aria-pressed={snap.fxComparison === side}
                 onClick={() => engine.switchComparison(side)}>{side === "A" ? "A: FXなし" : "B: FXあり"}</button>
             ))}
             <button onClick={() => engine.stopComparison()}>比較を停止</button>
