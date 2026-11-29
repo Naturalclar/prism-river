@@ -42,7 +42,7 @@ import { deliverBlob, deliverWav, recordToWebm, renderMix, webmSupported } from 
 import { EQ_HIGH_HZ, EQ_LOW_HZ, EQ_MID_HZ, connectRoom, makeBiquad, rms, scheduleFades } from "./graph";
 import { renderDrums } from "./drums";
 import { renderMidi } from "./midi";
-import { stretchInWorker } from "./stretch";
+import { slicePhrase, stretchInWorker } from "./stretch";
 import { decodeMidiRec, encodeMidiRec, songFromEvents } from "../lib/midirec";
 import { openMidiIn, type MidiInSession } from "./midiin";
 import { projectMetaOf } from "./project";
@@ -124,6 +124,7 @@ export class Engine {
   private ctx: AudioContext | null = null;
   private master: GainNode | null = null;
   private monitor: GainNode | null = null;
+  private pitchPreview: AbortController | null = null;
   private compare: Snapshot["compare"] = null;
   private comparison: ReturnType<typeof playComparison> | null = null;
   private compareGeneration = 0;
@@ -1769,6 +1770,49 @@ export class Engine {
     t.fadeOut = clamp(rescaleSeconds(t.fadeOut, from, to), 0, Math.max(0, eff - t.fadeIn));
   }
 
+  stopTrackPitchPreview(id: string): void {
+    if (this.listeningPlan === `track-pitch-${id}`) this.cancelComparison();
+  }
+
+  async previewTrackPitch(id: string, semitones: number): Promise<void> {
+    const track = this.find(id);
+    if (!track || this.exporting || this.stretching.has(id)) return;
+    this.cancelComparison();
+    this.halt();
+    this.stopAudition();
+    const ctx = this.audio();
+    const endOfClip = track.offset + track.trimEnd - track.trimStart;
+    const cursor = this.now();
+    const start = Math.max(track.offset, this.loop?.start ?? (cursor < endOfClip ? cursor : track.offset));
+    const end = Math.min(endOfClip, this.loop?.end ?? endOfClip, start + 5);
+    if (end - start < 1 / ctx.sampleRate) throw new Error("トラックと重なる試聴区間を選んでください。");
+
+    const controller = new AbortController();
+    this.pitchPreview = controller;
+    this.listeningPlan = `track-pitch-${id}`;
+    this.compare = "preparing";
+    this.emit();
+    try {
+      // Resume inside the input gesture. Coalesce repeated half-step changes before copying PCM.
+      await Promise.all([ctx.resume(), new Promise(resolve => setTimeout(resolve, 180))]);
+      controller.signal.throwIfAborted();
+      const local = track.trimStart + start - track.offset;
+      const original = slicePhrase(ctx, track.buf, local, end - start);
+      const params = normalizeStretch({ tempo: track.stretch?.tempo ?? 1, semitones });
+      const raw = slicePhrase(ctx, track.rawBuf, local * params.tempo, (end - start) * params.tempo);
+      const candidate = isIdentity(params) ? raw : (await stretchInWorker(ctx, raw, params, controller.signal)).buf;
+      controller.signal.throwIfAborted();
+      if (!this.monitor) return;
+      const gain = track.vol * this.masterVol * (track.bus ? this.busVol[track.bus] : 1);
+      this.comparison = playComparison(ctx, this.monitor, { buffers: [original, candidate], gains: [gain, gain] });
+      this.switchComparison("B");
+    } catch (error) {
+      if (controller.signal.aborted) return;
+      this.cancelComparison();
+      throw error;
+    }
+  }
+
   async previewGroupPitch(ids: string[], delta: number, signal: AbortSignal) {
     const revision = this.mixPlans.inspect().revision;
     const total = this.total();
@@ -2198,6 +2242,8 @@ export class Engine {
 
   private cancelComparison(): void {
     if (this.compare === null) return;
+    this.pitchPreview?.abort();
+    this.pitchPreview = null;
     this.compareGeneration++;
     this.listeningPlan = null;
     this.comparison?.stop();

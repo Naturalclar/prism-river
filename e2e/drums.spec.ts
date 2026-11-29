@@ -134,7 +134,8 @@ test("個別TS後のドラムは最新の格子を使い、再編集と復元で
   await expect(page.getByTestId("drum-kick-0")).toHaveAttribute("aria-pressed", "false");
   await page.getByRole("button", { name: "ドラム 1 の移調・テンポ" }).click();
   await page.getByTestId("stretch-pitch").press("ArrowRight");
-  await expect(page.getByTestId("stretch-pitch-val")).toHaveText("+1 半音");
+  await page.getByRole("button", { name: "このキーを適用" }).click();
+  await expect(page.locator(".pitch-controls [role=status]")).toContainText("適用中 +1 半音");
   async function wav() {
     const wait = page.waitForEvent("download");
     await page.getByRole("button", { name: "ミックスを書き出す", exact: true }).click();

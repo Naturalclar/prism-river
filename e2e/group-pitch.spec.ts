@@ -56,7 +56,8 @@ test("2本だけ相対移調し、原曲・候補、Undo、WAV、再読み込み
   await expect(page.getByTestId("stretch-tempo-val")).toHaveText("0.75x");
   await page.getByTestId("stretch-pitch").focus();
   await page.keyboard.press("ArrowRight");
-  await expect(page.getByTestId("stretch-pitch-val")).toHaveText("+1 半音");
+  await page.getByRole("button", { name: "このキーを適用" }).click();
+  await expect(page.locator(".pitch-controls [role=status]")).toContainText("適用中 +1 半音");
   const ruler = await page.getByTestId("ruler").boundingBox();
   if (!ruler) throw new Error("ruler missing");
   await page.mouse.move(ruler.x + 35, ruler.y + 8);

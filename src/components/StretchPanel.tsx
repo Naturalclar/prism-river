@@ -1,3 +1,4 @@
+import { useEffect, useRef, useState } from "react";
 import { GroupPitch } from "./GroupPitch";
 import { engine } from "../audio/instance";
 import type { Snapshot } from "../audio/engine";
@@ -14,14 +15,8 @@ import {
 /** よく使う倍率。練習用に遅くするのが主な用途なので、遅い側を厚めに置く。 */
 const TEMPO_PRESETS = [0.5, 0.75, 0.9, 1, 1.25, 1.5];
 
-/**
- * ヘッダの移調ボタンで開くタイムストレッチのパネル（#25）。
- *
- * 掛け直しはそのつど WASM（Rubber Band）を回すオフライン処理なので、
- * スライダーは `onChange`（離したとき）で確定させる。`onInput` で追うと
- * ドラッグ中ずっとレンダーが走る。
- */
 export function StretchPanel({ snap }: { snap: Snapshot }) {
+  const [resetCount, setResetCount] = useState(0);
   const t = snap.tracks.find((x) => x.id === snap.stretchId);
   if (!t) return null;
 
@@ -73,35 +68,16 @@ export function StretchPanel({ snap }: { snap: Snapshot }) {
         ))}
       </div>
 
-      <div className="head-pot">
-        <span>移調</span>
-        <input
-          type="range"
-          min={SEMITONE_MIN}
-          max={SEMITONE_MAX}
-          step={1}
-          value={cur.semitones}
-          disabled={t.stretching}
-          data-testid="stretch-pitch"
-          aria-label={`${t.name} のピッチ`}
-          onChange={(e) => set({ semitones: e.currentTarget.valueAsNumber })}
-        />
-        <em data-testid="stretch-pitch-val">{semitoneLabel(cur.semitones)} 半音</em>
-      </div>
-
+      <PitchControls key={`${t.id}/${cur.tempo}/${cur.semitones}/${resetCount}`} id={t.id} current={cur} busy={t.stretching} />
       <div className="seg-row">
-        <button
-          className="ghost"
-          disabled={t.stretching || cur.semitones === 0}
-          onClick={() => set({ semitones: 0 })}
-        >
-          移調を0に戻す
-        </button>
         <button
           className="ghost"
           disabled={t.stretching}
           data-testid="stretch-reset"
-          onClick={() => set(NO_STRETCH)}
+          onClick={() => {
+            setResetCount(count => count + 1);
+            set(NO_STRETCH);
+          }}
         >
           等倍に戻す
         </button>
@@ -111,4 +87,55 @@ export function StretchPanel({ snap }: { snap: Snapshot }) {
       <GroupPitch tracks={snap.tracks} />
     </div>
   );
+}
+
+function PitchControls({ id, current, busy }: { id: string; current: StretchParams; busy: boolean }) {
+  const [value, setValue] = useState(current.semitones);
+  const [message, setMessage] = useState("");
+  const request = useRef(0);
+  const side = engine.sideForPlan(`track-pitch-${id}`);
+  useEffect(() => () => {
+    request.current++;
+    engine.stopTrackPitchPreview(id);
+  }, [id]);
+
+  function choose(next: number) {
+    const sequence = ++request.current;
+    setValue(next);
+    setMessage("");
+    void engine.previewTrackPitch(id, next).catch(error => {
+      if (sequence === request.current) setMessage(error instanceof Error ? error.message : String(error));
+    });
+  }
+
+  function apply() {
+    engine.stopTrackPitchPreview(id);
+    void engine.setStretch(id, { ...current, semitones: value });
+  }
+
+  return <div className="pitch-controls">
+    <div className="pitch-stepper">
+      <button className="ghost" aria-label="1半音下げる" disabled={busy || value <= SEMITONE_MIN} onClick={() => choose(value - 1)}>−</button>
+      <strong>候補 <span data-testid="stretch-pitch-val">{semitoneLabel(value)} 半音</span></strong>
+      <button className="ghost" aria-label="1半音上げる" disabled={busy || value >= SEMITONE_MAX} onClick={() => choose(value + 1)}>＋</button>
+    </div>
+    <input type="range" min={SEMITONE_MIN} max={SEMITONE_MAX} step={1} value={value} disabled={busy}
+      data-testid="stretch-pitch" aria-label="移調の候補" aria-valuetext={`${semitoneLabel(value)} 半音`}
+      onChange={e => choose(e.currentTarget.valueAsNumber)} />
+    <div className="fx-note" role="status">適用中 {semitoneLabel(current.semitones)} 半音
+      {side === "preparing" && " ・ 試聴を準備中…"}
+      {side === "B" && ` ・ 試聴中 ${semitoneLabel(value)} 半音`}
+      {side === "A" && " ・ 適用済みの音を試聴中"}
+      {message && ` ・ ${message}`}
+    </div>
+    <div className="seg-row">
+      <button className="ghost" disabled={busy || value === current.semitones} onClick={apply}>このキーを適用</button>
+      {side && <button className="ghost" onClick={() => engine.stopTrackPitchPreview(id)}>試聴を停止</button>}
+      {!side && value !== current.semitones && <button className="ghost" disabled={busy} onClick={() => choose(value)}>もう一度試聴</button>}
+      {(side === "A" || side === "B") && <button className="ghost" onClick={() => engine.switchComparison(side === "A" ? "B" : "A")}>
+        {side === "B" ? "適用済みの音を聴く" : "候補を聴く"}
+      </button>}
+      <button className="ghost" disabled={busy || value === 0} onClick={() => choose(0)}>移調を0に戻す</button>
+    </div>
+  </div>;
 }
