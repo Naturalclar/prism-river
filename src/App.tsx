@@ -243,6 +243,13 @@ export default function App() {
         engine.duplicateSelected();
         return;
       }
+      /* Ctrl+Z / Cmd+Z で直前に消したトラックを戻す（#159）。戻すのは削除1件だけで、
+         汎用のアンドゥではない。Shift 付き（やり直し）は扱わない。文字入力欄の
+         Ctrl+Z は ownsKeys で上に素通しになり、ブラウザ標準の取り消しのまま。 */
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.code === "KeyZ") {
+        if (engine.restoreRemoved()) e.preventDefault();
+        return;
+      }
       if (e.code !== "Space") return;
       e.preventDefault();
       engine.toggle();

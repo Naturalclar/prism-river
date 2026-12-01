@@ -192,6 +192,8 @@ export type Snapshot = {
   stretchId: string | null;
   telemetry: Telemetry;
   message: string;
+  /** ログの削除通知に「元に戻す」を添えるときの、そのトラック名（#159）。 */
+  restorable: string | null;
   hasRender: boolean;
   auditioning: boolean;
   fxComparison: "preparing" | "A" | "B" | null;

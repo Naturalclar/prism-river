@@ -222,6 +222,13 @@ export class Engine {
   private webmBusy = false;
   private mp3Busy = false;
   private message = "音声ファイルを読み込むと計測が始まります。";
+  /**
+   * 直前に消したトラック（#159）。Track をノードごと取っておき、戻すときは
+   * 配線だけ組み直す。`message` は削除の通知文で、ログがまだそれを出している
+   * 間だけ「元に戻す」ボタンを添える（別の文に変わった後に添えると、何を
+   * 戻すのか分からない）。Ctrl+Z / Cmd+Z はログに関係なく効く。
+   */
+  private trash: { track: Track; index: number; stretchGen: number; message: string } | null = null;
   private telemetry: Telemetry = {
     sampleRate: "—",
     latency: "—",
@@ -307,6 +314,7 @@ export class Engine {
       stretchId: this.stretchId,
       telemetry: this.telemetry,
       message: this.message,
+      restorable: this.trash && this.trash.message === this.message ? this.trash.track.name : null,
       hasRender: this.lastRender !== null,
       auditioning: this.auditionSrc !== null,
       fxComparison: this.listeningPlan === null ? this.compare : null,
@@ -717,9 +725,69 @@ export class Engine {
     this.touched();
   }
 
+  /**
+   * ユーザー操作での削除（✕ / 右クリックの「削除」/ Delete キー）。消したトラックは
+   * 直前の1件だけ取っておき、ログの「元に戻す」か Ctrl+Z / Cmd+Z で戻せる（#159）。
+   * 確認ダイアログにしなかったのは、毎回出ると操作の流れが止まるため。
+   */
   remove(id: string): void {
     const t = this.find(id);
     if (!t) return;
+    const index = this.tracks.indexOf(t);
+    /* ストレッチの世代は detach で消えるので先に控える（戻すときに進める）。 */
+    const stretchGen = this.stretchGen.get(id) ?? 0;
+    this.detach(t);
+    /* 2回目の削除は1件目を置き換える。汎用の多段アンドゥはこの範囲外（#159）。 */
+    const message = `${t.name} を削除しました。`;
+    this.trash = { track: t, index, stretchGen, message };
+    this.message = message;
+    this.touched();
+  }
+
+  /**
+   * 直前に消したトラックを、元の位置（番号）へ元の設定のまま戻す（#159）。
+   * Track をまるごと取ってあるので、音量・パン・ソロ / ミュート・バス・トリム・
+   * フェード・FX・ストレッチ・パターン・テイクはそのまま。外した配線だけ
+   * 組み直す。戻せたら true。
+   */
+  restoreRemoved(): boolean {
+    const s = this.trash;
+    if (!s) return false;
+    this.trash = null;
+    const t = s.track;
+    /* 起こらないはずだが、同じ id が居るなら二重に並べない。 */
+    if (this.find(t.id)) return false;
+    /* detach で外した常設ノードを push() / toggleComp() と同じ形に繋ぎ直す。
+       ノードのパラメータ（EQ・コンプの値）はノード側に残っている。 */
+    t.gain.connect(t.fxLow);
+    t.fxLow.connect(t.fxMid);
+    t.fxMid.connect(t.fxHigh);
+    if (t.fx.comp.on) {
+      t.fxHigh.connect(t.fxComp);
+      t.fxComp.connect(t.pan);
+    } else {
+      t.fxHigh.connect(t.pan);
+    }
+    this.routeTrack(t);
+    /* 消している間に返ってきたストレッチの結果は捨てられている。まだ計算中の
+       ものが戻したあとに返っても被せないよう、世代を進めておく。 */
+    this.stretchGen.set(t.id, s.stretchGen + 1);
+    this.tracks.splice(Math.min(s.index, this.tracks.length), 0, t);
+    this.selectedId = t.id;
+    this.followSelection();
+    this.balance();
+    this.refreshTelemetry();
+    /* 再生中なら、戻したトラックもその場から鳴らす（読み込み・複製と同じ）。 */
+    this.rebuildIfPlaying();
+    this.message = `${t.name} を元に戻しました。`;
+    /* 音に効く変更なので touched() で締める＝自動保存（#80）にも乗る。 */
+    this.touched();
+    return true;
+  }
+
+  /** トラックをミックスから外す。取り消し用には取っておかない（呼び出し側の責任）。 */
+  private detach(t: Track): void {
+    const id = t.id;
     if (this.selectedId === id) this.selectedId = null;
     if (this.fxId === id) this.fxId = null;
     if (this.drumsId === id) this.drumsId = null;
@@ -743,7 +811,6 @@ export class Engine {
     if (!this.tracks.length) this.halt();
     this.refreshTelemetry();
     this.balance();
-    this.touched();
   }
 
   private find(id: string): Track | undefined {
@@ -1002,7 +1069,9 @@ export class Engine {
     this.halt(true);
     this.seekAt = 0;
     this.loop = null;
-    while (this.tracks.length) this.remove(this.tracks[0].id);
+    while (this.tracks.length) this.detach(this.tracks[0]);
+    /* 前のプロジェクトのトラックを新しいプロジェクトへ戻せてしまわないように（#159）。 */
+    this.trash = null;
     this.nextHue = 0;
     for (const b of BUS_IDS) {
       this.busVol[b] = 1;
@@ -1072,7 +1141,9 @@ export class Engine {
     this.halt(true);
     this.seekAt = 0;
     this.loop = null;
-    while (this.tracks.length) this.remove(this.tracks[0].id);
+    while (this.tracks.length) this.detach(this.tracks[0]);
+    /* 読み込んだプロジェクトへ、前のプロジェクトのトラックを戻せないように（#159）。 */
+    this.trash = null;
     for (const { m, blob, buf, ms, drums, roll, stretch, stretched } of prepared) {
       this.decodeTotal += ms;
       const t = this.push(m.name, m.srcName, blob, buf, ms);
