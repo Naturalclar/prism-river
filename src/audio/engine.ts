@@ -204,6 +204,11 @@ export class Engine {
   /** 録音中の周（#166）。ループで折り返すたびに増える。普段は1つだけ。 */
   private recPasses: RecPass[] = [];
   /**
+   * いま何周目か。`recPasses` は上限を超えると古い周を捨てるので、その長さでは
+   * 数えられない（仮クリップの作り直しとログは、捨てた後も周ごとに進めたい）。
+   */
+  private recPassNo = 1;
+  /**
    * 録り直しの録音先（#164）。録音中だけ持ち、null なら新しいトラックを作る。
    * 録音中、このトラックの前のテイクは鳴らさない（`play()` が飛ばす）。
    */
@@ -361,7 +366,7 @@ export class Engine {
       exporting: this.exporting,
       recording: this.rec !== null,
       openingMic: this.openingMic,
-      recTakeId: this.take ? `${this.recCount}-${this.recPasses.length}` : null,
+      recTakeId: this.take ? `${this.recCount}-${this.recPassNo}` : null,
       recTrackId: this.take ? this.recLane : null,
       recInto: (this.rec ? this.recTarget : this.retakeTarget())?.name ?? null,
       midiRecording: this.midiIn !== null,
@@ -1608,6 +1613,7 @@ export class Engine {
     this.recT0 = t0 + this.take.lead;
     this.recBase = t0;
     this.recPasses = [{ at, from: this.take.lead, to: null }];
+    this.recPassNo = 1;
     this.recTick();
     this.say(
       this.recTarget
@@ -1692,11 +1698,12 @@ export class Engine {
     });
     /* 仮クリップも区間の頭から描き直す。前の周を伸ばし続けると、聴いている
        伴奏と違う場所に録れているように見える。経過は鳴り出す時刻から数える。 */
+    this.recPassNo++;
     this.take = emptyTake(this.seekAt);
     this.recT0 = this.startedAt;
     /* 区切られていることが録っている最中に分かるようにする。 */
     const into = this.recTarget ? `${this.recTarget.name} に録り直し中` : "録音中";
-    this.say(`${into} … ${this.recPasses.length} 周目。止めると、1周ごとに1テイクになります。`);
+    this.say(`${into} … ${this.recPassNo} 周目。止めると、1周ごとに1テイクになります。`);
   }
 
   /**
@@ -1847,6 +1854,9 @@ export class Engine {
         }
       }
 
+      /* 録り直しに回して載せられなかったテイクには、録音先のストレッチが掛かって
+         いることがある。新しいトラックは等倍なので、掛かったぶんは戻す。 */
+      for (const k of takes) if (k.buf !== k.rawBuf) fitBuffer(k, k.rawBuf, true);
       this.decodeTotal += ms;
       dropProvisional();
       const t = this.push(name, first.srcName, first.srcBytes, first.buf, ms);
