@@ -233,10 +233,11 @@ input[type=range]::-moz-range-thumb{
 /* .reel と同じ所まで縦に送れるよう、ヘッダ列の末尾に余白を足す（#149）。
    .reel には録音中の仮レーン（対応するヘッダが無い）と横スクロールバーの
    ぶんだけ余計な高さがあり、これが無いと一番下でヘッダが届かずにずれる。
-   高さ＝仮レーン 1 本ぶん（LANE_H＝110px・src/audio/types.ts。.lane / .head と同じ値）
-   ＋横スクロールバーの余裕 30px。**LANE_H を変えたらここも変える。**
-   余白が多すぎるぶんには .reel 側で頭打ちになり、scroll 同期で戻るので害は無い。 */
-.rack-list::after{content:""; display:block; height:calc(110px + 30px)}
+   高さ（--rack-tail）は Reel が実寸から計算して書き込み、ヘッダ列の最大 scrollTop を
+   .reel のそれにぴったり揃える（#207）。多すぎるとヘッダ列だけが深く送れ、下のヘッダの
+   部品にフォーカスが当たったときに行き過ぎ→同期で引き戻されて部品が跳ぶ。
+   既定値は計算前の一瞬だけ使う（仮レーン 1 本 LANE_H＝110px＋横スクロールバーの余裕 30px）。 */
+.rack-list::after{content:""; display:block; height:var(--rack-tail, calc(110px + 30px))}
 
 .reel{overflow:auto; position:relative}
 .ruler{

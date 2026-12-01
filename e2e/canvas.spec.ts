@@ -119,3 +119,85 @@ test("録音中の仮レーンが出ていても、一番下までスクロー�
   await page.getByRole("button", { name: "録音を停止", exact: true }).click();
   await expect(page.getByTestId("track-head")).toHaveCount(9, { timeout: 10_000 });
 });
+
+const SIX = EIGHT.slice(0, 6);
+
+/* 最下段のヘッダの「鍵盤バスへ」に scrollIntoView({block:"center"}) を当てる（Tab での
+   フォーカスや Playwright の click() が見える位置へ送るのと同じ動き）。返すのは、
+   その直後（同期前）の .rack-list.scrollTop と .reel の最大 scrollTop、ボタンの top の
+   直後と同期が落ち着いた後の値。 */
+async function bottomBusIntoView(page: Page) {
+  return page.evaluate(async () => {
+    const list = document.querySelector<HTMLElement>(".rack-list")!;
+    const reel = document.querySelector<HTMLElement>("[data-testid=reel]")!;
+    const buttons = document.querySelectorAll<HTMLElement>("[data-testid=bus-keys]");
+    const button = buttons[buttons.length - 1];
+    /* page.evaluate の中はブラウザで動くので、外のスコープには出せない。 */
+    // oxlint-disable-next-line consistent-function-scoping
+    const frames = async (n: number) => {
+      for (let i = 0; i < n; i++) {
+        /* 1フレームずつ順に待つのが目的なので、並列にはできない。 */
+        // oxlint-disable-next-line no-await-in-loop
+        await new Promise((r) => requestAnimationFrame(r));
+      }
+    };
+    /* 直前の操作（click の自動スクロールなど）で積まれた scroll イベントを先に流しておく。
+       残っていると scrollIntoView の後に古い .reel の値でヘッダ列が書き戻される。 */
+    await frames(3);
+    button.scrollIntoView({ block: "center" });
+    const listTop = list.scrollTop;
+    const reelMax = reel.scrollHeight - reel.clientHeight;
+    const before = button.getBoundingClientRect().top;
+    /* scroll イベント → 同期の往復が済むまで数フレーム待つ。 */
+    await frames(10);
+    const after = button.getBoundingClientRect().top;
+    return { listTop, reelMax, jump: Math.abs(after - before), reelTop: reel.scrollTop, settled: list.scrollTop };
+  });
+}
+
+/* ヘッダ列の末尾余白が固定 140px だと、仮レーンが無いときにヘッダ列だけが .reel より
+   深く送れ、下のヘッダの部品へ送ったとたん同期で引き戻されて百数十 px 跳ぶ回帰（#207）。 */
+test("下のヘッダの部品へ送っても、ヘッダ列が .reel より深く送られず部品が跳ばない", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await load(page, SIX.map((n, i) => makeTone(`${n}.wav`, 220 + i * 55, 1)));
+  const reel = page.getByTestId("reel");
+
+  const check = async (label: string) => {
+    await reel.evaluate((el) => {
+      el.scrollTop = 0;
+    });
+    await expect.poll(() => rowDrift(page)).toEqual(Array(6).fill(0));
+    const r = await bottomBusIntoView(page);
+    /* 前提: 一番下まで送らないと見えない（送りが要る）。 */
+    expect(r.reelMax, `${label}: .reel が縦に送れる`).toBeGreaterThan(0);
+    expect(r.listTop, `${label}: ヘッダ列が .reel の最大を超えない`).toBeLessThanOrEqual(r.reelMax + 1);
+    expect(r.jump, `${label}: 同期の後に部品が動かない`).toBeLessThanOrEqual(1);
+    expect(Math.abs(r.reelTop - r.settled), `${label}: 同期後に揃っている`).toBeLessThanOrEqual(1);
+    await expect.poll(() => rowDrift(page)).toEqual(Array(6).fill(0));
+  };
+
+  await check("パネル無し");
+
+  /* ドック（#206）にパネルを開くとタイムラインが低くなり、送りが増える。 */
+  await page.getByRole("button", { name: "vocal のエフェクト", exact: true }).click();
+  await expect(page.getByTestId("fxpanel")).toBeVisible();
+  await check("FX を開いた状態");
+  await page.getByRole("button", { name: "vocal のエフェクト", exact: true }).click();
+  await expect(page.getByTestId("fxpanel")).toHaveCount(0);
+
+  /* 録音中はヘッダの無い仮レーンのぶん .reel が深くなる。余白もそのぶん伸びる。 */
+  await page.getByRole("button", { name: "マイクから録音", exact: true }).click();
+  await expect(page.getByTestId("rec-lane")).toBeVisible();
+  await check("録音中");
+  /* 一番下まで送れば、仮レーンまで見える（余白が足りている）。 */
+  await reel.evaluate((el) => {
+    el.scrollTop = el.scrollHeight;
+  });
+  await expect
+    .poll(() => reel.evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop))
+    .toBeLessThanOrEqual(1);
+  await expect(page.getByTestId("rec-lane")).toBeInViewport({ ratio: 1 });
+  await expect.poll(() => rowDrift(page)).toEqual(Array(6).fill(0));
+  await page.getByRole("button", { name: "録音を停止", exact: true }).click();
+  await expect(page.getByTestId("track-head")).toHaveCount(7, { timeout: 10_000 });
+});

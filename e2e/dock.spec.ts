@@ -155,17 +155,6 @@ for (const [width, height] of [
     await expect(page.getByTestId("track-head")).toHaveCount(6);
     /* 追加したドラムが選ばれ、FX はドラムのトラックに付いていく（#79）。 */
     const drum = (await page.locator(".head-name").allTextContents()).find((n) => n.startsWith("ドラム"))!;
-    /* 一番下のヘッダは、タイムライン側を送って見せてから押す。Playwright に任せると
-       ヘッダ列（.rack-list）だけを .reel の届かない所まで送り、同期で戻る間に押す位置がずれる。 */
-    await expect
-      .poll(() =>
-        page.evaluate(() => {
-          const reel = document.querySelector(".reel")!;
-          reel.scrollTop = reel.scrollHeight;
-          return reel.scrollTop === document.querySelector(".rack-list")!.scrollTop;
-        }),
-      )
-      .toBe(true);
     await page.getByRole("button", { name: `${drum} の移調・テンポ`, exact: true }).click();
     await expect(page.getByTestId("stretchpanel")).toBeVisible();
     expect.soft(await unreachableHeadControls(page), "B: 4枚開いて届かないヘッダの操作部品").toEqual([]);
@@ -274,17 +263,8 @@ test("1280×720 で4枚目に開いたパネルが、送らなくてもそのま
   await expectVisibleNow(page, "drumpanel");
   await menu(page, "追加", "打ち込みを追加");
   await expectVisibleNow(page, "rollpanel");
-  /* 選ばれた打ち込みのトラックの 移調。ヘッダは .reel を送って見せてから押す（上と同じ理由）。 */
+  /* 選ばれた打ち込みのトラックの 移調。 */
   const roll = (await page.locator(".head-name").allTextContents()).find((n) => n.startsWith("打ち込み"))!;
-  await expect
-    .poll(() =>
-      page.evaluate(() => {
-        const reel = document.querySelector(".reel")!;
-        reel.scrollTop = reel.scrollHeight;
-        return reel.scrollTop === document.querySelector(".rack-list")!.scrollTop;
-      }),
-    )
-    .toBe(true);
   await page.getByRole("button", { name: `${roll} の移調・テンポ`, exact: true }).click();
   await expectVisibleNow(page, "stretchpanel");
   /* 4枚で横にはみ出しているので手がかりが出る。 */
