@@ -52,7 +52,7 @@ export function PitchPanel({ id, available }: { id: string; available: boolean }
   const frame = frames[cursor];
   return (
     <div className="pitch-panel">
-      <button disabled={!available} onClick={analyze}
+      <button className="ghost" disabled={!available} onClick={analyze}
         title="単独ボーカルと重なる範囲をルーラーで選択">
         選択トラックの音程を表示（最大{MAX_PITCH_SECONDS}秒）
       </button>
