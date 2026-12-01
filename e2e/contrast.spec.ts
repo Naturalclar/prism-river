@@ -39,6 +39,12 @@ const TARGETS = [
   ".roll-key",
   ".cell dt", // テレメトリの見出し
   ".clip .tag", // クリップ名（地の色を敷いたチップ・#157）
+  /* トラック色・バス色だった文字（#156）。色は縦線・丸で示し、文字は --text。 */
+  ".fxpanel:not(.stretchpanel) .fx-top b", // パネル見出しのトラック名
+  ".stretchpanel .fx-top b",
+  ".drumpanel .fx-top b",
+  ".rollpanel .fx-top b",
+  ".buspot span", // Deck のバス名 弦 / 管 / 鍵盤
 ];
 
 type RGBA = [number, number, number, number];
@@ -151,6 +157,49 @@ for (const scheme of ["dark", "light"] as const) {
       const px = Number(c.font.match(/([\d.]+)px/)?.[1] ?? 0);
       expect(px, `ルーラーの font: ${c.font}`).toBeGreaterThanOrEqual(MIN_FONT_PX);
       expect(contrast(c.fill, [panel]), `ルーラーの色 ${c.fill} on ${panel}`).toBeGreaterThanOrEqual(MIN_CONTRAST);
+    }
+  });
+}
+
+/** #RRGGBB を getComputedStyle の rgb() 表記に。 */
+const hex = (s: string) => `rgb(${[1, 3, 5].map((i) => parseInt(s.slice(i, i + 2), 16)).join(", ")})`;
+
+/* トラック色・バス色を文字色から外しても、色の手がかりは残っていること（#156）。
+   パネル見出しはトラック名の左の縦線、Deck のバス名は名前の前の丸に、それぞれの色がそのまま出る。 */
+for (const scheme of ["dark", "light"] as const) {
+  test(`パネル見出しとバス名にトラック色・バス色の印が残る（${scheme}・#156）`, async ({ page }) => {
+    await page.emulateMedia({ colorScheme: scheme });
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto("/");
+    await load(page, [makeTone("a.wav", 150, 2)]);
+    await page.getByRole("button", { name: "a のエフェクト", exact: true }).evaluate((b) => (b as HTMLElement).click());
+    await expect(page.getByTestId("fxpanel")).toBeVisible();
+
+    const marks = await page.evaluate(() => {
+      const b = document.querySelector(".fxpanel .fx-top b") as HTMLElement;
+      const head = document.querySelector("[data-testid=track-head]") as HTMLElement;
+      /* --tc はトラックヘッダの左の帯と同じ色。計算値どうしで比べるため、同じ色を border に通して正規化する。 */
+      const probe = document.createElement("i");
+      probe.style.borderLeft = `1px solid ${getComputedStyle(head).getPropertyValue("--tc")}`;
+      document.body.append(probe);
+      const trackColor = getComputedStyle(probe).borderLeftColor;
+      probe.remove();
+      const cs = getComputedStyle(b);
+      return {
+        bar: { color: cs.borderLeftColor, width: parseFloat(cs.borderLeftWidth), trackColor },
+        dots: Array.from(document.querySelectorAll(".buspot span")).map((s) => ({
+          bg: getComputedStyle(s, "::before").backgroundColor,
+          w: parseFloat(getComputedStyle(s, "::before").width),
+          bc: (s as HTMLElement).style.getPropertyValue("--bc"),
+        })),
+      };
+    });
+    expect(marks.bar.width, "見出しの縦線の幅").toBeGreaterThanOrEqual(2);
+    expect(marks.bar.color, "見出しの縦線がトラック色").toBe(marks.bar.trackColor);
+    expect(marks.dots).toHaveLength(3);
+    for (const d of marks.dots) {
+      expect(d.w, "バスの丸の大きさ").toBeGreaterThanOrEqual(4);
+      expect(d.bg, "バスの丸がバス色").toBe(hex(d.bc));
     }
   });
 }

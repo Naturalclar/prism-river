@@ -1,3 +1,4 @@
+import type { CSSProperties } from "react";
 import { MAX_COMPARE_SECONDS } from "../audio/comparison";
 import { PitchPanel } from "./PitchPanel";
 import { engine } from "../audio/instance";
@@ -35,7 +36,7 @@ export function FxPanel({ snap }: { snap: Snapshot }) {
   return (
     <div className="fxpanel" data-testid="fxpanel">
       <div className="fx-top">
-        <b style={{ color: t.color }}>{t.name}</b>
+        <b style={{ "--tc": t.color } as CSSProperties}>{t.name}</b>
         <span>EQ / Comp / Room</span>
         <button
           className="tog"

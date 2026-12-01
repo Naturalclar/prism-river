@@ -1,3 +1,4 @@
+import type { CSSProperties } from "react";
 import { engine } from "../audio/instance";
 import type { Snapshot } from "../audio/engine";
 import {
@@ -24,7 +25,7 @@ export function DrumPanel({ snap }: { snap: Snapshot }) {
   return (
     <div className="drumpanel" data-testid="drumpanel">
       <div className="fx-top">
-        <b style={{ color: t.color }}>{t.name}</b>
+        <b style={{ "--tc": t.color } as CSSProperties}>{t.name}</b>
         <span>Drums</span>
         <button
           className="tog"
