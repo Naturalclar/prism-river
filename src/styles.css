@@ -215,6 +215,8 @@ input[type=range]::-moz-range-thumb{
    「まだ確定していない」ことを示し、掴めなくする（トリムも移動もまだ効かない）。 */
 .clip.rec{cursor:default; pointer-events:none; border-style:dashed; opacity:.85}
 .clip.rec canvas{position:absolute; left:0; top:0}
+/* 録り直し中（#164）: 前のテイクは鳴っていないので、薄くして下がらせる。 */
+.lane.retaking .clip:not(.rec){opacity:.35}
 .clip.dragging{cursor:grabbing; box-shadow:0 0 0 2px var(--accent)}
 .clip.selected{box-shadow:0 0 0 2px var(--accent)}
 /* スナップ点に吸着中（#66）。dragging より後ろに置いて枠色で上書きする。 */
