@@ -245,8 +245,9 @@ input[type=range]::-moz-range-thumb{
 .fxpanel .head-pot span{width:34px}
 .fxpanel .head-pot em{width:48px}
 .fxpanel input[type=range]:disabled{opacity:.35; cursor:default}
-/* パネルは左下でラックに重なるので、.ghost は小さい版にして高さを増やさない（#153）。 */
-.fxpanel .ghost{padding:3px 8px; font-size:10.5px}
+/* FX パネルは左下でラックに重なるので、.ghost は小さい版にして高さを増やさない（#153）。
+   同じ .fxpanel を土台にする移調・テンポパネル（.stretchpanel）は押しやすさを保つため除く。 */
+.fxpanel:not(.stretchpanel) .ghost{padding:3px 8px; font-size:10.5px}
 
 .pitch-panel{display:grid; gap:4px; font-size:11px}
 .pitch-panel svg{display:block; width:100%; color:var(--accent)}
