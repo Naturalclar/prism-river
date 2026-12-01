@@ -102,12 +102,21 @@ async function holdMicPermission(page: Page) {
     const devices = navigator.mediaDevices;
     const getUserMedia = devices.getUserMedia.bind(devices);
     devices.getUserMedia = async (constraints) => {
+      document.documentElement.dataset.heldMic = "yes";
       await new Promise<void>((resolve) =>
         window.addEventListener("grant-test-microphone", () => resolve(), { once: true }),
       );
       return getUserMedia(constraints);
     };
   });
+}
+
+/* 保留した許可を通す。合図は、許可待ちに入ってから送る。● を押してから
+   getUserMedia が呼ばれるまでは非同期（オーディオ時計の再開待ち）なので、
+   先に送ると誰も受け取らず、許可待ちのまま終わらない。 */
+async function grantMicPermission(page: Page) {
+  await expect(page.locator("html")).toHaveAttribute("data-held-mic", "yes");
+  await page.evaluate(() => window.dispatchEvent(new Event("grant-test-microphone")));
 }
 
 /* #147: 許可待ちの間に再生を進めると、許可にかかった秒数ぶん録音がずれる。 */
@@ -120,7 +129,7 @@ test("マイクの許可待ちの間は再生を始めず、録り始めた時�
   await expect(page.getByRole("button", { name: "再生", exact: true })).toBeVisible();
   await expect(page.getByTestId("clock-pos")).toHaveText("00:00.00");
 
-  await page.evaluate(() => window.dispatchEvent(new Event("grant-test-microphone")));
+  await grantMicPermission(page);
   await expect(page.getByTestId("log")).toContainText("録音中");
   await expect(page.getByRole("button", { name: "一時停止", exact: true })).toBeVisible();
   /* すぐ止めると録音データが空になるので、内容が入るぶんだけ待つ。 */
@@ -136,7 +145,7 @@ test("マイクの許可待ちの間に停止を押すと、録音も再生も�
   await expect(page.getByTestId("log")).toContainText("マイクを準備しています");
   await page.getByRole("button", { name: "停止", exact: true }).click();
 
-  await page.evaluate(() => window.dispatchEvent(new Event("grant-test-microphone")));
+  await grantMicPermission(page);
   await expect(page.getByTestId("log")).toContainText("録音を取り消しました");
   await expect(page.getByRole("button", { name: "マイクから録音", exact: true })).toBeEnabled();
   await page.waitForTimeout(300);
@@ -167,6 +176,7 @@ test("録音を止めると、鳴っていたレンダーの試聴も止まる",
     const decode = AudioContext.prototype.decodeAudioData;
     AudioContext.prototype.decodeAudioData = async function (bytes) {
       AudioContext.prototype.decodeAudioData = decode;
+      document.documentElement.dataset.heldTake = "yes";
       await new Promise<void>((resolve) => window.addEventListener("finish-take", () => resolve(), { once: true }));
       return decode.call(this, bytes);
     };
@@ -175,6 +185,10 @@ test("録音を止めると、鳴っていたレンダーの試聴も止まる",
   await expect(page.getByRole("button", { name: "レンダーを試聴" })).toBeVisible();
   await expect(page.getByRole("button", { name: "試聴を止める" })).toHaveCount(0);
 
+  /* 合図は、デコードが保留に入ってから送る。停止からデコードまでは非同期
+     （停止イベント → Blob の読み出し）なので、先に送ると誰も受け取らず、
+     デコードが保留のまま終わらない。 */
+  await expect(page.locator("html")).toHaveAttribute("data-held-take", "yes");
   await page.evaluate(() => window.dispatchEvent(new Event("finish-take")));
   await expect(page.getByTestId("track-head")).toHaveCount(2, { timeout: 10_000 });
 });
