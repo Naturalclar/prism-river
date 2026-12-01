@@ -33,13 +33,54 @@ async function expectOneRow(page: Page) {
 test("1366×768 でもアプリ名を出したまま1段に収まる", async ({ page }) => {
   await page.setViewportSize({ width: 1366, height: 768 });
   await load(page, [makeTone("deck0.wav", 440, 1)]);
-  await expect(page.locator(".brand h1")).toBeVisible();
-  expect((await page.locator(".brand h1").boundingBox())?.width ?? 0).toBeGreaterThan(50);
+  /* 見た目から外すときは .brand を 1px に clip するだけで、中の h1 は自分の幅を保つ。
+     h1 の箱では外れたことが分からないので、.brand の箱と、h1 の中心に実際に h1 が
+     描かれていること（elementFromPoint）で見る。 */
+  expect((await page.locator(".brand").boundingBox())?.width ?? 0).toBeGreaterThan(50);
+  const onTop = await page.locator(".brand h1").evaluate((h) => {
+    const r = h.getBoundingClientRect();
+    const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+    return !!hit && h.contains(hit);
+  });
+  expect(onTop).toBe(true);
   await expectOneRow(page);
   /* 1280 では見た目から外す（見出しとしては残る）。 */
   await page.setViewportSize({ width: 1280, height: 720 });
   await expect(page.getByRole("heading", { name: "Prism River" })).toHaveCount(1);
   expect((await page.locator(".brand").boundingBox())?.width ?? 0).toBeLessThanOrEqual(1);
+});
+
+/* フェーダーは本当に足りない幅でだけ短くする（短いほどマウスで合わせにくい）。
+   幅ごとの長さ（マスター / バス / ズーム）と、#204 の当たり判定（高さ 24px）を固定する。 */
+const FADERS: [number, [number, number, number]][] = [
+  [1600, [88, 48, 76]],
+  [1500, [88, 48, 76]],
+  [1440, [72, 40, 64]],
+  [1366, [60, 32, 52]],
+  [1280, [60, 32, 52]],
+  [1024, [88, 48, 76]], // どのみち折り返す幅では元の長さ
+  [390, [88, 48, 76]],
+];
+test("フェーダーは幅に応じた長さで、当たり判定は 24px を保つ", async ({ page }) => {
+  await load(page, [makeTone("deck5.wav", 440, 1)]);
+  const sizes = () =>
+    page.evaluate(() =>
+      ["#mVol", "#busvol-strings", "#zoom"].map((s) => {
+        const r = document.querySelector(s)!.getBoundingClientRect();
+        return [Math.round(r.width), Math.round(r.height)];
+      }),
+    );
+  for (const [width, lengths] of FADERS) {
+    // oxlint-disable-next-line no-await-in-loop
+    await page.setViewportSize({ width, height: 800 });
+    // oxlint-disable-next-line no-await-in-loop
+    const got = await sizes();
+    expect(got.map(([w]) => w), `${width}px のフェーダーの長さ`).toEqual(lengths);
+    for (const [, h] of got) expect(h, `${width}px のフェーダーの高さ`).toBeGreaterThanOrEqual(24);
+    /* 1段に収めるために縮める幅では、実際に1段になっている。 */
+    // oxlint-disable-next-line no-await-in-loop
+    if (width >= 1260) await expectOneRow(page);
+  }
 });
 
 test("1280×720 で Deck は1段に収まり、全部の操作にメニューから届く", async ({ page }) => {

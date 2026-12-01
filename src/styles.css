@@ -162,8 +162,8 @@ input[type=range]::-moz-range-thumb{
 
 /* Deck を1段に収める（#160）。ボタンをメニューにまとめても、ロゴの副題と
    トランスポート・スライダーの幅だけで 1280 幅を超えるので、幅に応じて詰める。
-   1860 未満では副題を外し、1680 未満では間隔・キー・時計・スライダーを一回り
-   小さくする（1440 未満ではさらに少し）。ロゴ（アプリ名）は 1366 以上なら詰めた状態で並べても収まるので残し、
+   1860 未満では副題を外し、1680 未満では間隔・キー・時計を一回り小さくする
+   （1440 未満ではさらに少し。フェーダーは下で幅ごとに決める）。ロゴ（アプリ名）は 1366 以上なら詰めた状態で並べても収まるので残し、
    1365 以下でだけ見た目から外す（見出しはスクリーンリーダー向けに残す。タブの
    タイトルにも名前は出ている）。 */
 @media (max-width:1859px){
@@ -175,11 +175,27 @@ input[type=range]::-moz-range-thumb{
   .clock{font-size:20px; padding:3px 8px; min-width:0}
   .clock i{font-size:13px}
   .meter{width:40px}
+  .acts .ghost{padding:7px 10px}
+}
+/* フェーダーは本当に足りない幅でだけ短くする。短いほどつまみ（13px）の動かせる幅が
+   減り、1px あたりの変化が大きくなってマウスで合わせにくい（バス 48px で 35px 動く）。
+   1500 以上は元の長さ、1440〜1499 は一回り、1260〜1439 だけさらに短くする。
+   1260 未満はどのみち折り返すので、縮めても段数は減らない。元の長さに戻す。 */
+@media (max-width:1499px){
+  #mVol{width:72px}
+  #zoom{width:64px}
+  .buspot input{width:40px}
+}
+@media (min-width:1260px) and (max-width:1439px){
   #mVol{width:60px}
   #zoom{width:52px}
-  /* バス名の前の丸（#156）の 9px×3 ぶんを、フェーダーを短くして取り返す。 */
-  .buspot input{width:28px}
-  .acts .ghost{padding:7px 10px}
+  /* バス名の前の丸（#156）の 9px×3 ぶんも、ここで取り返す。 */
+  .buspot input{width:32px}
+}
+@media (max-width:1259px){
+  #mVol{width:88px}
+  #zoom{width:76px}
+  .buspot input{width:48px}
 }
 /* 1366〜1439（よくあるノート PC の幅）でロゴを並べると余りが 2px ほどしかなく、
    書き出し中にボタンの文言が1文字伸びただけで折り返す。間隔とロゴを少しだけ詰める。 */
@@ -193,6 +209,11 @@ input[type=range]::-moz-range-thumb{
     position:absolute; width:1px; height:1px; overflow:hidden;
     clip:rect(0 0 0 0); clip-path:inset(50%); white-space:nowrap;
   }
+}
+/* 折り返した段どうしの間隔。スライダーは当たり判定のために上下へ 5px ずつはみ出す
+   （#204）ので、8〜10px だと上下の段のスライダーの判定が食い合う。上の gap より後に置く。 */
+@media (max-width:1259px){
+  .deck{row-gap:14px}
 }
 
 /* ── workspace ───────────────────────────────────────────────────────── */
