@@ -35,6 +35,7 @@ import {
   type StretchParams,
 } from "../lib/stretch";
 import { BUS_IDS, type BusId, type BusVols, type FxMeta, type ProjectMeta } from "../lib/store";
+import { addTake, dropTake, eachTake, swapTake, takeAfterDrop } from "../lib/takes";
 import { clamp } from "../lib/time";
 import { MIN_CLIP, trimEndTo, trimStartTo } from "../lib/trim";
 import { encodeWav } from "../lib/wav";
@@ -51,7 +52,9 @@ import {
   BUS_INFO,
   defaultFx,
   HUE,
+  TAKE_KEYS,
   type Snapshot,
+  type Take,
   type Telemetry,
   type Track,
 } from "./types";
@@ -59,7 +62,7 @@ import {
 /* 型と定数は types.ts が正本。コンポーネントは従来どおりここから import できる。 */
 export { BUS_INFO, CLIP_PAD, HUE, LANE_H } from "./types";
 export { BUS_IDS, type BusId } from "../lib/store";
-export type { Snapshot, Telemetry, Track, TrackFx, TrackView } from "./types";
+export type { Snapshot, Take, Telemetry, Track, TrackFx, TrackView } from "./types";
 
 /* 拡張子は入口の粗い篩。実際に読めるかは decodeAudioData（ブラウザ依存）が決める。
    opus / oga / webm / weba も通す — 自前の webm 書き出しを読み戻せるように（#22）。 */
@@ -110,6 +113,27 @@ function isMidiFile(f: { name: string; type?: string }): boolean {
 /** GM のチャンネル番号（0 始まり）を人が読む名前にする。 */
 function channelLabel(channel: number): string {
   return channel === DRUM_CHANNEL ? "ドラム" : `ch${channel + 1}`;
+}
+
+/**
+ * テイクのバッファを差し替える（ストレッチの掛け直し・解除）。
+ *
+ * `rescale` はトリム・フェードを新しい尺に比例させるかどうか。ユーザー操作
+ * では要る（0.5倍速にした瞬間に「後半を捨てるトリム」が曲の真ん中を指す、
+ * という音では気づけないズレになる）が、保存の復元では**保存済みの値が
+ * すでにストレッチ後の秒数**なので比例させてはいけない。
+ */
+function fitBuffer(k: Take, buf: AudioBuffer, rescale: boolean): void {
+  const from = k.buf.duration;
+  const to = buf.duration;
+  k.buf = buf;
+  k.peaks = null;
+  if (!rescale) return;
+  k.trimStart = clamp(rescaleSeconds(k.trimStart, from, to), 0, to);
+  k.trimEnd = clamp(rescaleSeconds(k.trimEnd, from, to), k.trimStart, to);
+  const eff = k.trimEnd - k.trimStart;
+  k.fadeIn = clamp(rescaleSeconds(k.fadeIn, from, to), 0, eff);
+  k.fadeOut = clamp(rescaleSeconds(k.fadeOut, from, to), 0, Math.max(0, eff - k.fadeIn));
 }
 
 /**
@@ -267,6 +291,8 @@ export class Engine {
         stretching: this.stretching.has(t.id),
         drums: t.drums ? { ...t.drums, hits: { ...t.drums.hits } } : null,
         roll: t.roll ? { ...t.roll, notes: [...t.roll.notes] } : null,
+        takeCount: t.takes.length,
+        takeIndex: t.takeIndex,
       })),
       pxPerSec: this.pxPerSec,
       playing: this.playing,
@@ -598,6 +624,8 @@ export class Engine {
       color: HUE[this.nextHue++ % HUE.length],
       decodeMs: ms,
       peaks: null,
+      takes: [null],
+      takeIndex: 0,
     };
     gain.gain.value = t.vol;
     this.tracks.push(t);
@@ -666,6 +694,11 @@ export class Engine {
     t.trimEnd = src.trimEnd;
     t.fadeIn = src.fadeIn;
     t.fadeOut = src.fadeOut;
+    /* 使っていないテイクも連れていく（#162）。バッファと元ファイルは本体と同じく
+       参照の共有。波形のキャッシュだけは持ち越さない（片方のトリムで描き直した
+       ピークを、もう片方が自分のものとして読まないように）。 */
+    t.takes = src.takes.map((k) => (k ? { ...k, peaks: null } : null));
+    t.takeIndex = src.takeIndex;
     /* fx は applyFx でデータと常設ノードの両方へ（コンプの配線込み）。 */
     this.applyFx(t, src.fx);
     t.bus = src.bus;
@@ -717,6 +750,145 @@ export class Engine {
     return this.tracks.find((t) => t.id === id);
   }
 
+  /* ── テイク（#162） ────────────────────────────────────────────────── */
+
+  /**
+   * テイクを重ねられるトラックか。ドラム / 打ち込みはパターンが音の正本で、
+   * 編集のたびに `srcBytes` と音を丸ごと作り直す——別の音声を並べて持つ余地が無い。
+   */
+  private takesAllowed(t: Track): boolean {
+    return !t.drums && !t.roll;
+  }
+
+  /** ストレッチの計算中はテイクを動かさない（結果を載せる先が入れ替わるため）。 */
+  private takeBusy(t: Track): boolean {
+    if (!this.stretching.has(t.id)) return false;
+    this.say(`${t.name} はストレッチの計算中です。終わってからテイクを操作してください。`);
+    return true;
+  }
+
+  private takeChanged(message: string): void {
+    this.refreshTelemetry();
+    this.rebuildIfPlaying();
+    this.say(message);
+    this.touched();
+  }
+
+  /**
+   * 音声ファイルを、トラックの新しいテイクとして足す。足したテイクが使われ、
+   * 前のテイクは消さずに残る。音量・パン・FX・バスはトラックのものがそのまま効く。
+   * 足せたら true。
+   */
+  async addTake(id: string, file: File): Promise<boolean> {
+    const t = this.find(id);
+    if (!t) return false;
+    if (!this.takesAllowed(t)) {
+      this.say(`${t.name} はパターンから音を作るトラックなので、テイクを重ねられません。`);
+      return false;
+    }
+    const generation = this.projectGeneration;
+    const ctx = this.audio();
+    let raw: AudioBuffer;
+    let ms: number;
+    try {
+      const bytes = await file.arrayBuffer();
+      const t0 = performance.now();
+      raw = await ctx.decodeAudioData(bytes);
+      ms = performance.now() - t0;
+    } catch {
+      this.say(`${file.name} をデコードできませんでした（この形式はブラウザが対応していません）`);
+      return false;
+    }
+    if (generation !== this.projectGeneration || !this.tracks.includes(t)) return false;
+    return this.attachTake(t, {
+      srcName: file.name,
+      srcBytes: file,
+      buf: raw,
+      rawBuf: raw,
+      offset: t.offset,
+      trimStart: 0,
+      trimEnd: raw.duration,
+      fadeIn: 0,
+      fadeOut: 0,
+      decodeMs: ms,
+      peaks: null,
+    });
+  }
+
+  /**
+   * デコード済みの音をテイクとして載せる。`take` は等倍（`buf === rawBuf`）で
+   * 渡すこと。トラックにストレッチが掛かっていれば、載せる前に同じ設定を掛ける
+   * ——掛けずに載せると、切り替えた瞬間だけ元の速さ・高さで鳴る。
+   */
+  private async attachTake(t: Track, take: Take): Promise<boolean> {
+    /* デコードを待つ間にストレッチが走り出していたら載せない。その結果は
+       「計算を始めたときに使っていたテイク」のものなので、ここで使うテイクを
+       入れ替えると、新しいテイクの上に別のテイクの音が載る。 */
+    if (this.takeBusy(t)) return false;
+    try {
+      if (!(await this.stretchTake(t, take))) return false;
+    } catch (err) {
+      this.say(`${t.name} のテイクを足せませんでした（${err instanceof Error ? err.message : String(err)}）`);
+      return false;
+    }
+    if (!this.tracks.includes(t) || !this.takesAllowed(t)) return false;
+    this.decodeTotal += take.decodeMs;
+    addTake<Take>(t, take, TAKE_KEYS);
+    this.takeChanged(
+      `${t.name} — テイク ${t.takeIndex + 1} を足しました（${(take.trimEnd - take.trimStart).toFixed(2)}s）。`,
+    );
+    return true;
+  }
+
+  /**
+   * 使うテイクを切り替える。再生中ならその場で音も切り替わる。
+   * `index` は 0 始まり。範囲外・いま使っているテイクなら何もしない。
+   */
+  async selectTake(id: string, index: number): Promise<boolean> {
+    const t = this.find(id);
+    const take = t?.takes[index];
+    if (!t || !take || this.takeBusy(t)) return false;
+    try {
+      if (!(await this.stretchTake(t, take))) return false;
+    } catch (err) {
+      this.say(`${t.name} のテイクを切り替えられませんでした（${err instanceof Error ? err.message : String(err)}）`);
+      return false;
+    }
+    /* 待っている間に他のテイクが消えて番号がずれていても、同じテイクへ切り替える。 */
+    if (!this.tracks.includes(t) || !swapTake<Take>(t, t.takes.indexOf(take), TAKE_KEYS)) return false;
+    this.takeChanged(`${t.name} — テイク ${t.takeIndex + 1} / ${t.takes.length} に切り替えました。`);
+    return true;
+  }
+
+  /**
+   * テイクを消す。最後の1つは消せない（それはトラックの削除）。使っている
+   * テイクを消したら、直前のテイクに切り替わる。元には戻せない。
+   */
+  async removeTake(id: string, index: number): Promise<boolean> {
+    const t = this.find(id);
+    if (!t || t.takes.length <= 1 || this.takeBusy(t)) return false;
+    if (!Number.isInteger(index) || index < 0 || index >= t.takes.length) return false;
+    if (index === t.takeIndex) {
+      /* 切り替え先がストレッチ待ちなら、消す前に掛けておく。 */
+      const next = t.takes[takeAfterDrop(index)];
+      try {
+        if (!next || !(await this.stretchTake(t, next))) return false;
+      } catch (err) {
+        this.say(`${t.name} のテイクを消せませんでした（${err instanceof Error ? err.message : String(err)}）`);
+        return false;
+      }
+      /* 待っている間に並びが変わったら、消す相手が違うのでやめる。 */
+      if (!this.tracks.includes(t) || t.takeIndex !== index || t.takes[takeAfterDrop(index)] !== next) {
+        return false;
+      }
+    }
+    if (!dropTake<Take>(t, index, TAKE_KEYS)) return false;
+    this.takeChanged(
+      `${t.name} — テイク ${index + 1} を消しました（残り ${t.takes.length}、使用中はテイク ${t.takeIndex + 1}）。`,
+    );
+    return true;
+  }
+
   /** 波形描画用。React には流さず、Clip から直に読む。トリム範囲だけ畳む。 */
   peaksFor(id: string, cols: number): Peaks | null {
     const t = this.find(id);
@@ -731,7 +903,11 @@ export class Engine {
   }
 
   private refreshTelemetry(): void {
-    const ram = this.tracks.reduce((n, t) => n + t.buf.length * t.buf.numberOfChannels * 4, 0);
+    /* 使っていないテイクの PCM もメモリには乗っている（#162）。 */
+    const ram = this.tracks.reduce(
+      (n, t) => n + eachTake<Take>(t).reduce((m, k) => m + k.buf.length * k.buf.numberOfChannels * 4, 0),
+      0,
+    );
     this.telemetry = {
       ...this.telemetry,
       decoded: this.decodeTotal ? `${this.decodeTotal.toFixed(0)} ms` : "—",
@@ -1815,12 +1991,8 @@ export class Engine {
   }
 
   /**
-   * ストレッチ結果をトラックに載せる。
-   *
-   * `rescale` はトリム・フェードを新しい尺に比例させるかどうか。ユーザー操作
-   * では要る（0.5倍速にした瞬間に「後半を捨てるトリム」が曲の真ん中を指す、
-   * という音では気づけないズレになる）が、保存の復元では**保存済みの値が
-   * すでにストレッチ後の秒数**なので比例させてはいけない。
+   * ストレッチ結果をトラック（＝使っているテイク）に載せる。`rescale` の意味は
+   * `fitBuffer` を参照。
    */
   private putStretched(
     t: Track,
@@ -1828,17 +2000,41 @@ export class Engine {
     params: StretchParams | null,
     rescale: boolean,
   ): void {
-    const from = t.buf.duration;
-    const to = buf.duration;
-    t.buf = buf;
+    /* 設定はテイク間で共通（#162）。変わったら、使っていないテイクに掛かっている
+       古い設定のぶんは捨てて等倍へ戻す。掛け直しは次に使うときでよい——
+       聴かないテイクまで毎回計算すると、テイクの数だけ待たされる。 */
+    const cur = t.stretch;
+    if (cur?.tempo !== params?.tempo || cur?.semitones !== params?.semitones) {
+      for (const k of t.takes) if (k && k.buf !== k.rawBuf) fitBuffer(k, k.rawBuf, true);
+    }
+    fitBuffer(t, buf, rescale);
     t.stretch = params;
-    t.peaks = null;
-    if (!rescale) return;
-    t.trimStart = clamp(rescaleSeconds(t.trimStart, from, to), 0, to);
-    t.trimEnd = clamp(rescaleSeconds(t.trimEnd, from, to), t.trimStart, to);
-    const eff = t.trimEnd - t.trimStart;
-    t.fadeIn = clamp(rescaleSeconds(t.fadeIn, from, to), 0, eff);
-    t.fadeOut = clamp(rescaleSeconds(t.fadeOut, from, to), 0, Math.max(0, eff - t.fadeIn));
+  }
+
+  /**
+   * 使っていない・これから足すテイクを、トラックのストレッチ設定に合わせる（#162）。
+   * 等倍のトラックと、もう掛かっているテイクは何もしない。待っている間に設定が
+   * 変わった・トラックが消えたときは false（古い設定の音を載せない）。
+   */
+  private async stretchTake(t: Track, take: Take): Promise<boolean> {
+    const params = t.stretch;
+    if (!params || take.buf !== take.rawBuf) return true;
+    const id = t.id;
+    const gen = (this.stretchGen.get(id) ?? 0) + 1;
+    this.stretchGen.set(id, gen);
+    this.stretching.add(id);
+    this.say(`${t.name} — テイクに ${this.stretchLabel(params)} を掛けています…`);
+    try {
+      const { buf } = await stretchInWorker(this.audio(), take.rawBuf, params);
+      if (gen !== this.stretchGen.get(id) || !this.tracks.includes(t)) return false;
+      fitBuffer(take, buf, true);
+      return true;
+    } finally {
+      if (gen === this.stretchGen.get(id)) {
+        this.stretching.delete(id);
+        this.emit();
+      }
+    }
   }
 
   stopTrackPitchPreview(id: string): void {
