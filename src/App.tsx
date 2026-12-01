@@ -364,9 +364,15 @@ export default function App() {
         <div className="catch">ドロップして読み込む</div>
       </div>
 
-      <FxPanel snap={snap} />
-      <DrumPanel snap={snap} />
-      <div className={snap.rollId && snap.stretchId ? "pitch-editors paired" : "pitch-editors"}>
+      {/* 編集パネルのドック（#152）。以前は各パネルを position: fixed でタイムラインの
+          上に浮かせていたため、下のトラックヘッダとクリップを覆い、ロールは FX / ドラムを
+          丸ごと隠していた。タイムラインと下段の間に並べ、開いた分だけ .stage を縮める——
+          トラックはスクロールで全部届き、パネル同士も重ならない。どれが開いているかは
+          Engine のスナップショット（fxId / drumsId / rollId / stretchId）が持つので、
+          ここは並べるだけ。ロールと TS が隣に並ぶので #143 の組み合わせも特別扱いは要らない。 */}
+      <div className="dock" data-testid="dock">
+        <FxPanel snap={snap} />
+        <DrumPanel snap={snap} />
         <RollPanel snap={snap} />
         <StretchPanel snap={snap} />
       </div>

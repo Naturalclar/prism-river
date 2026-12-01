@@ -61,15 +61,17 @@ async function transposeUp12(page: Page, name: string) {
   await page.getByRole("button", { name: "ストレッチを閉じる" }).click();
 }
 
-/** 見えている範囲（スクロール枠の内側、画面の内側）に中心が 12px 以上入っているセルだけ。 */
+/** 見えている範囲（格子とパネルのスクロール枠の内側、画面の内側）に中心が 12px 以上入っているセルだけ。
+    パネルはドック（#152）の高さに合わせて中身をスクロールさせるので、パネルの枠でも切る。 */
 function visibleCells(page: Page, panel: string, cell: string) {
   return page.locator(`${panel} ${cell}`).evaluateAll(
-    (els, grid) => {
+    (els, [grid, box]) => {
       const g = document.querySelector(grid)!.getBoundingClientRect();
-      const left = Math.max(g.left, 0) + 12;
-      const right = Math.min(g.right, window.innerWidth) - 12;
-      const top = Math.max(g.top, 0) + 12;
-      const bottom = Math.min(g.bottom, window.innerHeight) - 12;
+      const p = document.querySelector(box)!.getBoundingClientRect();
+      const left = Math.max(g.left, p.left, 0) + 12;
+      const right = Math.min(g.right, p.right, window.innerWidth) - 12;
+      const top = Math.max(g.top, p.top, 0) + 12;
+      const bottom = Math.min(g.bottom, p.bottom, window.innerHeight) - 12;
       /* 鍵盤名（sticky）に隠れる左端の列は除く。 */
       const keyRight = Math.max(0, ...[...document.querySelectorAll(".roll-key")].map((k) => k.getBoundingClientRect().right));
       return els
@@ -81,11 +83,14 @@ function visibleCells(page: Page, panel: string, cell: string) {
         })
         .map(({ i }) => i);
     },
-    panel === ".rollpanel" ? ".roll-grid" : ".drum-grid",
+    [panel === ".rollpanel" ? ".roll-grid" : ".drum-grid", panel] as const,
   );
 }
 
 async function measureCells(page: Page, panel: string, cell: string) {
+  /* パネルの中身がスクロールするときは、格子の頭をパネルの上端へ寄せてから測る。 */
+  await page.locator(`${panel} .fx-top`).first().evaluate((el) => el.parentElement!.scrollTo({ top: 0 }));
+  await page.locator(panel === ".rollpanel" ? ".roll-grid" : ".drum-grid").evaluate((el) => el.scrollIntoView({ block: "start", inline: "nearest" }));
   const idx = await visibleCells(page, panel, cell);
   expect(idx.length, `${panel} に見えているセルがある`).toBeGreaterThan(0);
   /* 全部測ると遅いので、見えている中から最大 24 個を散らして選ぶ。 */
@@ -94,6 +99,21 @@ async function measureCells(page: Page, panel: string, cell: string) {
   const all = page.locator(`${panel} ${cell}`);
   const hits = await measureHits(all);
   return pick.map((i) => hits[i]);
+}
+
+/** パネルのスライダーを1本ずつパネルの中で見える所へ送ってから測る（ドックの高さで中身がスクロールするため）。 */
+async function measurePanelSliders(page: Page, panel: string) {
+  const sliders = page.getByTestId(panel).locator('input[type="range"]');
+  const n = await sliders.count();
+  const out: Hit[] = [];
+  for (let i = 0; i < n; i++) {
+    const s = sliders.nth(i);
+    // oxlint-disable-next-line no-await-in-loop
+    await s.evaluate((el) => el.scrollIntoView({ block: "center", inline: "nearest" }));
+    // oxlint-disable-next-line no-await-in-loop
+    out.push(...(await measureHits(s)));
+  }
+  return out;
 }
 
 for (const width of [1440, 390]) {
@@ -152,19 +172,27 @@ for (const width of [1440, 390]) {
     /* 上段のマスター音量などのスライダー。 */
     expectAtLeast(await measureHits(page.locator('.deck input[type="range"]')), 24);
 
-    /* ドラムの格子。390px ではパネルが left:274px 固定で格子が画面の外に出る
-       （当たり判定とは別の問題）ので、広い画面だけで測る。 */
-    if (width === 1440) {
-      await page.getByRole("button", { name: `${drum} のドラム`, exact: true }).click();
-      await expect(page.getByTestId("drumpanel")).toBeVisible();
-      expectAtLeast(await measureCells(page, ".drumpanel", ".drum-step"), 20);
-      await page.getByRole("button", { name: `${drum} のドラム`, exact: true }).click();
-      await expect(page.getByTestId("drumpanel")).toHaveCount(0);
-    }
+    /* ドラムの格子とスライダー。以前は 390px でパネルが left:274px 固定のため格子が画面の
+       外に出て、広い画面だけで測っていた。ドック（#152）に並ぶので両方の幅で測る。
+       パネルのスライダーも、浮かせていた頃は行を詰めて 20〜21px だったのを 24px にした（#204）。 */
+    await page.getByRole("button", { name: `${drum} のドラム`, exact: true }).click();
+    await expect(page.getByTestId("drumpanel")).toBeVisible();
+    expectAtLeast(await measureCells(page, ".drumpanel", ".drum-step"), 20);
+    expectAtLeast(await measurePanelSliders(page, "drumpanel"), 24);
+    await page.getByRole("button", { name: `${drum} のドラム`, exact: true }).click();
+    await expect(page.getByTestId("drumpanel")).toHaveCount(0);
 
-    /* ピアノロールの格子。 */
+    /* FX パネルのスライダー（EQ / Room / コンプ）。コンプは ON にしてから測る。 */
+    await page.getByRole("button", { name: "vocal_take_03_final のエフェクト", exact: true }).click();
+    await expect(page.getByTestId("fxpanel")).toBeVisible();
+    await page.getByTestId("fx-comp").click();
+    expectAtLeast(await measurePanelSliders(page, "fxpanel"), 24);
+    await page.getByRole("button", { name: "エフェクトを閉じる" }).click();
+
+    /* ピアノロールの格子とスライダー。 */
     await page.getByRole("button", { name: `${roll} のロール`, exact: true }).click();
     await expect(page.locator(".rollpanel")).toBeVisible();
     expectAtLeast(await measureCells(page, ".rollpanel", ".roll-cell"), 20);
+    expectAtLeast(await measurePanelSliders(page, "rollpanel"), 24);
   });
 }
