@@ -1,5 +1,5 @@
 import type { Locator, Page } from "@playwright/test";
-import { expect, load, makeTone, test } from "./helpers";
+import { expect, load, makeTone, menu, test } from "./helpers";
 
 /**
  * 操作部品の当たり判定（#158）。WCAG 2.2 AA（2.5.8）の最小 24×24px を、
@@ -101,9 +101,9 @@ for (const width of [1440, 390]) {
     /* 準備（追加・移調）は広い画面で行い、測る直前に目的の幅へ縮める（trackhead.spec と同じ理由）。 */
     await page.setViewportSize({ width: 1440, height: 900 });
     await load(page, [makeTone("vocal_take_03_final.wav", 220, 6)]);
-    await page.getByRole("button", { name: "ドラムを追加" }).click();
+    await menu(page, "追加", "ドラムを追加");
     await page.getByRole("button", { name: "ドラムを閉じる" }).click();
-    await page.getByRole("button", { name: "打ち込みを追加" }).click();
+    await menu(page, "追加", "打ち込みを追加");
     await page.getByRole("button", { name: "ピアノロールを閉じる" }).click();
     await expect(page.getByTestId("track-head")).toHaveCount(3);
     const names = await page.locator(".head-name").allTextContents();

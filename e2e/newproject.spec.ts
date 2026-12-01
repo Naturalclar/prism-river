@@ -1,4 +1,4 @@
-import { expect, load, makeTone, savedProject, setRange, test, type Page } from "./helpers";
+import { expect, load, makeTone, menu, menuItem, savedProject, setRange, test, type Page } from "./helpers";
 import { putCopy } from "./fixture";
 
 /**
@@ -9,18 +9,18 @@ import { putCopy } from "./fixture";
 
 async function exportPrism(page: Page, name: string): Promise<string> {
   const download = page.waitForEvent("download");
-  await page.getByRole("button", { name: "プロジェクトを書き出す", exact: true }).click();
+  await menu(page, "プロジェクト", "ファイルに書き出す（.prism）");
   const tmp = await (await download).path();
   if (!tmp) throw new Error("download path unavailable");
   await expect(page.getByTestId("log")).toContainText("プロジェクトを書き出しました");
   return putCopy(name, tmp);
 }
 
-const newButton = (page: Page) => page.getByRole("button", { name: "新規プロジェクト", exact: true });
+const newButton = (page: Page) => menuItem(page, "プロジェクト", "新規プロジェクト");
 
 test("新規プロジェクトは確認してから全部消し、やめれば残る", async ({ page }) => {
   /* 何も無く保存も無いときは押せない。 */
-  await expect(newButton(page)).toBeDisabled();
+  await expect(await newButton(page)).toBeDisabled();
 
   await load(page, [makeTone("np1.wav", 440), makeTone("np2.wav", 330, 3)]);
   await expect(page.locator(".clock i")).toHaveText("/ 00:03.00");
@@ -29,16 +29,16 @@ test("新規プロジェクトは確認してから全部消し、やめれば�
     expect(d.message()).toContain("トラック 2 本を消します");
     void d.dismiss();
   });
-  await newButton(page).click();
+  await (await newButton(page)).click();
   await expect(page.getByTestId("log")).toContainText("新規プロジェクトをやめました");
   await expect(page.getByTestId("track-head")).toHaveCount(2);
 
   page.once("dialog", (d) => void d.accept());
-  await newButton(page).click();
+  await (await newButton(page)).click();
   await expect(page.getByTestId("log")).toContainText("新規プロジェクトを始めました（トラック 2 本を消しました）");
   await expect(page.getByTestId("track-head")).toHaveCount(0);
   await expect(page.locator(".clock i")).toHaveText("/ 00:00.00");
-  await expect(newButton(page)).toBeDisabled();
+  await expect(await newButton(page)).toBeDisabled();
 });
 
 test("新規プロジェクトのあとリロードしても前のプロジェクトは戻らない", async ({ page }) => {
@@ -54,14 +54,14 @@ test("新規プロジェクトのあとリロードしても前のプロジェ�
     expect(d.message()).toContain("端末内の保存データも消します");
     void d.accept();
   });
-  await newButton(page).click();
+  await (await newButton(page)).click();
   await expect(page.getByTestId("track-head")).toHaveCount(0);
   expect(await savedProject(page)).toBeNull();
 
   /* 保存が無いので起動時の自動復元も走らず、「前回を復元」も出ない。 */
   await page.reload();
-  await expect(newButton(page)).toBeDisabled();
-  await expect(page.getByRole("button", { name: "前回を復元", exact: true })).toHaveCount(0);
+  await expect(await newButton(page)).toBeDisabled();
+  await expect(page.getByRole("menuitem", { name: "前回を復元", exact: true })).toHaveCount(0);
   await expect(page.getByTestId("track-head")).toHaveCount(0);
   await expect(page.getByTestId("log")).not.toContainText("前回の続きから開きました");
 });
@@ -75,7 +75,7 @@ test("「プロジェクトを読み込む」は .prism だけを受け、書き
   const prism = await exportPrism(page, "newproject.prism");
 
   page.once("dialog", (d) => void d.accept());
-  await newButton(page).click();
+  await (await newButton(page)).click();
   await expect(page.getByTestId("track-head")).toHaveCount(0);
 
   /* 0 本なので確認ダイアログは出ない。 */

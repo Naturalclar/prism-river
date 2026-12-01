@@ -1,5 +1,5 @@
 import type { Locator } from "@playwright/test";
-import { expect, load, makeTone, peakMeter, setRange, test, wavWindowPeak, type Page } from "./helpers";
+import { expect, load, makeTone, menu, openMenu, peakMeter, setRange, test, wavWindowPeak, type Page } from "./helpers";
 
 /**
  * #159: トラックの削除を取り消す。消した直後のログに「元に戻す」が出て、
@@ -75,7 +75,7 @@ test("✕ で消したトラックを「元に戻す」と Ctrl+Z で同じ位�
 
   /* 戻したトラックは書き出しにも乗る（ソロなので鳴るのは undoB だけ）。 */
   const download = page.waitForEvent("download");
-  await page.getByRole("button", { name: "ミックスを書き出す", exact: true }).click();
+  await menu(page, "書き出し", "WAV で書き出す");
   const file = await (await download).path();
   if (!file) throw new Error("download path unavailable");
   expect(wavWindowPeak(file, 0.2, 2.8)).toBeGreaterThan(1000);
@@ -130,7 +130,7 @@ test("再生中に消して戻すと、コンプの配線ごと戻ってその�
    戻すと、待っていた変更のまとまりが残り、以後の格子の編集が足されるだけで
    レンダーされなくなっていた。 */
 test("編集待ちのあいだに消して戻したドラムも、そのあと格子を編集できる", async ({ page }) => {
-  await page.getByRole("button", { name: "ドラムを追加" }).click();
+  await menu(page, "追加", "ドラムを追加");
   await page.getByTestId("drum-preset-empty").click();
   await expect(page.getByTestId("drum-kick-0")).toHaveAttribute("aria-pressed", "false");
   /* 長い音にしてストレッチを遅くし、その後ろに格子の編集を待たせる。 */
@@ -173,7 +173,7 @@ test("新規プロジェクトのあとは、前のプロジェクトで消し�
   await expect(heads(page)).toHaveCount(1);
 
   page.once("dialog", (d) => void d.accept());
-  await page.getByRole("button", { name: "新規プロジェクト", exact: true }).click();
+  await menu(page, "プロジェクト", "新規プロジェクト");
   await expect(heads(page)).toHaveCount(0);
   await expect(page.getByTestId("log")).toContainText("新規プロジェクトを始めました");
 
@@ -235,9 +235,11 @@ test("WAV の書き出し中に消したトラックは、完了の通知のあ�
 
   /* 書き出しを始め、レンダーが返る前に wavB を消す。 */
   const download = page.waitForEvent("download");
+  /* 書き出しはメニューの項目（#160）。開いておき、項目と削除を同じタスクで押す。 */
+  await openMenu(page, "書き出し");
   await clickTogether(
     page,
-    page.getByRole("button", { name: "ミックスを書き出す", exact: true }),
+    page.getByRole("menuitem", { name: "WAV で書き出す", exact: true }),
     page.getByRole("button", { name: "wavB を削除", exact: true }),
   );
   await download;
@@ -252,9 +254,11 @@ test("WAV の書き出し中に消したトラックは、完了の通知のあ�
 
   /* 裏の通知のあとでも、ユーザーの次の操作（ここではバスの割り当て）で取り消しは終わる。 */
   const download2 = page.waitForEvent("download");
+  /* 書き出しはメニューの項目（#160）。開いておき、項目と削除を同じタスクで押す。 */
+  await openMenu(page, "書き出し");
   await clickTogether(
     page,
-    page.getByRole("button", { name: "ミックスを書き出す", exact: true }),
+    page.getByRole("menuitem", { name: "WAV で書き出す", exact: true }),
     page.getByRole("button", { name: "wavB を削除", exact: true }),
   );
   await download2;

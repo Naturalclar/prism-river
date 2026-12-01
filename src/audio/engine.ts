@@ -268,6 +268,8 @@ export class Engine {
   private bouncing = false;
   private webmBusy = false;
   private mp3Busy = false;
+  /* .prism の書き出し中（#160）。音声の書き出しの排他（exporting）には含めない。 */
+  private projectBusy = false;
   private message = "音声ファイルを読み込むと計測が始まります。";
   /**
    * 直前に消したトラック（#159）。Track をノードごと取っておき、戻すときは
@@ -395,6 +397,7 @@ export class Engine {
       openingMidi: this.openingMidi,
       webmBusy: this.webmBusy,
       mp3Busy: this.mp3Busy,
+      projectBusy: this.projectBusy,
     };
   }
 
@@ -1205,8 +1208,10 @@ export class Engine {
    * deliverBlob。サーバーには何も送らない。
    */
   async exportProjectFile(): Promise<void> {
+    if (this.projectBusy) return;
     const p = this.exportProject();
     if (!p) return;
+    this.projectBusy = true;
     this.say("プロジェクトをまとめています …");
     try {
       const blob = await packProject(p.meta, p.blobs);
@@ -1219,6 +1224,9 @@ export class Engine {
       );
     } catch (err) {
       this.report(`プロジェクトの書き出しに失敗しました: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      this.projectBusy = false;
+      this.emit();
     }
   }
 

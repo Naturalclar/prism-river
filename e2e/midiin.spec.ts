@@ -1,4 +1,4 @@
-import { expect, test, wavWindowPeak } from "./helpers";
+import { expect, menu, test, wavWindowPeak } from "./helpers";
 
 /**
  * #56: MIDI 実機入力。実機は CI に無いので、`navigator.requestMIDIAccess` を
@@ -60,7 +60,7 @@ test("MIDI キーボードで弾いて録るとトラックになり、弾いた
 
   /* 弾いた音程で実際に鳴る: 書き出した WAV にトーンのピークが立つ。 */
   const download = page.waitForEvent("download");
-  await page.getByRole("button", { name: "ミックスを書き出す", exact: true }).click();
+  await menu(page, "書き出し", "WAV で書き出す");
   await expect(page.getByTestId("log")).toContainText("書き出しました", { timeout: 15_000 });
   const file = await (await download).path();
   if (!file) throw new Error("download path unavailable");
@@ -78,7 +78,7 @@ test("MIDI 録音は保存 → リロード → 復元で戻る", async ({ page 
   await expect(page.getByTestId("track-head")).toHaveCount(1, { timeout: 10_000 });
 
   /* srcBytes のノート列 JSON から再レンダーされて戻る。 */
-  await page.getByRole("button", { name: "プロジェクトを保存", exact: true }).click();
+  await menu(page, "プロジェクト", "プロジェクトを保存（この端末）");
   await expect(page.getByTestId("log")).toContainText("プロジェクトを保存しました");
   await page.reload();
   /* リロードすると自動で戻る（#80）。 */

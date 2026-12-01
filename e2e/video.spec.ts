@@ -1,4 +1,4 @@
-import { expect, test, wavWindowPeak } from "./helpers";
+import { expect, menu, test, wavWindowPeak } from "./helpers";
 
 /**
  * #31 段1: 動画コンテナの取り込み。テスト内で音声つき webm をその場生成して
@@ -56,7 +56,7 @@ test("音声つき動画（webm）をドロップすると音声トラックに�
 
   /* 取り込んだ音声はそのまま書き出しにも乗る。 */
   const download = page.waitForEvent("download");
-  await page.getByRole("button", { name: "ミックスを書き出す", exact: true }).click();
+  await menu(page, "書き出し", "WAV で書き出す");
   await expect(page.getByTestId("log")).toContainText("書き出しました", { timeout: 15_000 });
   const file = await (await download).path();
   if (!file) throw new Error("download path unavailable");
