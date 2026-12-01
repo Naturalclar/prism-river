@@ -97,11 +97,18 @@ button{font:inherit; color:inherit; background:none; border:none; cursor:pointer
    以前は箱が高さ 4px の線だけで、縦に 4px 外すと押せなかった。箱を 24px にして
    透明にし、見えている細い線は擬似要素のトラックで描く（#158）。
    上下の負のマージンでレイアウト上の高さは 14px に留め、FX / ドラム / ロールの
-   パネルの行を伸ばさない（パネルがトラック列を余計に覆わないように）。 */
+   パネルの行を伸ばさない（パネルがトラック列を余計に覆わないように）。
+   24px が丸ごと押せるのはトラックヘッダ（行の高さ＝24px）と上段だけ。パネルの中は
+   行の間隔が 24px に足りず、隣のスライダーと 3〜4px 重なって実際の判定は 20〜21px。
+   パネルの間隔を広げると FX パネルの高さの上限（#178）を超えるので、パネルの作り直し
+   （#152）で揃える。 */
 input[type=range]{
   -webkit-appearance:none; appearance:none; height:24px; margin-block:-5px;
   background:transparent; cursor:pointer;
 }
+/* フォーカスの枠は箱の内側に描く。外側（既定の offset 2px）だと 28px になり、
+   トラックヘッダでは上のバス行・下の PAN 行に掛かる（#158）。 */
+input[type=range]:focus-visible{outline-offset:-2px}
 input[type=range]::-webkit-slider-runnable-track{
   height:4px; border-radius:2px; background:var(--line-strong);
 }
@@ -204,27 +211,27 @@ input[type=range]::-moz-range-thumb{
    行の高さを文字サイズに任せると、注記の文字を大きくしたときに下の行がはみ出す。
    当たり判定（#158）: ボタン行・バス行・VOL・PAN は横に重なって並ぶので、それぞれ
    24px の帯が重ならないよう中心を 24px ずつ離す。4 帯で 96px、残り 13px（110 − 96 −
-   下の罫線 1）に名前行は入りきらないので、名前行は 15px にして上の余白を無くし、
+   下の罫線 1）に名前行は入りきらないので、名前行は 14px にして上の余白を 1px に詰め、
    ✕ の当たり判定はボタン行の右側（ボタン行のボタンが届かない所）へ下向きに伸ばす。
    行を 24px に広げると 5 行で 110px を超えるので、見た目の大きさは変えていない。
-   縦の配置（ヘッダ上端から）: 名前 0–15 ／ ボタン 15–35（判定 13–37）／
+   縦の配置（ヘッダ上端から）: 名前 1–15 ／ ボタン 15–35（判定 13–37）／
    バス 39–59（判定 37–61）／ VOL 61–85 ／ PAN 85–109。 */
 .head{
-  height:110px; border-bottom:1px solid var(--line); padding:0 10px;
+  height:110px; border-bottom:1px solid var(--line); padding:1px 10px 0;
   display:flex; flex-direction:column; gap:0; position:relative;
 }
 .head > *{flex:none}
 .head::before{content:""; position:absolute; left:0; top:0; bottom:0; width:3px; background:var(--tc)}
 .head-row{display:flex; align-items:center; gap:4px}
-.head-title{height:15px}
+.head-title{height:14px}
 .head-tools{height:20px; margin-bottom:4px}
 .head-name{
-  flex:1 1 auto; font-size:12.5px; line-height:15px; font-weight:500; overflow:hidden;
+  flex:1 1 auto; font-size:12.5px; line-height:14px; font-weight:500; overflow:hidden;
   text-overflow:ellipsis; white-space:nowrap;
 }
-/* 削除 ✕ は見た目 15px の高さで、当たり判定は上端から下へ 24px（#158）。
+/* 削除 ✕ は見た目 14px の高さで、当たり判定は上端から下へ 24px（#158）。
    上へ広げると 1 本目のヘッダでは列の上端で切れる。下はボタン行の右端の空きに入る。 */
-.head-title .tog{height:15px}
+.head-title .tog{height:14px}
 .head-title .tog::before{top:-1px; bottom:auto; height:24px}
 /* 11px（#155）でも「FX」が .tog の枠に収まるよう、字間は付けない。 */
 .tog{
