@@ -508,10 +508,13 @@ input[type=range]::-moz-range-thumb{
   font-size:17px; font-weight:600; color:var(--text-dim);
 }
 .blank span{font-size:12.5px}
+/* ドロップの受け口。文字は 19px・太さ 400 で大きい文字に当たらず 4.5:1 が要る。--accent の文字は
+   ライトで --accent-soft を重ねた地の上に 3.9:1 しか出ないので、文字は --text にして、
+   アクセント色は破線の枠と淡い塗りで見せる（#201）。 */
 .catch{
   position:absolute; inset:0; z-index:9; display:none; place-content:center;
   background:var(--accent-soft); border:2px dashed var(--accent);
-  font-family:"IBM Plex Sans Condensed",sans-serif; font-size:19px; color:var(--accent);
+  font-family:"IBM Plex Sans Condensed",sans-serif; font-size:19px; color:var(--text);
 }
 .stage.armed .catch{display:grid}
 

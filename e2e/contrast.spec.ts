@@ -326,3 +326,81 @@ for (const scheme of ["dark", "light"] as const) {
     expect([...new Set(bad)], "塗りの上で 4.5:1 未満の文字").toEqual([]);
   });
 }
+
+/* ── ドロップのオーバーレイ（#201）──────────────────────────────────────
+   ファイルをドラッグしたときの「ドロップして読み込む」（.catch）は 19px・太さ 400 なので
+   大きい文字には当たらず、基準は 4.5:1。.catch は .stage 全面に重なる兄弟要素で、
+   祖先をたどっても実際に後ろに見えるもの（レーン / ヘッダ / 地の色）は出てこない。
+   そこで文字の上の数点で、.catch を除いた elementsFromPoint の一番手前から祖先へ背景を集め、
+   その手前に .catch 自身の半透明の塗り（--accent-soft）を重ねた色を実効背景とする。 */
+
+/** .stage に dragenter を1回送ってオーバーレイを出す（App.tsx はファイルの有無を見ず深さで数える）。 */
+async function showDropOverlay(page: Page) {
+  await page.locator(".stage").evaluate((stage) => {
+    const dt = new DataTransfer();
+    dt.items.add(new File([new Uint8Array(8)], "x.wav", { type: "audio/wav" }));
+    stage.dispatchEvent(new DragEvent("dragenter", { bubbles: true, cancelable: true, dataTransfer: dt }));
+  });
+  await expect(page.locator(".stage")).toHaveClass(/armed/);
+  await expect(page.locator(".catch")).toBeVisible();
+}
+
+/** 文字の左端・中央・右端（縦は中央）それぞれで、文字色と手前から奥への背景の層。 */
+function dropOverlaySamples(page: Page) {
+  return page.locator(".catch").evaluate((cat) => {
+    const range = document.createRange();
+    range.selectNodeContents(cat);
+    const r = range.getBoundingClientRect();
+    const own = getComputedStyle(cat).backgroundColor;
+    const y = r.top + r.height / 2;
+    return [0.05, 0.5, 0.95].map((f) => {
+      const x = r.left + r.width * f;
+      const under = document.elementsFromPoint(x, y).find((e) => e !== cat && !cat.contains(e));
+      const layers = [own];
+      for (let e: Element | null = under ?? null; e; e = e.parentElement) {
+        const bg = getComputedStyle(e).backgroundColor;
+        if (bg === "rgba(0, 0, 0, 0)" || bg === "transparent") continue;
+        layers.push(bg);
+        if (bg.startsWith("rgb(")) break;
+      }
+      return {
+        at: `${Math.round(f * 100)}% の位置（下は .${under?.className.toString().split(" ")[0] ?? "?"}）`,
+        fontPx: parseFloat(getComputedStyle(cat).fontSize),
+        weight: Number(getComputedStyle(cat).fontWeight),
+        color: getComputedStyle(cat).color,
+        layers,
+      };
+    });
+  });
+}
+
+for (const scheme of ["dark", "light"] as const) {
+  test(`ドロップのオーバーレイの文字が 4.5:1 以上で読める（${scheme}・#201）`, async ({ page }) => {
+    await page.emulateMedia({ colorScheme: scheme });
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto("/");
+
+    const bad: string[] = [];
+    const measure = async (where: string) => {
+      await showDropOverlay(page);
+      const rows = await dropOverlaySamples(page);
+      expect(rows).toHaveLength(3);
+      for (const r of rows) {
+        /* 大きい文字（24px 以上か 18.66px 以上の太字）なら 3:1 でよいが、今は当たらない前提で 4.5 を見る。 */
+        expect(r.fontPx >= 24 || (r.fontPx >= 18.66 && r.weight >= 700), "大きい文字の扱いになっている").toBe(false);
+        const ratio = contrast(r.color, r.layers);
+        if (ratio < MIN_CONTRAST) bad.push(`${where} ${r.at} ${r.color} on ${r.layers.join(" / ")} ${ratio.toFixed(2)}:1`);
+      }
+      /* 片付け: dragleave で深さを 0 に戻す。 */
+      await page.locator(".stage").evaluate((s) => s.dispatchEvent(new DragEvent("dragleave", { bubbles: true })));
+      await expect(page.locator(".stage")).not.toHaveClass(/armed/);
+    };
+
+    /* トラックの無い所（地の色）と、レーンの上（トラックを並べて文字の下までレーンで埋める）。 */
+    await measure("トラックなし");
+    await load(page, Array.from({ length: 8 }, (_, i) => makeTone(`t${i}.wav`, 150 + 50 * i, 1)));
+    await measure("レーンの上");
+
+    expect(bad, "オーバーレイの文字が 4.5:1 未満").toEqual([]);
+  });
+}
