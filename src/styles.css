@@ -161,10 +161,14 @@ input[type=range]::-moz-range-thumb{
 
 /* track header */
 .head.selected{background:var(--accent-soft)}
+/* 高さは LANE_H（110px）固定でレーンと揃える。名前行・ボタン行・バス行・VOL・PAN の
+   5 行を収めるため、余白と行間を詰め、VOL / PAN 行の高さを固定する（#161）。
+   行の高さを文字サイズに任せると、注記の文字を大きくしたときに下の行がはみ出す。 */
 .head{
-  height:110px; border-bottom:1px solid var(--line); padding:8px 10px;
-  display:flex; flex-direction:column; gap:6px; position:relative;
+  height:110px; border-bottom:1px solid var(--line); padding:5px 10px;
+  display:flex; flex-direction:column; gap:3px; position:relative;
 }
+.head > *{flex:none}
 .head::before{content:""; position:absolute; left:0; top:0; bottom:0; width:3px; background:var(--tc)}
 .head-row{display:flex; align-items:center; gap:4px}
 .head-name{
@@ -196,6 +200,7 @@ input[type=range]::-moz-range-thumb{
 .buspot span{font-size:10px; font-weight:600}
 
 .head-pot{display:flex; align-items:center; gap:6px}
+.head > .head-pot{height:14px}
 .head-pot span{font-size:9.5px; letter-spacing:.08em; color:var(--text-faint); width:15px}
 .head-pot input{flex:1 1 auto; min-width:0}
 .head-pot em{font-style:normal; font-size:10px; color:var(--text-faint); width:30px; text-align:right}
@@ -367,8 +372,10 @@ input[type=range]::-moz-range-thumb{
 @media (max-width:680px){
   /* 狭い画面ではログが2〜3行になり、パネルの下端が上がる（#150）。ロールの上端が
      旧来より上に来てトラックの操作を覆わないよう、上がった分は高さから差し引く。
-     ただし格子が見えなくなるほどは縮めない。 */
-  .pitch-editors .rollpanel{max-height:max(8rem, calc(34dvh + 28px - var(--log-h, 28px))); overflow:auto}
+     ただし格子が見えなくなるほどは縮めない。
+     トラックヘッダのボタン行は名前の下の 2 段目に移った（#161）。1 本目のヘッダの
+     S / M / FX / 移調 を覆わないよう、その 1 段ぶん（約 28px）さらに低くする。 */
+  .pitch-editors .rollpanel{max-height:max(8rem, calc(34dvh - var(--log-h, 28px))); overflow:auto}
   .pitch-editors .roll-grid{min-height:5rem}
   .pitch-editors.paired{grid-template-columns:minmax(0,1fr)}
   .pitch-editors.paired > div{max-height:calc((100dvh - var(--panel-b) - 24px) / 2)}
