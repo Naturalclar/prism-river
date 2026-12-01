@@ -65,3 +65,50 @@ test("トラックを消すと空の案内に戻る", async ({ page }) => {
   await expect(page.getByTestId("track-head")).toHaveCount(0);
   await expect(page.getByText("音声ファイルをここへドロップ")).toBeVisible();
 });
+
+/* #151: クリックでフォーカスが残ったボタン／スライダーが Space を受け取り、
+   再生されないうえに直前のボタン（ミュート等）がもう一度押されていた。 */
+test("ボタンやスライダーをクリックした後の Space でも再生／一時停止が切り替わる", async ({ page }) => {
+  await load(page, [makeTone("sp-a.wav", 440, 8), makeTone("sp-b.wav", 330, 8), makeTone("sp-c.wav", 220, 8)]);
+  const play = page.getByRole("button", { name: "再生", exact: true });
+  const pause = page.getByRole("button", { name: "一時停止", exact: true });
+  const mute = page.getByRole("button", { name: /をミュート/ }).first();
+
+  await mute.click();
+  await expect(mute).toHaveAttribute("aria-pressed", "true");
+  await page.keyboard.press("Space");
+  await expect(pause).toBeVisible();
+  /* ミュートは押し直されない。 */
+  await expect(mute).toHaveAttribute("aria-pressed", "true");
+  await page.keyboard.press("Space");
+  await expect(play).toBeVisible();
+  await expect(mute).toHaveAttribute("aria-pressed", "true");
+
+  const vol = page.getByRole("slider", { name: /の音量/ }).first();
+  await vol.click();
+  await expect(vol).toBeFocused();
+  await page.keyboard.press("Space");
+  await expect(pause).toBeVisible();
+  await page.keyboard.press("Space");
+  await expect(play).toBeVisible();
+});
+
+test("数値入力欄での Space / Backspace は横取りしない", async ({ page }) => {
+  await load(page, [makeTone("num-a.wav", 440, 4), makeTone("num-b.wav", 330, 4)]);
+  /* 選択中のトラックがあっても、入力欄の Backspace でトラックは消えない。 */
+  await page.getByTestId("clip").first().click();
+  await expect(page.getByTestId("track-head").first()).toHaveClass(/selected/);
+  await page.getByRole("button", { name: "num-a の移調・テンポ" }).click();
+  await page.getByRole("button", { name: "まとめて移調", exact: true }).click();
+
+  const delta = page.getByRole("spinbutton", { name: "半音差" });
+  await delta.click();
+  await page.keyboard.press("End");
+  await page.keyboard.press("Backspace");
+  await page.keyboard.type("5");
+  await page.keyboard.press("Space");
+  /* 初期値 -3 の末尾を Backspace で消して 5 を打つので -5 になる。 */
+  await expect(delta).toHaveValue("-5");
+  await expect(page.getByTestId("track-head")).toHaveCount(2);
+  await expect(page.getByRole("button", { name: "再生", exact: true })).toBeVisible();
+});

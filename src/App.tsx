@@ -30,6 +30,20 @@ import {
  */
 const AUTOSAVE_DELAY = 1200;
 
+/* キー入力そのものが操作になる要素か（#151）。文字・数値を打つ input、
+   textarea、select、contenteditable では Space / Delete / Backspace を
+   その要素に任せる。range / checkbox / button 等の「押す・つまむ」部品は
+   ここに含めず、グローバルのショートカットを優先する。 */
+const KEY_PASSTHROUGH_INPUTS = new Set(["range", "checkbox", "radio", "button", "submit", "reset", "file", "color", "image"]);
+
+function ownsKeys(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  if (target.isContentEditable) return true;
+  if (target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement) return true;
+  if (target instanceof HTMLInputElement) return !KEY_PASSTHROUGH_INPUTS.has(target.type);
+  return false;
+}
+
 export default function App() {
   const snap = useSyncExternalStore(engine.subscribe, engine.getSnapshot);
   const [armed, setArmed] = useState(false);
@@ -205,11 +219,14 @@ export default function App() {
   };
 
   /* Space で再生／一時停止、Delete / Backspace で選択中トラックの削除。
-     フォーム上のキー入力は横取りしない。 */
+     文字を打つ欄（数値・テキスト入力、select 等）のキー入力だけは横取りしない。
+     ボタンやスライダーはクリックするとフォーカスが残るので、以前のように
+     input / button 全部を素通しにすると、ミュートを押した直後の Space が
+     再生にならずミュートをもう一度押してしまっていた（#151）。
+     ボタンのキーボード操作は Enter で残る。 */
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      const target = e.target as Element | null;
-      if (target?.matches?.("input, button")) return;
+      if (ownsKeys(e.target)) return;
       if (e.code === "Delete" || e.code === "Backspace") {
         e.preventDefault();
         engine.removeSelected();
@@ -226,8 +243,17 @@ export default function App() {
       e.preventDefault();
       engine.toggle();
     };
+    /* ボタンは Space の keyup で click が発火するブラウザがあるので、
+       keyup 側も止めて二重に押されないようにする（#151）。 */
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.code === "Space" && !ownsKeys(e.target)) e.preventDefault();
+    };
     addEventListener("keydown", onKey);
-    return () => removeEventListener("keydown", onKey);
+    addEventListener("keyup", onKeyUp);
+    return () => {
+      removeEventListener("keydown", onKey);
+      removeEventListener("keyup", onKeyUp);
+    };
   }, []);
 
   /* テーマ切り替え時のルーラーの描き直しは Ruler 自身が matchMedia を購読して行う。 */
