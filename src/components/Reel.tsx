@@ -1,4 +1,4 @@
-import { type RefObject, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { engine } from "../audio/instance";
 import type { Snapshot } from "../audio/engine";
 import { catchLeft, inCatchView } from "../lib/follow";
@@ -45,6 +45,28 @@ export function Reel({ snap, rack }: { snap: Snapshot; rack: RefObject<HTMLDivEl
     };
   }, [rack]);
 
+  /* ヘッダ列の末尾余白（.rack-list::after・--rack-tail）を実寸で合わせ、ヘッダ列の
+     最大 scrollTop を .reel の最大 scrollTop にぴったり揃える（#207）。.reel には
+     録音中の仮レーン（ヘッダが無い）と横スクロールバーのぶん余計な高さがあり、
+     その有無で必要な余白が変わる。固定値（#149 の 140px）だと仮レーンが無いときに
+     ヘッダ列だけが深く送れ、下のヘッダの部品にフォーカス・scrollIntoView が当たると
+     行き過ぎ→同期で引き戻され、部品が百数十 px 跳んでいた。 */
+  const fitRackTail = useCallback(() => {
+    const el = reel.current;
+    const list = rack.current;
+    if (!el || !list) return;
+    const reelMax = el.scrollHeight - el.clientHeight;
+    /* ヘッダ自体の高さ（余白を除く）。scrollHeight は中身が表示高さより低いと
+       clientHeight になり余白の量と区別できないので、最後のヘッダの下端で測る。 */
+    const last = list.lastElementChild;
+    const heads = last
+      ? last.getBoundingClientRect().bottom - list.getBoundingClientRect().top + list.scrollTop
+      : 0;
+    const tail = Math.max(0, reelMax + list.clientHeight - heads);
+    const value = `${tail}px`;
+    if (list.style.getPropertyValue("--rack-tail") !== value) list.style.setProperty("--rack-tail", value);
+  }, [rack]);
+
   useLayoutEffect(() => {
     const el = reel.current;
     if (!el) return;
@@ -53,12 +75,21 @@ export function Reel({ snap, rack }: { snap: Snapshot; rack: RefObject<HTMLDivEl
     const measure = () => {
       setViewW(el.clientWidth);
       setViewH(el.clientHeight);
+      fitRackTail();
     };
     const ro = new ResizeObserver(measure);
     ro.observe(el);
+    /* .reel の中身の高さ（レーン・仮レーン）と、ヘッダ列の表示高さの変化も拾う（#207）。 */
+    const lanes = el.querySelector(".lanes");
+    if (lanes) ro.observe(lanes);
+    if (rack.current) ro.observe(rack.current);
     measure();
     return () => ro.disconnect();
-  }, []);
+  }, [fitRackTail, rack]);
+
+  /* トラック・仮レーンの出入りは再レンダーで来るので、描画のたびに合わせ直す（#207）。
+     値が変わらなければ何も書かないので、余計なレイアウトは起きない。 */
+  useLayoutEffect(fitRackTail);
 
   /* 再生位置への追従（#154）。プレイヘッドが右端の手前まで来たら1画面ぶん
      ページ送りし（Logic の Catch）、ループの折り返しやシークで左へ外れたら
