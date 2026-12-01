@@ -31,6 +31,9 @@ test("EQ の低シェルフが書き出しに効く", async ({ page }) => {
 });
 
 test("FX を開いたまま選択を変えると、パネルもそのトラックに切り替わる（#79）", async ({ page }) => {
+  /* 既定の 720px 高だと、開いた FX パネルが2本目のヘッドをほぼ覆う（名前の上端
+     数 px だけが覗いていた）。下段にログの行が増えた（#150）ので高さを明示する。 */
+  await page.setViewportSize({ width: 1280, height: 900 });
   await load(page, [makeTone("a.wav", 150, 1), makeTone("b.wav", 300, 1)]);
   const heads = page.getByTestId("track-head");
   const title = page.getByTestId("fxpanel").locator(".fx-top b").first();
