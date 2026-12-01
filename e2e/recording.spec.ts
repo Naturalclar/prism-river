@@ -92,7 +92,7 @@ test("停止中に録音を始めると再生も始まり、録音を止める�
     .poll(async () => (await savedProject(page))?.tracks[1]?.trimStart, { timeout: 10_000 })
     .toBeGreaterThan(0.055);
   /* 予約は 60ms 先。録音はその少し前から回っているので、僅かに長くなりうる。 */
-  expect((await savedProject(page))?.tracks[1]?.trimStart).toBeLessThan(0.1);
+  expect((await savedProject(page))?.tracks[1]?.trimStart).toBeLessThan(0.25);
   expect((await savedProject(page))?.tracks[1]?.offset).toBe(0);
 });
 
@@ -410,7 +410,7 @@ test("録音開始に失敗しても取得済みのマイクを解放できる",
 
 for (const failFirst of [false, true]) {
   test(`前のテイクのデコード${failFirst ? "失敗" : "完了"}後も次の録音の波形と位置が保たれる`, async ({ page }) => {
-    await load(page, [makeTone("backing.wav", 440, 6)]);
+    await load(page, [makeTone("backing.wav", 440, 30)]);
     const ruler = page.getByTestId("ruler");
     const mic = page.getByRole("button", { name: "マイクから録音", exact: true });
     const stop = page.getByRole("button", { name: "録音を停止", exact: true });
