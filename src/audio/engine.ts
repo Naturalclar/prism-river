@@ -143,6 +143,8 @@ export class Engine {
   private rec: RecSession | null = null;
   private projectGeneration = 0;
   private openingMic = false;
+  /** マイクの許可待ちの間に 停止 が押された（録音を始めずに取り消す）。 */
+  private micCancelled = false;
   private recRaf = 0;
   private recCount = 0;
   /** 録音中の仮クリップ（#63）。本物に差し替わるまでのあいだだけ持つ。 */
@@ -1170,12 +1172,20 @@ export class Engine {
    * 押せば再生も始まり、止めれば再生も止まる。再生位置は止めた所に残す。
    */
   toggleRecord(): void {
-    if (this.rec) {
-      this.stopRecording();
-      if (this.playing) this.halt();
+    if (this.stopRecording()) {
+      this.haltWithRecording();
       return;
     }
     void this.startRecording();
+  }
+
+  /** 録音を止めたときに、鳴っているものを全部止める（位置は止めた所に残す）。 */
+  private haltWithRecording(): void {
+    /* 再生のほかに試聴・比較が鳴っていることがある（どれも再生を止めて鳴る）。
+       録音を止めたのに音だけ残る、を作らない。 */
+    this.cancelComparison();
+    this.stopAudition();
+    if (this.playing) this.halt();
   }
 
   /**
@@ -1195,6 +1205,7 @@ export class Engine {
     this.rec = null;
     this.take = null;
     this.openingMic = false;
+    this.micCancelled = false;
     this.midiIn?.close();
     this.midiIn = null;
     this.openingMidi = false;
@@ -1209,6 +1220,7 @@ export class Engine {
     if (this.rec || this.openingMic) return;
     const generation = this.projectGeneration;
     this.openingMic = true;
+    this.micCancelled = false;
     this.say("マイクを準備しています …");
     let res;
     try {
@@ -1225,6 +1237,14 @@ export class Engine {
     this.openingMic = false;
     if ("error" in res) {
       this.say(res.error);
+      return;
+    }
+    /* 許可待ちの間に 停止 が押されていたら、録音も再生も始めない（#147）。
+       止めたはずなのに、許可した瞬間に鳴り出して録り始めるのを防ぐ。 */
+    if (this.micCancelled) {
+      this.discardMic(res.rec);
+      this.say("録音を取り消しました。");
+      this.emit();
       return;
     }
     this.rec = res.rec;
@@ -1287,11 +1307,14 @@ export class Engine {
       t.trimStart = span.trimStart;
       /* デコード中に再生が始まっていたら、録音トラックもその場から鳴らす（#50）。
          ● での停止は再生も止める（#147）が、デバイス切断などで録音だけが
-         止まったときや、デコード中に再生し直したときはここで拾う。 */
-      this.rebuildIfPlaying();
+         止まったときや、デコード中に再生し直したときはここで拾う。
+         ただし次の録音がもう回っているなら組み直さない。組み直すと再生だけが
+         予約ぶん遅れて、録音中のテイクが聴いている音からずれる。このトラックは
+         次に再生を始めたときから鳴る。 */
+      if (!this.rec) this.rebuildIfPlaying();
       this.refreshTelemetry();
       this.say(
-        `${name} — ${buf.duration.toFixed(2)}s / ${buf.numberOfChannels}ch / ${buf.sampleRate}Hz / ` +
+        `${name} — ${(t.trimEnd - t.trimStart).toFixed(2)}s / ${buf.numberOfChannels}ch / ${buf.sampleRate}Hz / ` +
           `位置 ${take.at.toFixed(2)}s / デコード ${ms.toFixed(0)}ms`,
       );
       /* 録音もトラックが増える＝音に効く変更。自動保存（#80）に乗せる。 */
@@ -2030,7 +2053,7 @@ export class Engine {
     /* 録音中の 再生/一時停止 は、録音ごと止める（#147）。再生が先に終わって
        録音だけ続いているときも、ここで再生を始めずに録音を止める。 */
     if (this.stopRecording()) {
-      if (this.playing) this.halt();
+      this.haltWithRecording();
       return;
     }
     if (this.playing) this.halt();
@@ -2038,8 +2061,10 @@ export class Engine {
   }
 
   stop(): void {
-    /* 録音中の停止は、録音も止めて頭へ戻る（#147）。 */
+    /* 録音中の停止は、録音も止めて頭へ戻る（#147）。マイクの許可待ちなら、
+       その録音は始めさせない。 */
     this.stopRecording();
+    if (this.openingMic) this.micCancelled = true;
     this.cancelComparison();
     this.stopAudition();
     this.halt(true);
@@ -2122,7 +2147,12 @@ export class Engine {
       this.halt(false, true);
       this.seekAt = 0;
       this.emitFrame();
-      this.say("再生を終了しました。");
+      /* 録音は曲の終わりを越えて続く（#147）。止め方が分かるように残す。 */
+      this.say(
+        this.rec
+          ? "再生を終了しました。録音は続いています … ● を押すと停止してトラックになります。"
+          : "再生を終了しました。",
+      );
       return;
     }
     this.raf = requestAnimationFrame(this.tick);

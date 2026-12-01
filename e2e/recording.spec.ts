@@ -1,4 +1,4 @@
-import { canvasPixelSum, expect, load, makeTone, test } from "./helpers";
+import { canvasPixelSum, expect, load, makeTone, savedProject, test, type Page } from "./helpers";
 
 /** マイク録音（フェイクデバイス・権限拒否）。 */
 
@@ -55,7 +55,8 @@ test("再生に重ねた録音は、録り始めた位置に置かれる", async
 /* #147: 停止中に ● を押しても録音だけが始まり、伴奏が鳴らなかった。録音と
    再生は一緒に始まり、一緒に止まる（Logic Pro の標準の動き）。 */
 test("停止中に録音を始めると再生も始まり、録音を止めると再生も止まる", async ({ page }) => {
-  await load(page, [makeTone("base.wav", 440, 8)]);
+  /* 遅い実行環境でも、止める前に曲の終わり（＝頭へ戻る）へ届かない長さにする。 */
+  await load(page, [makeTone("base.wav", 440, 30)]);
   await page.getByRole("button", { name: "マイクから録音", exact: true }).click();
   await expect(page.getByTestId("log")).toContainText("録音中");
 
@@ -85,6 +86,93 @@ test("停止中に録音を始めると再生も始まり、録音を止める�
     ),
   );
   expect(lefts).toEqual([0, 0]);
+  /* 再生が鳴り出す前に録れた頭（予約ぶんの 60ms）は、トリムで切ってある。
+     これが抜けると、位置は 0秒 のまま中身だけが 60ms 遅れる。 */
+  await expect
+    .poll(async () => (await savedProject(page))?.tracks[1]?.trimStart, { timeout: 10_000 })
+    .toBeCloseTo(0.06, 2);
+  expect((await savedProject(page))?.tracks[1]?.offset).toBe(0);
+});
+
+/* マイクの許可を、テストが合図するまで保留する。 */
+async function holdMicPermission(page: Page) {
+  await page.evaluate(() => {
+    const devices = navigator.mediaDevices;
+    const getUserMedia = devices.getUserMedia.bind(devices);
+    devices.getUserMedia = async (constraints) => {
+      await new Promise<void>((resolve) =>
+        window.addEventListener("grant-test-microphone", () => resolve(), { once: true }),
+      );
+      return getUserMedia(constraints);
+    };
+  });
+}
+
+/* #147: 許可待ちの間に再生を進めると、許可にかかった秒数ぶん録音がずれる。 */
+test("マイクの許可待ちの間は再生を始めず、録り始めた時点で再生が始まる", async ({ page }) => {
+  await load(page, [makeTone("base.wav", 440, 30)]);
+  await holdMicPermission(page);
+  await page.getByRole("button", { name: "マイクから録音", exact: true }).click();
+  await expect(page.getByTestId("log")).toContainText("マイクを準備しています");
+  await page.waitForTimeout(500);
+  await expect(page.getByRole("button", { name: "再生", exact: true })).toBeVisible();
+  await expect(page.getByTestId("clock-pos")).toHaveText("00:00.00");
+
+  await page.evaluate(() => window.dispatchEvent(new Event("grant-test-microphone")));
+  await expect(page.getByTestId("log")).toContainText("録音中");
+  await expect(page.getByRole("button", { name: "一時停止", exact: true })).toBeVisible();
+  /* すぐ止めると録音データが空になるので、内容が入るぶんだけ待つ。 */
+  await page.waitForTimeout(700);
+  await page.getByRole("button", { name: "録音を停止", exact: true }).click();
+  await expect(page.getByTestId("track-head")).toHaveCount(2, { timeout: 10_000 });
+});
+
+test("マイクの許可待ちの間に停止を押すと、録音も再生も始まらない", async ({ page }) => {
+  await load(page, [makeTone("base.wav", 440, 30)]);
+  await holdMicPermission(page);
+  await page.getByRole("button", { name: "マイクから録音", exact: true }).click();
+  await expect(page.getByTestId("log")).toContainText("マイクを準備しています");
+  await page.getByRole("button", { name: "停止", exact: true }).click();
+
+  await page.evaluate(() => window.dispatchEvent(new Event("grant-test-microphone")));
+  await expect(page.getByTestId("log")).toContainText("録音を取り消しました");
+  await expect(page.getByRole("button", { name: "マイクから録音", exact: true })).toBeEnabled();
+  await page.waitForTimeout(300);
+  await expect(page.getByRole("button", { name: "再生", exact: true })).toBeVisible();
+  await expect(page.getByTestId("clock-pos")).toHaveText("00:00.00");
+  await expect(page.getByTestId("track-head")).toHaveCount(1);
+  await expect(page.getByTestId("rec-clip")).toHaveCount(0);
+});
+
+/* #147: 鳴らすものが残っていない位置では、録音だけが始まる。 */
+test("再生位置が末尾にあるときは、録音だけが始まる", async ({ page }) => {
+  await load(page, [makeTone("base.wav", 440, 2)]);
+  /* 全長（2秒＝140px）より右をクリックすると末尾に止まる。 */
+  await page.getByTestId("ruler").click({ position: { x: 300, y: 8 } });
+  await page.getByRole("button", { name: "マイクから録音", exact: true }).click();
+  await expect(page.getByTestId("log")).toContainText("録音中");
+  await expect(page.getByTestId("rec-clip")).toHaveCSS("left", "140px");
+  await page.waitForTimeout(500);
+  await expect(page.getByRole("button", { name: "再生", exact: true })).toBeVisible();
+
+  await page.getByRole("button", { name: "録音を停止", exact: true }).click();
+  await expect(page.getByTestId("track-head")).toHaveCount(2, { timeout: 10_000 });
+  await expect(page.getByTestId("clip").last()).toHaveCSS("left", "140px");
+});
+
+/* #147: 伴奏が先に終わっても、歌い終わるまで録り続けられる。 */
+test("録音中に再生が曲の終わりまで来ても、録音は続く", async ({ page }) => {
+  await load(page, [makeTone("base.wav", 440, 1)]);
+  await page.getByRole("button", { name: "マイクから録音", exact: true }).click();
+  await expect(page.getByTestId("log")).toContainText("録音は続いています", { timeout: 10_000 });
+  await expect(page.getByRole("button", { name: "録音を停止", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "再生", exact: true })).toBeVisible();
+
+  /* 再生が止まったあとの Space は、再生を始めずに録音を止める。 */
+  await page.keyboard.press("Space");
+  await expect(page.getByRole("button", { name: "マイクから録音", exact: true })).toBeVisible();
+  await expect(page.getByTestId("track-head")).toHaveCount(2, { timeout: 10_000 });
+  await expect(page.getByRole("button", { name: "再生", exact: true })).toBeVisible();
 });
 
 /* #147: 曲の途中で止めてから録り始めても、その位置から再生が始まり、
