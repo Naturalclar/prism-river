@@ -205,6 +205,16 @@ export type Snapshot = {
    * 幅と振幅は DOM へ直接描く。停止後はデコード完了まで同じ番号を保つ。
    */
   recTakeId: number | null;
+  /**
+   * 仮クリップを出すレーンのトラック（#164）。録り直しならその録音先、
+   * 新しいトラックに録っているなら null（末尾に仮のレーンを出す）。
+   */
+  recTrackId: string | null;
+  /**
+   * 録り直しの録音先の名前（#164）。録音中はいま録っている先、止まっている間は
+   * ● を押したら録り直しになるトラック。null は「新しいトラックを作る」。
+   */
+  recInto: string | null;
   /** MIDI 実機入力の録音中（#56）。マイク録音とは独立。 */
   midiRecording: boolean;
   openingMidi: boolean;
