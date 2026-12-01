@@ -34,7 +34,7 @@ import {
   rescaleSeconds,
   type StretchParams,
 } from "../lib/stretch";
-import { BUS_IDS, type BusId, type BusVols, type FxMeta, type ProjectMeta } from "../lib/store";
+import { BUS_IDS, takeBlobRanges, type BusId, type BusVols, type FxMeta, type ProjectMeta } from "../lib/store";
 import { addTake, dropTake, eachTake, swapTake, takeAfterDrop } from "../lib/takes";
 import { clamp } from "../lib/time";
 import { MIN_CLIP, trimEndTo, trimStartTo } from "../lib/trim";
@@ -46,7 +46,7 @@ import { renderMidi } from "./midi";
 import { slicePhrase, stretchInWorker } from "./stretch";
 import { decodeMidiRec, encodeMidiRec, songFromEvents } from "../lib/midirec";
 import { openMidiIn, type MidiInSession } from "./midiin";
-import { projectMetaOf } from "./project";
+import { projectBlobsOf, projectMetaOf } from "./project";
 import { collectRecording, openMic, releaseRecording, type RecSession } from "./recorder";
 import {
   BUS_INFO,
@@ -930,7 +930,7 @@ export class Engine {
     if (!this.tracks.length) return null;
     return {
       meta: projectMetaOf(this.tracks, this.masterVol, this.pxPerSec, this.busVol, this.loop),
-      blobs: this.tracks.map((t) => t.srcBytes),
+      blobs: projectBlobsOf(this.tracks),
     };
   }
 
@@ -1030,42 +1030,73 @@ export class Engine {
     if (ctx.state === "suspended") void ctx.resume();
     // デコードやストレッチの待機中は、画面と自動保存が現在の完全なプロジェクトを参照する。
     const prepared = [];
-    for (let i = 0; i < meta.tracks.length; i++) {
-      const m = meta.tracks[i];
-      this.say(`復元中: ${m.srcName} …`);
-      /* ingest と同じく1本ずつ。並列に読むと PCM が一度にメモリへ乗る。 */
-      // oxlint-disable-next-line no-await-in-loop
-      const bytes = await blobs[i].arrayBuffer();
+    const ranges = takeBlobRanges(meta);
+    /* 生成トラック（MIDI / ドラム / 打ち込み）は元バイト列が音声ではないので、
+       decodeAudioData ではなくそれぞれのレンダー経路を通す（#46）。 */
+    const decode = async (srcName: string, blob: Blob, midiChannel: number | undefined) => {
+      this.say(`復元中: ${srcName} …`);
+      const bytes = await blob.arrayBuffer();
       const t0 = performance.now();
-      /* MIDI 由来のトラックは元バイト列が .mid なので decodeAudioData では
-         復元できない。取り込みと同じ解析＋レンダーを通す（#46）。 */
-      /* 生成トラック（MIDI / ドラム）は元バイト列が音声ではないので、
-         decodeAudioData ではなくそれぞれのレンダー経路を通す。 */
-      const drums = isDrumsFile({ name: m.srcName })
-        ? decodeDrumPattern(new TextDecoder().decode(bytes))
-        : null;
-      const roll = isRollFile({ name: m.srcName })
-        ? decodeRoll(new TextDecoder().decode(bytes))
-        : null;
-      const midirec = isMidiRecFile({ name: m.srcName })
-        ? decodeMidiRec(new TextDecoder().decode(bytes))
-        : null;
-      const decoding = drums
+      const drums = isDrumsFile({ name: srcName }) ? decodeDrumPattern(new TextDecoder().decode(bytes)) : null;
+      const roll = isRollFile({ name: srcName }) ? decodeRoll(new TextDecoder().decode(bytes)) : null;
+      const midirec = isMidiRecFile({ name: srcName }) ? decodeMidiRec(new TextDecoder().decode(bytes)) : null;
+      const buf = await (drums
         ? renderDrums(drums, ctx.sampleRate).then((r) => r.buf)
         : roll
           ? renderMidi(toMidiSong(roll), ctx.sampleRate).then((r) => r.buf)
           : midirec
             ? renderMidi(midirec, ctx.sampleRate).then((r) => r.buf)
-            : isMidiFile({ name: m.srcName })
-              ? this.renderMidiChannel(ctx, bytes, m.midiChannel)
-              : ctx.decodeAudioData(bytes);
+            : isMidiFile({ name: srcName })
+              ? this.renderMidiChannel(ctx, bytes, midiChannel)
+              : ctx.decodeAudioData(bytes));
+      return { blob, buf, ms: performance.now() - t0, drums, roll };
+    };
+    for (let i = 0; i < meta.tracks.length; i++) {
+      const m = meta.tracks[i];
+      const slots = m.takes ?? [null];
+      const mine = blobs.slice(ranges[i].start, ranges[i].start + ranges[i].count);
+      if (mine.length !== slots.length || mine.some((b) => !(b instanceof Blob))) {
+        throw new Error(`${m.name} の音声が足りません`);
+      }
+      /* ingest と同じく1つずつ。並列に読むと PCM が一度にメモリへ乗る。
+         テイクは全部ここでデコードする（#163）。使うときまで遅らせると、
+         切り替えのたびにデコード待ちが入り、失敗もそこで初めて分かる。 */
+      const at = slots.indexOf(null);
       // oxlint-disable-next-line no-await-in-loop
-      const buf = await decoding;
-      const ms = performance.now() - t0;
+      const active = await decode(m.srcName, mine[at], m.midiChannel);
       const stretch = normalizeStretch(m.stretch);
       // oxlint-disable-next-line no-await-in-loop
-      const stretched = isIdentity(stretch) ? null : await stretchInWorker(ctx, buf, stretch);
-      prepared.push({ m, blob: blobs[i], buf, ms, drums, roll, stretch, stretched });
+      const stretched = isIdentity(stretch) ? null : await stretchInWorker(ctx, active.buf, stretch);
+      const parked: (Take | null)[] = [];
+      for (let j = 0; j < slots.length; j++) {
+        const k = slots[j];
+        if (!k) {
+          parked.push(null);
+          continue;
+        }
+        // oxlint-disable-next-line no-await-in-loop
+        const d = await decode(k.srcName, mine[j], m.midiChannel);
+        /* 使っていないテイクは等倍のまま置く。保存値も等倍の秒数（`TakeMeta`）。
+           ストレッチは次に使うときに掛かる（`stretchTake`）。 */
+        const trimEnd = clamp(k.trimEnd, 0, d.buf.duration);
+        const trimStart = clamp(k.trimStart, 0, trimEnd);
+        const eff = trimEnd - trimStart;
+        const fadeIn = clamp(k.fadeIn, 0, eff);
+        parked.push({
+          srcName: k.srcName,
+          srcBytes: d.blob,
+          buf: d.buf,
+          rawBuf: d.buf,
+          offset: Math.max(0, k.offset),
+          trimStart,
+          trimEnd,
+          fadeIn,
+          fadeOut: clamp(k.fadeOut, 0, Math.max(0, eff - fadeIn)),
+          decodeMs: d.ms,
+          peaks: null,
+        });
+      }
+      prepared.push({ m, ...active, stretch, stretched, parked });
     }
 
     this.resetRecordingForProject();
@@ -1073,8 +1104,8 @@ export class Engine {
     this.seekAt = 0;
     this.loop = null;
     while (this.tracks.length) this.remove(this.tracks[0].id);
-    for (const { m, blob, buf, ms, drums, roll, stretch, stretched } of prepared) {
-      this.decodeTotal += ms;
+    for (const { m, blob, buf, ms, drums, roll, stretch, stretched, parked } of prepared) {
+      this.decodeTotal += ms + parked.reduce((n, k) => n + (k?.decodeMs ?? 0), 0);
       const t = this.push(m.name, m.srcName, blob, buf, ms);
       if (typeof m.id === "string" && /^t[a-z0-9]+$/.test(m.id) && !this.find(m.id)) t.id = m.id;
       t.midiChannel = m.midiChannel ?? null;
@@ -1094,6 +1125,12 @@ export class Engine {
       const eff = t.trimEnd - t.trimStart;
       t.fadeIn = clamp(m.fadeIn, 0, eff);
       t.fadeOut = clamp(m.fadeOut, 0, Math.max(0, eff - t.fadeIn));
+      /* パターンが音の正本のトラックにはテイクを重ねられない（`takesAllowed`）。
+         手で書き換えた保存にあっても、載せずに捨てる。 */
+      if (parked.length > 1 && this.takesAllowed(t)) {
+        t.takes = parked;
+        t.takeIndex = parked.indexOf(null);
+      }
       this.applyFx(t, m.fx);
       t.color = m.color;
       t.bus = m.bus ?? null;

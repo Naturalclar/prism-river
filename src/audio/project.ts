@@ -1,6 +1,35 @@
 import type { LoopRange } from "../lib/loop";
-import { PROJECT_VERSION, type BusVols, type ProjectMeta } from "../lib/store";
-import type { Track } from "./types";
+import { rescaleSeconds } from "../lib/stretch";
+import { PROJECT_VERSION, type BusVols, type ProjectMeta, type TakeMeta } from "../lib/store";
+import { eachTake } from "../lib/takes";
+import type { Take, Track } from "./types";
+
+/**
+ * 使っていないテイクの保存値（#163）。秒数は等倍（ストレッチ前）に直して書く。
+ * 退避中のテイクは、ストレッチが掛かったままのもの（設定が変わっていない間）と
+ * 等倍へ戻したものが混ざる。復元側は掛けずに読むので、書く側で揃えておく。
+ */
+function takeMetaOf(k: Take): TakeMeta {
+  const from = k.buf.duration;
+  const to = k.rawBuf.duration;
+  const raw = (sec: number) => (k.buf === k.rawBuf ? sec : rescaleSeconds(sec, from, to));
+  return {
+    srcName: k.srcName,
+    offset: k.offset,
+    trimStart: raw(k.trimStart),
+    trimEnd: raw(k.trimEnd),
+    fadeIn: raw(k.fadeIn),
+    fadeOut: raw(k.fadeOut),
+  };
+}
+
+/**
+ * 保存する音声の並び。「トラック順、その中でテイク順」で、読む側は
+ * `lib/store.ts` の `blobSrcNames()` / `takeBlobRanges()` で同じ順を見る。
+ */
+export function projectBlobsOf(tracks: Track[]): Blob[] {
+  return tracks.flatMap((t) => eachTake<Take>(t).map((k) => k.srcBytes));
+}
 
 /**
  * シリアライズ可能な現在状態を組む（保存 #18 の出力側）。ストレージの都合は
@@ -38,6 +67,8 @@ export function projectMetaOf(
       bus: t.bus,
       ...(t.midiChannel === null ? {} : { midiChannel: t.midiChannel }),
       ...(t.stretch === null ? {} : { stretch: { ...t.stretch } }),
+      /* 録り直していないトラックには書かない（v2 までと同じ形のまま）。 */
+      ...(t.takes.length > 1 ? { takes: t.takes.map((k) => (k ? takeMetaOf(k) : null)) } : {}),
     })),
   };
 }
