@@ -109,6 +109,9 @@ input[type=range]::-moz-range-thumb{
 }
 .ghost:hover:not(:disabled){border-color:var(--accent)}
 .ghost:disabled{opacity:.38; cursor:not-allowed}
+/* 押下状態を持つ .ghost（A/B 比較・自動保存など）は、選択中の側を .tog と同じ
+   アクセント塗りで示す。枠だけでは「いまどちらを聴いているか」が見分けられない（#153）。 */
+.ghost[aria-pressed="true"]{background:var(--accent); border-color:var(--accent); color:var(--accent-ink)}
 
 /* ── workspace ───────────────────────────────────────────────────────── */
 .stage{flex:1 1 auto; display:grid; grid-template-columns:214px 1fr; min-height:0; position:relative}
@@ -242,6 +245,8 @@ input[type=range]::-moz-range-thumb{
 .fxpanel .head-pot span{width:34px}
 .fxpanel .head-pot em{width:48px}
 .fxpanel input[type=range]:disabled{opacity:.35; cursor:default}
+/* パネルは左下でラックに重なるので、.ghost は小さい版にして高さを増やさない（#153）。 */
+.fxpanel .ghost{padding:3px 8px; font-size:10.5px}
 
 .pitch-panel{display:grid; gap:4px; font-size:11px}
 .pitch-panel svg{display:block; width:100%; color:var(--accent)}
