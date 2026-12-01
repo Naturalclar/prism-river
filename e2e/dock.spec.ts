@@ -209,3 +209,84 @@ test("390px でドラムのパネルが画面内に収まる（#152）", async (
   await last.click({ timeout: 3000 });
   await expect(last).toHaveAttribute("aria-pressed", "true");
 });
+
+/** 何も送らずに、いまの位置でパネルの見出しの名前と ✕ が画面内にあり、自分自身に当たるか。 */
+function visibleNow(page: Page, id: string) {
+  return page.getByTestId(id).evaluate((el) =>
+    [".fx-top b", ".fx-top .tog"].map((q) => {
+      const t = el.querySelector(q)!;
+      const b = t.getBoundingClientRect();
+      const inView = b.left >= 0 && b.right <= window.innerWidth && b.top >= 0 && b.bottom <= window.innerHeight;
+      const at = inView ? document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2) : null;
+      return { q, inView, hit: !!at && t.contains(at) };
+    }),
+  );
+}
+
+async function expectVisibleNow(page: Page, id: string) {
+  await expect(page.getByTestId(id)).toBeVisible();
+  for (const v of await visibleNow(page, id)) expect.soft(v, `${id} の ${v.q} が送らずに見えて押せる`).toEqual({ q: v.q, inView: true, hit: true });
+}
+
+/* ドックが横にはみ出すとき、いま開いたパネルがドックの見えない右側に置かれ、開いたことが
+   分からなかった（PR #206 のレビュー）。開いた／付け替えたパネルはドックが見える所へ送る。 */
+test("390px で開いたパネルが、送らなくてもそのまま見えて、何枚目かの手がかりが出る（#152）", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await load(page, [
+    makeTone(`${LONG}.wav`, 220, 3),
+    makeTone("bass.wav", 110, 3),
+    makeTone("guitar_L.wav", 330, 3),
+    makeTone("keys.wav", 440, 3),
+  ]);
+  await page.getByRole("button", { name: `${LONG} のエフェクト`, exact: true }).click();
+  await expectVisibleNow(page, "fxpanel");
+  /* 1枚なら手がかりは出さない。 */
+  await expect(page.getByTestId("dock-nav")).toHaveCount(0);
+
+  await page.getByRole("button", { name: `${LONG} の移調・テンポ`, exact: true }).click();
+  await expectVisibleNow(page, "stretchpanel");
+  const nav = page.getByTestId("dock-nav");
+  await expect(nav).toBeVisible();
+  await expect(nav.getByRole("button")).toHaveCount(2);
+  await expect(nav.getByRole("button", { name: /^移調 パネルへ/ })).toHaveAttribute("aria-current", "true");
+  await expect(nav).toContainText("2 / 2");
+
+  await menu(page, "追加", "打ち込みを追加");
+  await expectVisibleNow(page, "rollpanel");
+  await menu(page, "追加", "ドラムを追加");
+  await expectVisibleNow(page, "drumpanel");
+  await expect(nav.getByRole("button")).toHaveCount(4);
+  await expect(nav.getByRole("button", { name: /^ドラム パネルへ/ })).toHaveAttribute("aria-current", "true");
+
+  /* 手がかりのボタンで FX へ戻れる。 */
+  await nav.getByRole("button", { name: /^FX パネルへ/ }).click();
+  await expectVisibleNow(page, "fxpanel");
+  await expect(nav.getByRole("button", { name: /^FX パネルへ/ })).toHaveAttribute("aria-current", "true");
+  await expect(nav).toContainText("1 / 4");
+});
+
+test("1280×720 で4枚目に開いたパネルが、送らなくてもそのまま見える（#152）", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await load(page, [makeTone(`${LONG}.wav`, 220, 3), makeTone("bass.wav", 110, 3)]);
+  await page.getByRole("button", { name: `${LONG} のエフェクト`, exact: true }).click();
+  await expectVisibleNow(page, "fxpanel");
+  await menu(page, "追加", "ドラムを追加");
+  await expectVisibleNow(page, "drumpanel");
+  await menu(page, "追加", "打ち込みを追加");
+  await expectVisibleNow(page, "rollpanel");
+  /* 選ばれた打ち込みのトラックの 移調。ヘッダは .reel を送って見せてから押す（上と同じ理由）。 */
+  const roll = (await page.locator(".head-name").allTextContents()).find((n) => n.startsWith("打ち込み"))!;
+  await expect
+    .poll(() =>
+      page.evaluate(() => {
+        const reel = document.querySelector(".reel")!;
+        reel.scrollTop = reel.scrollHeight;
+        return reel.scrollTop === document.querySelector(".rack-list")!.scrollTop;
+      }),
+    )
+    .toBe(true);
+  await page.getByRole("button", { name: `${roll} の移調・テンポ`, exact: true }).click();
+  await expectVisibleNow(page, "stretchpanel");
+  /* 4枚で横にはみ出しているので手がかりが出る。 */
+  await expect(page.getByTestId("dock-nav").getByRole("button")).toHaveCount(4);
+});

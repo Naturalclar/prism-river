@@ -419,7 +419,9 @@ input[type=range]::-moz-range-thumb{
      それより縮むと一番下のトラックヘッダの下半分に届かなくなる
    - 幅は FX・ロールが伸び縮みし、ドラム（格子の幅）と TS は固定。入りきらなければ
      ドックが横にスクロールする（パネル同士は重ならない）
-   - 680px 以下では 1 枚＝ドックの幅にし、横に送って切り替える */
+   - 680px 以下では 1 枚＝ドックの幅にし、横に送って切り替える
+   - 開いた（付け替えた）パネルは Dock.tsx が見える所へ送り、はみ出しているときは
+     下に何枚目かの手がかり（.dock-nav）を出す */
 .dock{
   flex:0 1 auto; min-height:0; max-height:40dvh;
   display:flex; align-items:stretch; gap:8px; padding:8px;
@@ -429,6 +431,15 @@ input[type=range]::-moz-range-thumb{
 }
 /* 何も開いていなければ段ごと消して、タイムラインに高さを返す。 */
 .dock:empty{display:none}
+/* ドックがはみ出しているときの手がかり（Dock.tsx）。何枚開いていて、いまどれを見ているか。
+   押すとそのパネルへ送る。ボタンは当たり判定 24px（#158）。 */
+.dock-nav{
+  flex:none; display:flex; align-items:center; justify-content:center; gap:6px;
+  padding:0 8px 6px; background:var(--bg);
+}
+.dock-nav .tog{width:auto; min-width:24px; height:24px; padding:0 8px; white-space:nowrap}
+.dock-nav .tog[aria-current="true"]{background:var(--accent); border-color:var(--accent); color:var(--accent-ink)}
+.dock-count{font-size:11px; color:var(--text-faint); font-variant-numeric:tabular-nums; margin-left:4px}
 .dock > *{
   flex:0 0 auto; min-width:0; overflow:auto; scroll-snap-align:start;
   background:var(--panel); border:1px solid var(--line-strong); border-radius:6px;

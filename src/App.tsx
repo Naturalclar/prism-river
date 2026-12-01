@@ -8,10 +8,7 @@ import {
 } from "react";
 import { engine } from "./audio/instance";
 import { Deck } from "./components/Deck";
-import { DrumPanel } from "./components/DrumPanel";
-import { RollPanel } from "./components/RollPanel";
-import { StretchPanel } from "./components/StretchPanel";
-import { FxPanel } from "./components/FxPanel";
+import { Dock } from "./components/Dock";
 import { Probe } from "./components/Probe";
 import { ContextMenu, type MenuAt } from "./components/ContextMenu";
 import { Reel } from "./components/Reel";
@@ -364,18 +361,8 @@ export default function App() {
         <div className="catch">ドロップして読み込む</div>
       </div>
 
-      {/* 編集パネルのドック（#152）。以前は各パネルを position: fixed でタイムラインの
-          上に浮かせていたため、下のトラックヘッダとクリップを覆い、ロールは FX / ドラムを
-          丸ごと隠していた。タイムラインと下段の間に並べ、開いた分だけ .stage を縮める——
-          トラックはスクロールで全部届き、パネル同士も重ならない。どれが開いているかは
-          Engine のスナップショット（fxId / drumsId / rollId / stretchId）が持つので、
-          ここは並べるだけ。ロールと TS が隣に並ぶので #143 の組み合わせも特別扱いは要らない。 */}
-      <div className="dock" data-testid="dock">
-        <FxPanel snap={snap} />
-        <DrumPanel snap={snap} />
-        <RollPanel snap={snap} />
-        <StretchPanel snap={snap} />
-      </div>
+      {/* 編集パネルのドック（#152）。開閉は Engine のスナップショットが持つ。 */}
+      <Dock snap={snap} />
       {menu && (
         <ContextMenu at={menu} track={snap.tracks.find((t) => t.id === menu.id)} onClose={() => setMenu(null)} />
       )}

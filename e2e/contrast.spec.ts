@@ -252,10 +252,11 @@ for (const scheme of ["dark", "light"] as const) {
    FX パネルの見出しの注記が3行に折れてパネルが伸びる／クリップ名が2行に折れて波形に載る、の2件。 */
 const LONG = "Lead Vocal - Final Take (comped) v3";
 /* 以前はここで「FX パネルの高さ ≤ 315px（11px 化の前の main の値）」を見ていた。パネルが
-   タイムラインの上に浮いていて、伸びた分だけトラック列を覆ったため。ドック（#152）に
-   並べてからはパネルがタイムラインに重ならず、高さはドックの上限（40dvh）で頭打ちになる
-   ——390×844 では上限いっぱいの 321px になり、315px の上限は意味を失った。代わりに
-   「タイムライン（.stage）に重ならない」「ドックの上限を超えない」を見る。 */
+   タイムラインの上に浮いていて、伸びた分だけトラック列を覆ったため。ドック（#152）では
+   パネルはタイムラインに重ならず、高さはドックの上限（40dvh）で頭打ちになる——上限で
+   止まって中がスクロールするだけなので、高さの値では中身が伸びた退行（#178）を拾えない。
+   代わりに、1440×900 で FX だけを開いたとき中身がパネルに収まる（中でスクロールしない）ことを
+   見る。注記の折り返しや2列（コンテナクエリ）が崩れて中身が伸びると、ここで落ちる。 */
 
 for (const [w, h] of [
   [1440, 900],
@@ -286,12 +287,12 @@ for (const [w, h] of [
     for (const b of boxes) expect.soft(b.h, `${b.what} が1行（${b.lh}px）を超える`).toBeLessThanOrEqual(b.lh + 1);
     const fit = await panel.evaluate((el) => ({
       top: el.getBoundingClientRect().top,
-      h: el.getBoundingClientRect().height,
       stageBottom: document.querySelector(".stage")!.getBoundingClientRect().bottom,
-      cap: window.innerHeight * 0.4,
+      scrollH: el.scrollHeight,
+      clientH: el.clientHeight,
     }));
     expect.soft(fit.top, "FX パネルがタイムラインに重ならない").toBeGreaterThanOrEqual(fit.stageBottom);
-    expect.soft(fit.h, "FX パネルの高さがドックの上限以内").toBeLessThanOrEqual(fit.cap);
+    if (w === 1440) expect.soft(fit.scrollH, "FX パネルの中身が収まる（中でスクロールしない）").toBeLessThanOrEqual(fit.clientH);
   });
 }
 
