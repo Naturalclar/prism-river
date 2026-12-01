@@ -38,7 +38,8 @@ export function Ruler({
     const step = pickRulerStep(pxPerSec);
     const subs = rulerSubdivisions(step);
 
-    g.font = '500 10px "IBM Plex Mono", monospace';
+    /* 目盛りは読む数値なので、DOM 側の補助テキストと同じ最小 11px にそろえる（#155）。 */
+    g.font = '500 11px "IBM Plex Mono", monospace';
     g.textBaseline = "alphabetic";
     /* タイル左端にかかる前のラベル（幅 60px ほど）も描けるよう 80px ぶん戻って始める。 */
     const i0 = Math.max(0, Math.floor((x0 - 80) / (step * pxPerSec)));

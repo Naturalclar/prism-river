@@ -1,8 +1,12 @@
 /* ── tokens: dark-first (a console lives in a dim room) ───────────────── */
+/* --text-faint は VOL/PAN の値・EQ の dB・BPM・目盛りなど「読む数値」に使うので、
+   両テーマで --panel・--lane・選択中ヘッダ（--accent-soft）の上でも 4.5:1 を割らない色にする。
+   faint を上げたぶん --text-dim も一段上げ、text > dim > faint の濃淡の順は保つ（#155）。
+   補助テキストの最小サイズは 11px（それ未満は使わない）。 */
 :root{
   --bg:#12161B; --panel:#191F26; --lane:#1E252E; --lane-alt:#212934;
   --line:#2E3742; --line-strong:#3E4A58;
-  --text:#E6EBF1; --text-dim:#90A0B0; --text-faint:#64717F;
+  --text:#E6EBF1; --text-dim:#B4C0CC; --text-faint:#94A1AE;
   --accent:#FF9F45; --accent-ink:#2A1A08; --accent-soft:rgba(255,159,69,.16);
   --danger:#FF6B6B; --good:#5FD3A0;
   --shadow:0 1px 0 rgba(255,255,255,.04) inset, 0 2px 12px rgba(0,0,0,.35);
@@ -12,7 +16,7 @@
   :root:not([data-theme="dark"]){
     --bg:#E9ECEF; --panel:#F7F8FA; --lane:#FFFFFF; --lane-alt:#F3F5F8;
     --line:#D6DBE1; --line-strong:#B6BFC9;
-    --text:#171D24; --text-dim:#57646F; --text-faint:#8B959F;
+    --text:#171D24; --text-dim:#46525D; --text-faint:#5A6671;
     --accent:#C2680C; --accent-ink:#FFF6EA; --accent-soft:rgba(194,104,12,.12);
     --danger:#C4342F; --good:#0F8A5F;
     --shadow:0 1px 0 rgba(255,255,255,.9) inset, 0 1px 6px rgba(20,30,40,.12);
@@ -22,7 +26,7 @@
 :root[data-theme="light"]{
   --bg:#E9ECEF; --panel:#F7F8FA; --lane:#FFFFFF; --lane-alt:#F3F5F8;
   --line:#D6DBE1; --line-strong:#B6BFC9;
-  --text:#171D24; --text-dim:#57646F; --text-faint:#8B959F;
+  --text:#171D24; --text-dim:#46525D; --text-faint:#5A6671;
   --accent:#C2680C; --accent-ink:#FFF6EA; --accent-soft:rgba(194,104,12,.12);
   --danger:#C4342F; --good:#0F8A5F;
   --shadow:0 1px 0 rgba(255,255,255,.9) inset, 0 1px 6px rgba(20,30,40,.12);
@@ -54,7 +58,9 @@ button{font:inherit; color:inherit; background:none; border:none; cursor:pointer
   font-family:"IBM Plex Sans Condensed",sans-serif; font-weight:700;
   font-size:19px; letter-spacing:.02em; margin:0;
 }
-.brand small{color:var(--text-faint); font-size:10.5px; letter-spacing:.13em; text-transform:uppercase}
+/* 上段・下段の小さい見出しは 11px（#155）にしても行の高さを旧来（10.5px / 9.5px ×1.5）のままにする。
+   上段と下段の高さが変わるとトラック列の高さが端数になり、一番下のレーンが欠ける。 */
+.brand small{color:var(--text-faint); font-size:11px; line-height:15.75px; letter-spacing:.13em; text-transform:uppercase}
 
 .keys{display:flex; gap:6px}
 .key{
@@ -81,7 +87,7 @@ button{font:inherit; color:inherit; background:none; border:none; cursor:pointer
 .clock i{font-style:normal; color:var(--text-faint); font-size:15px}
 
 .pot{display:flex; align-items:center; gap:8px}
-.pot label{font-size:10.5px; letter-spacing:.1em; text-transform:uppercase; color:var(--text-faint)}
+.pot label{font-size:11px; line-height:15.75px; letter-spacing:.1em; text-transform:uppercase; color:var(--text-faint)}
 input[type=range]{
   -webkit-appearance:none; appearance:none; height:4px; border-radius:2px;
   background:var(--line-strong); cursor:pointer;
@@ -122,7 +128,7 @@ input[type=range]::-moz-range-thumb{
 .rack-top{
   height:30px; flex:0 0 auto; border-bottom:1px solid var(--line);
   display:flex; align-items:center; padding:0 12px;
-  font-size:10px; letter-spacing:.13em; text-transform:uppercase; color:var(--text-faint);
+  font-size:11px; letter-spacing:.13em; text-transform:uppercase; color:var(--text-faint);
 }
 .rack-list{flex:1 1 auto; overflow:hidden}
 /* .reel と同じ所まで縦に送れるよう、ヘッダ列の末尾に余白を足す（#149）。
@@ -175,9 +181,10 @@ input[type=range]::-moz-range-thumb{
   flex:1 1 auto; font-size:12.5px; font-weight:500; overflow:hidden;
   text-overflow:ellipsis; white-space:nowrap;
 }
+/* 11px（#155）でも「FX」が縮んだ .tog（最小 18px）の枠に収まるよう、字間は付けない。 */
 .tog{
   width:22px; height:20px; border-radius:4px; border:1px solid var(--line-strong);
-  font-size:9.5px; font-weight:600; letter-spacing:.04em; display:grid; place-items:center;
+  font-size:11px; font-weight:600; display:grid; place-items:center;
   color:var(--text-dim); background:var(--lane);
 }
 .tog[aria-pressed="true"]{background:var(--accent); border-color:var(--accent); color:var(--accent-ink)}
@@ -188,7 +195,7 @@ input[type=range]::-moz-range-thumb{
 .bus-pick{display:flex; gap:4px}
 .bus-seg{
   flex:1 1 0; height:19px; border-radius:4px; border:1px solid var(--line-strong);
-  font-size:9.5px; font-weight:600; display:grid; place-items:center;
+  font-size:11px; font-weight:600; display:grid; place-items:center;
   color:var(--text-dim); background:var(--lane);
 }
 .bus-seg:hover{border-color:var(--bc); color:var(--bc)}
@@ -197,13 +204,16 @@ input[type=range]::-moz-range-thumb{
 /* Deck のバスフェーダー */
 .pot.buses{gap:6px}
 .buspot{display:flex; align-items:center; gap:4px}
-.buspot span{font-size:10px; font-weight:600}
+.buspot span{font-size:11px; line-height:15px; font-weight:600}
 
-.head-pot{display:flex; align-items:center; gap:6px}
+.head-pot{display:flex; align-items:center; gap:6px; line-height:1.35}
+/* トラックヘッダの VOL / PAN 行は高さを固定して 110px に 5 行を収める（#161）。 */
 .head > .head-pot{height:14px}
-.head-pot span{font-size:9.5px; letter-spacing:.08em; color:var(--text-faint); width:15px}
+/* 11px（#155）にしても行の高さは 15px のまま。FX パネルが伸びてトラックヘッドを余計に隠さないように。
+   ラベル幅は 11px の「VOL」「PAN」が収まる幅（それ以前の 15px では元から食み出していた）。 */
+.head-pot span{font-size:11px; letter-spacing:.08em; color:var(--text-faint); width:26px; flex:0 0 auto}
 .head-pot input{flex:1 1 auto; min-width:0}
-.head-pot em{font-style:normal; font-size:10px; color:var(--text-faint); width:30px; text-align:right}
+.head-pot em{font-style:normal; font-size:11px; color:var(--text-faint); width:30px; flex:0 0 auto; text-align:right}
 
 /* lane */
 .lane{
@@ -293,14 +303,15 @@ input[type=range]::-moz-range-thumb{
   font-size:12px; flex:1 1 auto; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
 }
 .fxpanel .fx-top span{
-  font-size:9.5px; letter-spacing:.12em; text-transform:uppercase; color:var(--text-faint);
+  font-size:11px; line-height:1.3; letter-spacing:.12em; text-transform:uppercase; color:var(--text-faint);
 }
-.fxpanel .head-pot span{width:34px}
+.fxpanel .head-pot span{width:40px}
+.stretchpanel .head-pot span{width:auto}
 .fxpanel .head-pot em{width:48px}
 .fxpanel input[type=range]:disabled{opacity:.35; cursor:default}
 /* FX パネルは左下でラックに重なるので、.ghost は小さい版にして高さを増やさない（#153）。
    同じ .fxpanel を土台にする移調・テンポパネル（.stretchpanel）は押しやすさを保つため除く。 */
-.fxpanel:not(.stretchpanel) .ghost{padding:3px 8px; font-size:10.5px}
+.fxpanel:not(.stretchpanel) .ghost{padding:3px 8px; font-size:11px; line-height:1.4}
 
 .pitch-panel{display:grid; gap:4px; font-size:11px}
 .pitch-panel svg{display:block; width:100%; color:var(--accent)}
@@ -312,14 +323,16 @@ input[type=range]::-moz-range-thumb{
 .pitch-stepper strong{font-variant-numeric:tabular-nums}
 .pitch-stepper button{min-width:40px; min-height:32px}
 .pitch-controls .seg-row{display:grid; grid-template-columns:repeat(2,minmax(0,1fr))}
+/* 2列の升に「適用済みの音を聴く」が 11px（#155）でも1行で収まるよう、左右の余白を詰める。 */
+.pitch-controls .seg-row .ghost{padding-left:4px; padding-right:4px}
 .stretchpanel{left:auto; right:12px; width:262px; max-height:calc(100dvh - var(--panel-b) - 16px); overflow:auto}
 .group-pitch{display:grid; gap:6px; font-size:12px}
 .group-pitch fieldset{max-height:8rem; overflow:auto; border:1px solid var(--line-strong)}
 .group-pitch fieldset label{display:block; overflow-wrap:anywhere}
 .group-pitch input[type=number]{width:4rem}
 .seg-row{display:flex; align-items:center; gap:5px; flex-wrap:wrap}
-.seg-row .ghost{padding:3px 8px; font-size:10.5px}
-.fx-note{font-size:9.5px; color:var(--text-faint); margin-left:auto}
+.seg-row .ghost{padding:3px 8px; font-size:11px; line-height:1.4}
+.fx-note{font-size:11px; color:var(--text-faint); margin-left:auto}
 
 /* ドラムの格子（#54）。FX パネルと同じ見た目で、右隣に並べる。 */
 .drumpanel{
@@ -331,14 +344,14 @@ input[type=range]::-moz-range-thumb{
 .drumpanel .fx-top{display:flex; align-items:center; gap:8px}
 .drumpanel .fx-top b{font-size:12px; flex:1 1 auto}
 .drumpanel .fx-top span{
-  font-size:9.5px; letter-spacing:.12em; text-transform:uppercase; color:var(--text-faint);
+  font-size:11px; line-height:1.3; letter-spacing:.12em; text-transform:uppercase; color:var(--text-faint);
 }
 .drumpanel .head-pot span{width:34px}
 .drumpanel .head-pot em{width:34px}
 .drum-grid{display:flex; flex-direction:column; gap:3px}
 .drum-row{display:flex; align-items:center; gap:3px}
 .drum-name{
-  width:74px; flex:0 0 auto; font-size:10px; color:var(--text-faint);
+  width:80px; flex:0 0 auto; font-size:11px; line-height:1.35; color:var(--text-faint);
   overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
 }
 .drum-step{
@@ -349,8 +362,8 @@ input[type=range]::-moz-range-thumb{
 .drum-step.beat{border-color:var(--line-strong)}
 .drum-step.on{background:var(--accent); border-color:var(--accent)}
 .drum-presets{display:flex; gap:5px; flex-wrap:wrap}
-.drum-presets .ghost{padding:3px 8px; font-size:10.5px}
-.drum-note{color:var(--text-faint); font-size:9.5px; line-height:1.4}
+.drum-presets .ghost{padding:3px 8px; font-size:11px; line-height:1.4}
+.drum-note{color:var(--text-faint); font-size:11px; line-height:1.4}
 
 /* ピアノロール（#55）。ドラムの格子と同じ見た目で、行が音程になる。 */
 .rollpanel{
@@ -383,8 +396,11 @@ input[type=range]::-moz-range-thumb{
 .rollpanel .fx-top{display:flex; align-items:center; gap:8px}
 .rollpanel .fx-top b{font-size:12px; flex:1 1 auto}
 .rollpanel .fx-top span{
-  font-size:9.5px; letter-spacing:.12em; text-transform:uppercase; color:var(--text-faint);
+  font-size:11px; line-height:1.3; letter-spacing:.12em; text-transform:uppercase; color:var(--text-faint);
 }
+/* パネル見出しの右の注記（EQ / Comp / Room など）は折り返さず、トラック名（b）の側を省略させる。
+   11px（#155）では長いトラック名で3行に折れ、FX パネルが伸びてトラック列を余計に覆っていた。 */
+.fxpanel .fx-top span, .drumpanel .fx-top span, .rollpanel .fx-top span{white-space:nowrap}
 .rollpanel .head-pot span{width:auto; min-width:34px}
 .rollpanel .head-pot em{width:34px}
 /* 2オクターブぶんの行があるので、縦横ともスクロールさせる。 */
@@ -396,7 +412,7 @@ input[type=range]::-moz-range-thumb{
 /* 黒鍵の行を沈めると、目で音程を追える。 */
 .roll-row.black{background:color-mix(in srgb, var(--bg) 70%, transparent)}
 .roll-key{
-  width:42px; flex:0 0 auto; font-size:9px; color:var(--text-faint);
+  width:42px; flex:0 0 auto; font-size:11px; line-height:13px; color:var(--text-faint);
   position:sticky; left:0; background:var(--panel);
 }
 .roll-cell{
@@ -423,7 +439,7 @@ input[type=range]::-moz-range-thumb{
   position:absolute; left:9px; top:calc(var(--fade-band) + 1px); z-index:2;
   max-width:calc(100% - 18px); overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
   padding:0 4px 0 3px; border-left:2px solid var(--tc); border-radius:2px;
-  font-size:9.5px; line-height:14px; letter-spacing:.05em; font-weight:600;
+  font-size:11px; line-height:14px; letter-spacing:.05em; font-weight:600;
   color:var(--text); background:var(--lane-bg, var(--lane)); user-select:none;
 }
 .clip.off{opacity:.3}
@@ -447,19 +463,27 @@ input[type=range]::-moz-range-thumb{
   font-size:11px; font-weight:600; white-space:nowrap; cursor:pointer;
   color:var(--text); background:var(--panel);
   border:1px solid var(--line-strong); border-radius:12px;
+  /* フェードの陰影（.fade-shade・z-index:1）より手前。陰影の下に入ると、
+     フェードを付けた途端に表示ごと薄れて読めなくなる（#185）。 */
+  z-index:2;
 }
 .take-badge:hover, .take-badge[aria-expanded=true]{border-color:var(--accent)}
 .take-menu{min-width:190px}
 .take-row{display:flex; gap:1px}
 .take-row .take-pick{flex:1 1 auto; display:flex; align-items:center; gap:6px; min-height:28px}
 .take-row .take-pick em{font-style:normal; margin-left:auto; padding-left:12px; color:var(--text-dim); font-variant-numeric:tabular-nums}
-.take-mark{width:10px; font-size:9px; color:var(--accent)}
+.take-mark{width:10px; font-size:11px; color:var(--accent)}
 .take-row .take-del{flex:0 0 28px; min-height:28px; padding:0; text-align:center}
 .take-pick[aria-checked=true]{font-weight:600}
 
+/* プレイヘッドの台（#183）。.reel 直下・ルーラーより前に置き、縦スクロールしても
+   表示範囲の上端に留まる。高さ0なのでレイアウトは動かさない。.needle の長さは
+   Reel が測った .reel の表示高さ（clientHeight）。z-index はルーラー（3）と
+   クリップ内のフェードつまみ（4）より手前。 */
+.needle-rail{position:sticky; top:0; height:0; z-index:5; pointer-events:none}
 .needle{
-  position:absolute; top:0; bottom:0; width:1px; background:var(--accent);
-  pointer-events:none; z-index:4;
+  position:absolute; top:0; width:1px; background:var(--accent);
+  pointer-events:none;
 }
 .needle::before{
   content:""; position:absolute; top:0; left:-5px; border:5px solid transparent;
@@ -491,7 +515,8 @@ input[type=range]::-moz-range-thumb{
   display:flex; gap:0; align-items:stretch; overflow-x:auto;
 }
 .cell{padding:7px 14px; border-right:1px solid var(--line); white-space:nowrap}
-.cell dt{font-size:9.5px; letter-spacing:.12em; text-transform:uppercase; color:var(--text-faint); margin:0}
+/* 11px（#155）にしたぶん字間を詰めてセルの幅の伸びを抑える。行の高さは旧来（9.5px×1.5）のまま。 */
+.cell dt{font-size:11px; line-height:14.25px; letter-spacing:.06em; text-transform:uppercase; color:var(--text-faint); margin:0}
 .cell dd{
   margin:1px 0 0; font-family:"IBM Plex Mono",monospace; font-size:12.5px;
   font-variant-numeric:tabular-nums;
@@ -510,3 +535,9 @@ input[type=range]::-moz-range-thumb{
 @media (max-width:680px){
   .log{min-height:calc(2 * 1.5em + 10px)}
 }
+/* 削除通知の「元に戻す」（#159）。ログの行の高さを押し広げない大きさにする。 */
+.log-undo{
+  margin-left:10px; padding:0 8px; border-radius:4px; border:1px solid var(--line-strong); line-height:1.3;
+  background:var(--lane-alt); font-size:11px; color:var(--text);
+}
+.log-undo:hover{border-color:var(--accent)}
