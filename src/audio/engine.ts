@@ -2195,7 +2195,11 @@ export class Engine {
 
   now(): number {
     if (!this.playing || !this.ctx) return this.seekAt;
-    return Math.min(this.total(), this.seekAt + (this.ctx.currentTime - this.startedAt));
+    /* play() は音を少し先（startedAt）に予約するので、鳴り出すまでの間は
+       currentTime - startedAt が負になる。そのまま返すとプレイヘッドが seekAt より
+       手前（ズーム最大で十数 px 左、0 秒からなら表示範囲の外）に描かれ、追従（#154）
+       が見ている位置もぶれる。鳴り出すまでは seekAt に留める。 */
+    return Math.min(this.total(), this.seekAt + Math.max(0, this.ctx.currentTime - this.startedAt));
   }
 
   isPlaying(): boolean {

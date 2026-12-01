@@ -1,6 +1,7 @@
 import { type RefObject, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { engine } from "../audio/instance";
 import type { Snapshot } from "../audio/engine";
+import { catchLeft, inCatchView } from "../lib/follow";
 import { Clip } from "./Clip";
 import { Needle } from "./Needle";
 import { RecClip } from "./RecClip";
@@ -49,6 +50,89 @@ export function Reel({ snap, rack }: { snap: Snapshot; rack: RefObject<HTMLDivEl
     return () => ro.disconnect();
   }, []);
 
+  /* 再生位置への追従（#154）。プレイヘッドが右端の手前まで来たら1画面ぶん
+     ページ送りし（Logic の Catch）、ループの折り返しやシークで左へ外れたら
+     見える位置へ戻す。毎フレームの判定は engine.onFrame の中で scrollLeft を
+     直書きして済ませ、React の再レンダーは起こさない。
+     - own: こちら（追従・ズーム）が最後に書いた scrollLeft。scroll イベントで
+       これと違う値が来たら、手でスクロールされたと読む
+     - manual: 手で横スクロールされた。プレイヘッドが表示範囲に戻ってきたら
+       （手で戻した／プレイヘッドが歩いて入ってきた／ループで戻ってきた）か、
+       一時停止から再生し直したら解除する。見に行った先から引き戻さないため
+     - held: .reel の中でポインタを押している間（クリップ・グリップ・ルーラーの
+       ドラッグ、スクロールバーのつまみ）。足元が動くと狙いがずれるので追わない
+     - idle: 本当に止まっている。ループの折り返しやシークは halt→play を同期で
+       続けるだけなので、マイクロタスクで見て「再生し直した」と区別する
+     - stopT: 止まった時点の位置。止まっている間に位置が飛んだ（停止で頭へ・
+       再生し終わって頭へ）ときだけ、そこを見せに行く */
+  const follow = useRef({ own: 0, manual: false, held: false, idle: true, stopT: null as number | null, pps: snap.pxPerSec });
+  useLayoutEffect(() => {
+    follow.current.pps = snap.pxPerSec;
+  }, [snap.pxPerSec]);
+
+  useEffect(() => {
+    const el = reel.current;
+    if (!el) return;
+    const f = follow.current;
+    const onFrame = () => {
+      const t = engine.now();
+      const playing = engine.isPlaying();
+      if (!playing) {
+        if (!f.idle)
+          queueMicrotask(() => {
+            if (!engine.isPlaying()) f.idle = true;
+          });
+        if (f.stopT === null) {
+          f.stopT = t;
+          return;
+        }
+        if (t === f.stopT) return;
+        f.stopT = t;
+        f.manual = false;
+      } else {
+        f.stopT = null;
+        if (f.idle) {
+          f.idle = false;
+          f.manual = false;
+        }
+      }
+      if (f.held) return;
+      const x = t * f.pps;
+      const left = el.scrollLeft;
+      const w = el.clientWidth;
+      /* 止まっている間は、画面外へ飛んだときだけ動かす（右端の帯でのクリックで
+         ページ送りしない）。 */
+      if (!playing && x >= left && x <= left + w) return;
+      if (f.manual) {
+        if (!inCatchView(x, left, w)) return;
+        f.manual = false;
+      }
+      const next = catchLeft(x, left, w, el.scrollWidth - w);
+      if (next === null) return;
+      el.scrollLeft = next;
+      f.own = el.scrollLeft;
+    };
+    const press = () => {
+      f.held = true;
+    };
+    const release = () => {
+      f.held = false;
+    };
+    /* クリップのグリップは pointerdown の伝播を止めるので、捕獲フェーズで拾う。 */
+    el.addEventListener("pointerdown", press, true);
+    addEventListener("pointerup", release);
+    addEventListener("pointercancel", release);
+    addEventListener("blur", release);
+    const off = engine.onFrame(onFrame);
+    return () => {
+      off();
+      el.removeEventListener("pointerdown", press, true);
+      removeEventListener("pointerup", release);
+      removeEventListener("pointercancel", release);
+      removeEventListener("blur", release);
+    };
+  }, []);
+
   /* ズームを変えたら、変更前に見ていた位置が画面中央に来るように追従する。 */
   const zoomAnchor = useRef(snap.pxPerSec);
   useEffect(() => {
@@ -57,6 +141,8 @@ export function Reel({ snap, rack }: { snap: Snapshot; rack: RefObject<HTMLDivEl
     const el = reel.current;
     if (!el) return;
     el.scrollLeft = Math.max(0, engine.now() * snap.pxPerSec - el.clientWidth / 2);
+    /* 追従（#154）に「手で動かした」と読ませない。 */
+    follow.current.own = el.scrollLeft;
   }, [snap.pxPerSec]);
 
   const width = Math.max(viewW, Math.ceil(snap.duration * snap.pxPerSec) + 240);
@@ -67,6 +153,10 @@ export function Reel({ snap, rack }: { snap: Snapshot; rack: RefObject<HTMLDivEl
       ref={reel}
       data-testid="reel"
       onScroll={() => {
+        const el = reel.current;
+        const f = follow.current;
+        if (el && Math.abs(el.scrollLeft - f.own) > 1) f.manual = true;
+        if (el) f.own = el.scrollLeft;
         const list = rack.current;
         if (list && list.scrollTop !== reel.current?.scrollTop) list.scrollTop = reel.current?.scrollTop ?? 0;
         engine.emitFrame();
@@ -105,7 +195,7 @@ export function Reel({ snap, rack }: { snap: Snapshot; rack: RefObject<HTMLDivEl
         )}
       </div>
 
-      <Needle reel={reel} pxPerSec={snap.pxPerSec} visible={snap.tracks.length > 0} />
+      <Needle pxPerSec={snap.pxPerSec} visible={snap.tracks.length > 0} />
 
       {/* 1本も無いところから録り始めたときは、案内より仮クリップを見せる（#63）。 */}
       {snap.tracks.length === 0 && snap.recTakeId === null && (
