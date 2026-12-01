@@ -20,17 +20,14 @@ const ALL: Record<"追加" | "書き出し" | "プロジェクト", (string | Re
 };
 
 /**
- * Deck が1段に収まり、右端に余り（.spacer の幅）が `slack` px 以上あること。
- * E2E は Web フォントを遮断していて、フォールバックの幅は本番の IBM Plex と 1280 で
- * 約 23px、1366 で約 11px ずれる。高さだけ見ると「Plex では折り返すがフォールバック
- * では収まる」退行を通すので、余りの下限で守る。下限は「Plex でも書き出し中の文言
- * （1文字ぶん 12.5px）が伸びて収まる」ように取ってある。
+ * Deck が1段に収まっていること（2段に折り返すと 100px を超える）。
+ * 右端の余り（.spacer の幅）の下限も見たかったが、E2E は Web フォントを遮断していて
+ * 余りはフォールバックのフォント次第（手元で 1280 が 65px、CI では 26px、本番の IBM
+ * Plex では 42px）なので、環境をまたいで決まった下限を置けない。高さだけを見る。
  */
-async function expectOneRow(page: Page, slack: number) {
+async function expectOneRow(page: Page) {
   const height = await page.locator(".deck").evaluate((e) => e.getBoundingClientRect().height);
   expect(height).toBeLessThan(80);
-  const spacer = await page.locator(".deck > .spacer").evaluate((e) => e.getBoundingClientRect().width);
-  expect(spacer).toBeGreaterThanOrEqual(slack);
 }
 
 test("1366×768 でもアプリ名を出したまま1段に収まる", async ({ page }) => {
@@ -38,7 +35,7 @@ test("1366×768 でもアプリ名を出したまま1段に収まる", async ({ 
   await load(page, [makeTone("deck0.wav", 440, 1)]);
   await expect(page.locator(".brand h1")).toBeVisible();
   expect((await page.locator(".brand h1").boundingBox())?.width ?? 0).toBeGreaterThan(50);
-  await expectOneRow(page, 25);
+  await expectOneRow(page);
   /* 1280 では見た目から外す（見出しとしては残る）。 */
   await page.setViewportSize({ width: 1280, height: 720 });
   await expect(page.getByRole("heading", { name: "Prism River" })).toHaveCount(1);
@@ -56,7 +53,7 @@ test("1280×720 で Deck は1段に収まり、全部の操作にメニューか
   await expect(page.getByTestId("track-head")).toHaveCount(0);
 
   /* 1段 = キー（34px）＋上下の余白。2段に折り返すと 110px を超える。 */
-  await expectOneRow(page, 36);
+  await expectOneRow(page);
 
   /* メニューは1つずつしか開かないので、順に開いて確かめる。 */
   const check = async (name: keyof typeof ALL) => {
