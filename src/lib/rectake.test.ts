@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { TAKE_SLICE, emptyTake, growTake, peakOfBytes, takeAmpAt } from "./rectake";
+import { TAKE_SLICE, emptyTake, growTake, peakOfBytes, takeAmpAt, takeSpan } from "./rectake";
 
 describe("emptyTake", () => {
   it("録り始めた位置を持ち、長さは 0 から始まる", () => {
@@ -7,6 +7,29 @@ describe("emptyTake", () => {
     expect(t.at).toBe(1.5);
     expect(t.dur).toBe(0);
     expect(takeAmpAt(t, 0)).toBe(0);
+    expect(t.lead).toBe(0);
+  });
+
+  it("再生の予約ぶん早く回り始めた録音は、その長さを lead に持つ（#147）", () => {
+    const t = emptyTake(3, 0.06);
+    expect(t.at).toBe(3);
+    expect(t.lead).toBe(0.06);
+  });
+});
+
+describe("takeSpan", () => {
+  it("lead が無ければ、録り始めた位置にそのまま置く", () => {
+    expect(takeSpan(emptyTake(1.5), 3, 0.05)).toEqual({ offset: 1.5, trimStart: 0 });
+  });
+
+  it("lead のぶんは頭のトリムで切り、位置は動かさない（#147）", () => {
+    expect(takeSpan(emptyTake(0, 0.06), 3, 0.05)).toEqual({ offset: 0, trimStart: 0.06 });
+    expect(takeSpan(emptyTake(3, 0.06), 3, 0.05)).toEqual({ offset: 3, trimStart: 0.06 });
+  });
+
+  it("lead より短い録音でも、最短の実効長は残す", () => {
+    expect(takeSpan(emptyTake(0, 0.06), 0.08, 0.05).trimStart).toBeCloseTo(0.03);
+    expect(takeSpan(emptyTake(0, 0.06), 0.02, 0.05).trimStart).toBe(0);
   });
 });
 

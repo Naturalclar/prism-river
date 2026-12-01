@@ -24,7 +24,7 @@ import {
 } from "../lib/pianoroll";
 import { MP3_KBPS } from "../lib/mp3";
 import { computePeaks, type Peaks } from "../lib/peaks";
-import { emptyTake, growTake, peakOfBytes, type RecTake } from "../lib/rectake";
+import { emptyTake, growTake, peakOfBytes, takeSpan, type RecTake } from "../lib/rectake";
 import { clampLoop, loopEnd, loopStart, makeLoop, type LoopRange } from "../lib/loop";
 import { SNAP_PX, snapEdge, snapOffset } from "../lib/snap";
 import { isProjectFileName, packProject, PROJECT_FILE_NAME, unpackProject } from "../lib/projectfile";
@@ -36,7 +36,7 @@ import {
 } from "../lib/stretch";
 import { BUS_IDS, type BusId, type BusVols, type FxMeta, type ProjectMeta } from "../lib/store";
 import { clamp } from "../lib/time";
-import { trimEndTo, trimStartTo } from "../lib/trim";
+import { MIN_CLIP, trimEndTo, trimStartTo } from "../lib/trim";
 import { encodeWav } from "../lib/wav";
 import { deliverBlob, deliverWav, recordToWebm, renderMix, webmSupported } from "./bounce";
 import { EQ_HIGH_HZ, EQ_LOW_HZ, EQ_MID_HZ, connectRoom, makeBiquad, rms, scheduleFades } from "./graph";
@@ -1165,14 +1165,27 @@ export class Engine {
   /**
    * 録音ボタンから。開始はユーザー操作起点で呼ぶこと（権限プロンプトの都合）。
    * 録った音声も既存トラックと同じく端末から出ない。
+   *
+   * 録音と再生は一緒に動く（#147、Logic Pro の標準の動きに合わせた）。停止中に
+   * 押せば再生も始まり、止めれば再生も止まる。再生位置は止めた所に残す。
    */
   toggleRecord(): void {
     if (this.rec) {
-      /* stop() の完了は recorder の "stop" イベントで受ける。 */
-      if (this.rec.recorder.state !== "inactive") this.rec.recorder.stop();
+      this.stopRecording();
+      if (this.playing) this.halt();
       return;
     }
     void this.startRecording();
+  }
+
+  /**
+   * 録音だけを止める（再生は呼び出し側が扱う）。録音中でなければ何もせず
+   * false を返す。stop() の完了は recorder の "stop" イベントで受ける。
+   */
+  private stopRecording(): boolean {
+    if (!this.rec) return false;
+    if (this.rec.recorder.state !== "inactive") this.rec.recorder.stop();
+    return true;
   }
 
   private resetRecordingForProject(): void {
@@ -1220,11 +1233,22 @@ export class Engine {
        押した時刻を使うと許可にかかった秒数ぶん手前にクリップが落ちる。
        MediaRecorder が回り始めるのは許可のあと＝ここなので、音の中身と揃う。 */
     this.recCount++;
-    /* 録れている範囲をその場で見せる（#63）。位置は録り始めた所＝本物と同じ。 */
-    this.take = emptyTake(this.now());
-    this.recT0 = this.audio().currentTime;
+    /* 停止中に押された ● は、録音と同時に現在位置から再生も始める（#147）。
+       伴奏が鳴らないと入りのタイミングが取れず、録音と再生を別々に始めると
+       クリップがずれる。許可待ちの間に進めないよう、録り始めたここで始める。
+       鳴らすものが無い（トラックが無い・位置が末尾）なら録音だけにする。 */
+    if (!this.playing && this.seekAt < this.total() - 0.001) this.play();
+    /* 録れている範囲をその場で見せる（#63）。位置は録り始めた所＝本物と同じ。
+       play() は音を少し先の時刻に予約するので、鳴り出すまでの間 now() は
+       seekAt より手前を指す。その間に回り始めた録音の頭は、まだ何も聴こえて
+       いない余分なので lead として分け、クリップは鳴り出す位置に置く。 */
+    const now = this.now();
+    const at = this.playing ? Math.max(now, this.seekAt) : now;
+    this.take = emptyTake(at, at - now);
+    /* 仮クリップの経過は、lead を過ぎた所（＝クリップの頭）から数える。 */
+    this.recT0 = this.audio().currentTime + this.take.lead;
     this.recTick();
-    this.say("録音中 … もう一度 ● を押すと停止してトラックになります。");
+    this.say("録音中 … もう一度 ● を押すと、録音と再生を止めてトラックになります。");
   }
 
   /** 停止後の後始末とトラック化。Blob 以降は読み込みと同じ decode → push の経路。 */
@@ -1258,9 +1282,12 @@ export class Engine {
       const t = this.push(name, `${name}.${ext}`, blob, buf, ms);
       /* 録り始めた位置に置く（#64）。既定の 0 のままだと、曲の途中に重ねた
          録音が毎回 0秒 へ落ちる。組み直しの前に入れること。 */
-      t.offset = take.at;
-      /* 再生に重ねて録った場合、止めた時点から録音トラックも鳴る（#50）。
-         これが無いと、オーバーダブは一度停止しないと聴き返せない。 */
+      const span = takeSpan(take, buf.duration, MIN_CLIP);
+      t.offset = span.offset;
+      t.trimStart = span.trimStart;
+      /* デコード中に再生が始まっていたら、録音トラックもその場から鳴らす（#50）。
+         ● での停止は再生も止める（#147）が、デバイス切断などで録音だけが
+         止まったときや、デコード中に再生し直したときはここで拾う。 */
       this.rebuildIfPlaying();
       this.refreshTelemetry();
       this.say(
@@ -2000,11 +2027,19 @@ export class Engine {
   }
 
   toggle(): void {
+    /* 録音中の 再生/一時停止 は、録音ごと止める（#147）。再生が先に終わって
+       録音だけ続いているときも、ここで再生を始めずに録音を止める。 */
+    if (this.stopRecording()) {
+      if (this.playing) this.halt();
+      return;
+    }
     if (this.playing) this.halt();
     else this.play();
   }
 
   stop(): void {
+    /* 録音中の停止は、録音も止めて頭へ戻る（#147）。 */
+    this.stopRecording();
     this.cancelComparison();
     this.stopAudition();
     this.halt(true);

@@ -15,15 +15,39 @@ export const TAKE_SLICE = 0.02;
 export type RecTake = {
   /** タイムライン上の開始位置（秒）。録り始めた位置で、動かない。 */
   at: number;
-  /** ここまでに録れた長さ（秒）。 */
+  /**
+   * 録音の頭のうち、`at` より手前にあたる長さ（秒）。普段は 0。
+   * 仮クリップにも本物にも出さない（`takeSpan()` がトリムで切る）。
+   */
+  lead: number;
+  /** ここまでに録れた長さ（秒）。`lead` のぶんは含まない。 */
   dur: number;
   /** `TAKE_SLICE` ごとの振幅（0〜1）。長さは容量で、有効なのは dur までぶん。 */
   amp: Float32Array;
 };
 
-export function emptyTake(at: number): RecTake {
+/**
+ * `at` はクリップを置くタイムライン位置。`lead` は、録音がそれより何秒早く
+ * 回り始めたか。録音と同時に始めた再生（#147）は少し先の時刻に予約されるので、
+ * 音が鳴り出す（＝`at` に着く）までの予約ぶんが録音の頭に余分に入る。
+ */
+export function emptyTake(at: number, lead = 0): RecTake {
   /* 4秒ぶんから始めて、足りなくなったら倍にする。 */
-  return { at, dur: 0, amp: new Float32Array(Math.ceil(4 / TAKE_SLICE)) };
+  return { at, lead, dur: 0, amp: new Float32Array(Math.ceil(4 / TAKE_SLICE)) };
+}
+
+/**
+ * 録り終えたバッファ（長さ `duration` 秒）を置く位置と、頭のトリム。
+ * `lead` のぶんを非破壊のトリムで切って、聴いていた音と同じ位置に揃える。
+ * `minClip` は残す最短の実効長（`lib/trim.ts` の `MIN_CLIP`）。`lead` より
+ * 短い録音でも、長さ 0 のクリップにはしない。
+ */
+export function takeSpan(
+  take: RecTake,
+  duration: number,
+  minClip: number,
+): { offset: number; trimStart: number } {
+  return { offset: take.at, trimStart: Math.max(0, Math.min(take.lead, duration - minClip)) };
 }
 
 function grown(src: Float32Array, need: number): Float32Array {
