@@ -1,4 +1,4 @@
-import { expect, load, makeTone, test, wavWindowPeak } from "./helpers";
+import { expect, load, makeTone, setRange, test, wavWindowPeak } from "./helpers";
 
 /** クリップの編集操作: 選択と削除・移動を除くドラッグ系（トリム・フェード）。 */
 
@@ -87,6 +87,120 @@ test("フェードアウトが書き出しに効く", async ({ page }) => {
   const tail = wavWindowPeak(file, 1.45, 1.65);
   expect(head).toBeGreaterThan(3000);
   expect(tail).toBeLessThan(head * 0.5);
+});
+
+/** 画面上の各点にあるクリップ内の部品の testid（fade-l / grip-l / clip …）。 */
+async function hitsAt(page: import("@playwright/test").Page, points: [number, number][]) {
+  return page.evaluate(
+    (ps) =>
+      ps.map(([x, y]) => document.elementFromPoint(x, y)?.closest("[data-testid]")?.getAttribute("data-testid") ?? null),
+    points,
+  );
+}
+
+async function hitAt(page: import("@playwright/test").Page, x: number, y: number) {
+  return (await hitsAt(page, [[x, y]]))[0];
+}
+
+async function boxes(page: import("@playwright/test").Page, ids: string[]) {
+  return Promise.all(
+    ids.map(async (id) => {
+      const b = await page.getByTestId(id).boundingBox();
+      if (!b) throw new Error(`${id} not found`);
+      return [id, b] as const;
+    }),
+  );
+}
+
+/* #157: フェードのハンドルは、フェード 0 でもクリップの内側に全体が見え、
+   周囲 8px まで掴める。上端の帯はフェード、その下の端はトリムで重ならない。 */
+test("フェード 0 のハンドルはクリップ内にあり、周囲 8px で掴める", async ({ page }) => {
+  await load(page, [makeTone("handle.wav", 440, 2)]);
+  const clip = await page.getByTestId("clip").boundingBox();
+  if (!clip) throw new Error("clip not found");
+
+  /* ハンドルの中心から上下左右・斜めに 8px 以内の点はすべてフェード。 */
+  const offsets = [[0, 0], [-8, 0], [8, 0], [0, -8], [0, 8], [-5, -5], [5, 5], [-5, 5], [5, -5]];
+  const points: [number, number][] = [];
+  const expected: string[] = [];
+  for (const [id, h] of await boxes(page, ["fade-l", "fade-r"])) {
+    expect(h.x, id).toBeGreaterThanOrEqual(clip.x);
+    expect(h.y, id).toBeGreaterThanOrEqual(clip.y);
+    expect(h.x + h.width, id).toBeLessThanOrEqual(clip.x + clip.width);
+    expect(h.y + h.height, id).toBeLessThanOrEqual(clip.y + clip.height);
+    for (const [dx, dy] of offsets) {
+      points.push([h.x + h.width / 2 + dx, h.y + h.height / 2 + dy]);
+      expected.push(id);
+    }
+  }
+  expect(await hitsAt(page, points)).toEqual(expected);
+
+  /* 帯より下の端はトリム。左上の角（以前はグリップと重なっていた所）はフェード。 */
+  expect(await hitAt(page, clip.x + 2, clip.y + 3)).toBe("fade-l");
+  expect(await hitAt(page, clip.x + 6, clip.y + 5)).toBe("fade-l");
+  expect(await hitAt(page, clip.x + 3, clip.y + clip.height / 2)).toBe("grip-l");
+  expect(await hitAt(page, clip.x + clip.width - 3, clip.y + clip.height / 2)).toBe("grip-r");
+});
+
+test("左上のハンドルを掴むとフェードインが変わり、トリムされない", async ({ page }) => {
+  await load(page, [makeTone("fadein.wav", 440, 2)]);
+  const clip = await page.getByTestId("clip").boundingBox();
+  const h = await page.getByTestId("fade-l").boundingBox();
+  if (!clip || !h) throw new Error("clip not found");
+
+  /* ハンドルの中心から少し外れた所（右下へ 6px）を掴んで 35px（0.5 秒）右へ。 */
+  const x = h.x + h.width / 2 + 6;
+  const y = h.y + h.height / 2 + 6;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x + 35, y, { steps: 5 });
+  await page.mouse.up();
+  await expect(page.getByTestId("log")).toContainText("fadein のフェード: イン 0.50s / アウト 0.00s");
+
+  /* クリップの位置と幅は変わらない（頭が削れていない）。 */
+  const after = await page.getByTestId("clip").boundingBox();
+  if (!after) throw new Error("clip not found");
+  expect(after.x).toBeCloseTo(clip.x, 0);
+  expect(after.width).toBeCloseTo(clip.width, 0);
+  await expect(page.locator(".clock i")).toHaveText("/ 00:02.00");
+
+  /* ハンドルはフェードの終端（0.5 秒＝35px）に付いて動く。 */
+  const moved = await page.getByTestId("fade-l").boundingBox();
+  if (!moved) throw new Error("fade-l not found");
+  expect(moved.x + moved.width / 2 - clip.x).toBeGreaterThan(30);
+  expect(moved.x + moved.width / 2 - clip.x).toBeLessThan(40);
+});
+
+test("最小ズームの数 px のクリップでも、移動・トリム・フェードの領域が残る", async ({ page }) => {
+  /* 1 秒 × 最小ズーム 8px/s ＝ 幅 8px（枠線 1px ずつを除いた中身は 6px）。 */
+  await load(page, [makeTone("tiny.wav", 440, 1)]);
+  await setRange(page, "#zoom", 8);
+  const clip = page.getByTestId("clip");
+  await expect.poll(async () => (await clip.boundingBox())?.width).toBe(8);
+  const b = await clip.boundingBox();
+  if (!b) throw new Error("clip not found");
+
+  /* ハンドルとグリップはクリップからはみ出さない。 */
+  for (const [id, h] of await boxes(page, ["fade-l", "fade-r", "grip-l", "grip-r"])) {
+    expect(h.x, id).toBeGreaterThanOrEqual(b.x);
+    expect(h.x + h.width, id).toBeLessThanOrEqual(b.x + b.width);
+  }
+  /* 中身 6px の内訳: 上端の帯は左右半分ずつフェード、下は端 1.5px ずつがトリム、
+     真ん中 3px が移動。 */
+  const midX = b.x + b.width / 2;
+  const lowY = b.y + b.height * 0.75;
+  expect(await hitAt(page, b.x + 2, b.y + 5)).toBe("fade-l");
+  expect(await hitAt(page, b.x + 6, b.y + 5)).toBe("fade-r");
+  expect(await hitAt(page, b.x + 1.5, lowY)).toBe("grip-l");
+  expect(await hitAt(page, b.x + 6.5, lowY)).toBe("grip-r");
+  expect(await hitAt(page, midX, lowY)).toBe("clip");
+
+  /* 真ん中の下側を掴めば移動になる。 */
+  await page.mouse.move(midX, lowY);
+  await page.mouse.down();
+  await page.mouse.move(midX + 16, lowY, { steps: 4 });
+  await page.mouse.up();
+  await expect(page.getByTestId("log")).toContainText("tiny の開始位置: 2.00s");
 });
 
 /* #66: クリップ移動のスナップ。既定ズーム 70px/s・しきい値 8px（約0.11s）。 */
