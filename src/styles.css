@@ -129,18 +129,15 @@ input[type=range]::-moz-range-thumb{
 
 /* Deck を1段に収める（#160）。ボタンをメニューにまとめても、ロゴの副題と
    トランスポート・スライダーの幅だけで 1280 幅を超えるので、幅に応じて詰める。
-   1860 未満では副題を外し、1680 未満ではロゴ自体を見た目から外して（見出しは
-   スクリーンリーダー向けに残す）間隔・キー・時計・スライダーを一回り小さくする。
-   タブのタイトルにも名前は出ている。 */
+   1860 未満では副題を外し、1680 未満では間隔・キー・時計・スライダーを一回り
+   小さくする（1440 未満ではさらに少し）。ロゴ（アプリ名）は 1366 以上なら詰めた状態で並べても収まるので残し、
+   1365 以下でだけ見た目から外す（見出しはスクリーンリーダー向けに残す。タブの
+   タイトルにも名前は出ている）。 */
 @media (max-width:1859px){
   .brand small{display:none}
 }
 @media (max-width:1679px){
   .deck{gap:10px; padding:10px 12px}
-  .brand{
-    position:absolute; width:1px; height:1px; overflow:hidden;
-    clip:rect(0 0 0 0); clip-path:inset(50%); white-space:nowrap;
-  }
   .key{width:34px}
   .clock{font-size:20px; padding:3px 8px; min-width:0}
   .clock i{font-size:13px}
@@ -149,6 +146,19 @@ input[type=range]::-moz-range-thumb{
   #zoom{width:60px}
   .buspot input{width:36px}
   .acts .ghost{padding:7px 10px}
+}
+/* 1366〜1439（よくあるノート PC の幅）でロゴを並べると余りが 2px ほどしかなく、
+   書き出し中にボタンの文言が1文字伸びただけで折り返す。間隔とロゴを少しだけ詰める。 */
+@media (max-width:1439px){
+  .deck{gap:8px}
+  .acts{gap:6px}
+  .brand h1{font-size:17px}
+}
+@media (max-width:1365px){
+  .brand{
+    position:absolute; width:1px; height:1px; overflow:hidden;
+    clip:rect(0 0 0 0); clip-path:inset(50%); white-space:nowrap;
+  }
 }
 
 /* ── workspace ───────────────────────────────────────────────────────── */

@@ -6,8 +6,11 @@ import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent
  * 追加 / 書き出し / プロジェクト の3つにまとめて Deck を1段に収める。
  *
  * 作法は WAI-ARIA の menu button に寄せる: ボタンは aria-haspopup / aria-expanded を
- * 持ち、開くと最初の項目にフォーカスが入る。↑↓ / Home / End で移り、Enter / Space で
- * 実行、Escape で閉じてボタンへフォーカスを戻す。Tab で外へ出たら閉じる。
+ * 持ち、Enter / ↓ で開くと先頭、↑ で開くと末尾の項目にフォーカスが入る（ボタン上の
+ * Space は #151 のとおり再生）。項目の中は ↑↓ / Home / End で移り、Enter / Space で
+ * 実行、Escape で閉じてボタンへフォーカスを戻す。
+ * 項目は tabIndex={-1} で Tab の移動先から外す（渡す側で付ける）。そうすると Tab 1回で
+ * メニューの次の要素へ出て、フォーカスが外れたところで閉じる。Shift+Tab はボタンへ戻して閉じる。
  * Space は App の ownsKeys() が [role=menu] の中をメニューに任せる（#168）ので、
  * 項目上の Space が再生／停止に化けない。
  * 開閉は表示だけの状態なので、右クリックメニュー（#78）と同じくローカル state に置く。
@@ -66,14 +69,25 @@ export function DeckMenu({
     const down = (e: PointerEvent) => {
       if (!wrap.current?.contains(e.target as Node)) setOpen(false);
     };
+    /* 位置は開いた瞬間に測るだけなので、幅が変わったら閉じる（ボタンからずれるため）。 */
+    const resize = () => setOpen(false);
     addEventListener("pointerdown", down, true);
-    return () => removeEventListener("pointerdown", down, true);
+    addEventListener("resize", resize);
+    return () => {
+      removeEventListener("pointerdown", down, true);
+      removeEventListener("resize", resize);
+    };
   }, [open]);
 
   const onMenuKey = (e: KeyboardEvent<HTMLDivElement>) => {
     if (e.key === "Escape") {
       e.preventDefault();
       e.stopPropagation();
+      close(true);
+      return;
+    }
+    if (e.key === "Tab" && e.shiftKey) {
+      e.preventDefault();
       close(true);
       return;
     }
@@ -94,9 +108,13 @@ export function DeckMenu({
     <div
       ref={wrap}
       className="deck-menu-wrap"
-      /* Tab などでフォーカスが外へ出たら閉じる。 */
+      /* Tab でフォーカスが外の要素へ移ったら閉じる。移り先が無い（relatedTarget が
+         null）blur は無視する: Safari / macOS の Firefox はクリックでボタンにフォーカスを
+         移さないので、開いたままボタンを押し直すと「blur で閉じる → click でまた開く」に
+         なってしまう。外側のクリックは pointerdown の側で閉じる。 */
       onBlur={(e) => {
-        if (open && !wrap.current?.contains(e.relatedTarget as Node | null)) setOpen(false);
+        const to = e.relatedTarget as Node | null;
+        if (open && to && !wrap.current?.contains(to)) setOpen(false);
       }}
     >
       <button

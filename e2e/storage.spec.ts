@@ -102,7 +102,7 @@ test("保存を押さなくても、編集した内容がリロード後に残�
   await expect(page.getByTestId("track-head").first()).toContainText("50");
   await waitAutoSaved(page);
 
-  /* 「プロジェクトを保存」は一度も押していない。 */
+  /* 「プロジェクトを保存（この端末）」は一度も押していない。 */
   await page.reload();
   await expect(page.getByTestId("track-head")).toHaveCount(2, { timeout: 15_000 });
   await expect(page.getByTestId("track-head").first()).toContainText("auto1");

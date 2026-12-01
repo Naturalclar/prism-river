@@ -237,6 +237,8 @@ export type Snapshot = {
   webmBusy: boolean;
   /** MP3（WASM）の書き出し中。 */
   mp3Busy: boolean;
+  /** .prism（プロジェクトファイル）を書き出し中。閉じたメニューにも出す（#160）。 */
+  projectBusy: boolean;
 };
 
 export type Downloads = { save(o: { filename: string; data: Blob }): Promise<void> };
