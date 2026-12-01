@@ -206,6 +206,23 @@ test("メニューは外側クリック・Escape・表示の押し直しで閉�
   await expect(badge(page)).toHaveText(/テイク 2 \/ 3/);
 });
 
+test("一覧はキーボードだけで操作できる", async ({ page }) => {
+  await open(page, "ui-kbd.prism");
+  await badge(page).focus();
+  await page.keyboard.press("Enter");
+  await expect(page.getByTestId("take-menu")).toBeVisible();
+  /* 開いたら、いま使っているテイクにフォーカスが入る。 */
+  await expect(page.getByTestId("take-pick-2")).toBeFocused();
+  /* ↑ は同じ行の手前（テイク 1 の ×）→ テイク 1 の順に戻る。 */
+  await page.keyboard.press("ArrowUp");
+  await page.keyboard.press("ArrowUp");
+  await expect(page.getByTestId("take-pick-1")).toBeFocused();
+  /* メニューの中の Space は再生ではなく、その項目を押す。 */
+  await page.keyboard.press("Space");
+  await expect(badge(page)).toHaveText(/テイク 1 \/ 3/);
+  await expect(page.getByRole("button", { name: "再生", exact: true })).toBeVisible();
+});
+
 /* #158: 小さすぎる当たり判定を増やさない。 */
 test("テイクの表示と一覧の項目は 24px 以上の当たり判定を持つ", async ({ page }) => {
   await open(page, "ui-size.prism");
