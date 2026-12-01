@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { GroupPitch } from "./GroupPitch";
 import { engine } from "../audio/instance";
 import type { Snapshot } from "../audio/engine";
@@ -26,7 +26,7 @@ export function StretchPanel({ snap }: { snap: Snapshot }) {
   return (
     <div className="fxpanel stretchpanel" data-testid="stretchpanel">
       <div className="fx-top">
-        <b style={{ color: t.color }}>{t.name}</b>
+        <b style={{ "--tc": t.color } as CSSProperties}>{t.name}</b>
         <span>移調・テンポ</span>
         <button
           className="tog"

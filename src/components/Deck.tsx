@@ -1,4 +1,4 @@
-import { useRef } from "react";
+import { useRef, type CSSProperties } from "react";
 import { engine } from "../audio/instance";
 import { BUS_IDS, BUS_INFO, type Snapshot } from "../audio/engine";
 import { Clock } from "./Clock";
@@ -144,7 +144,7 @@ export function Deck({
         <label>Bus</label>
         {BUS_IDS.map((b) => (
           <div className="buspot" key={b} title={`${BUS_INFO[b].label}バス（${BUS_INFO[b].sister}）`}>
-            <span style={{ color: BUS_INFO[b].color }}>{BUS_INFO[b].label}</span>
+            <span style={{ "--bc": BUS_INFO[b].color } as CSSProperties}>{BUS_INFO[b].label}</span>
             <input
               type="range"
               id={`busvol-${b}`}

@@ -240,13 +240,20 @@ input[type=range]::-moz-range-thumb{
   font-size:11px; font-weight:600; display:grid; place-items:center;
   color:var(--text-dim); background:var(--lane);
 }
-.bus-seg:hover{border-color:var(--bc); color:var(--bc)}
+/* hover で文字までバス色にすると、ライトテーマでは地の上で 3:1 前後しかない（#156）。色は枠で示す。 */
+.bus-seg:hover{border-color:var(--bc); color:var(--text)}
 .bus-seg[aria-pressed="true"]{background:var(--bc); border-color:var(--bc); color:var(--hue-ink)}
 
 /* Deck のバスフェーダー */
 .pot.buses{gap:6px}
 .buspot{display:flex; align-items:center; gap:4px}
-.buspot span{font-size:11px; line-height:15px; font-weight:600}
+/* バス名の文字は --text、バス色は名前の前の小さな丸で示す（#156）。バス色（HUE）はダーク用の明るい色で、
+   ライトテーマの地の上で文字色にすると 2.8〜3.0:1 しかない。 */
+.buspot span{
+  display:inline-flex; align-items:center; gap:3px;
+  font-size:11px; line-height:15px; font-weight:600; color:var(--text);
+}
+.buspot span::before{content:""; flex:none; width:6px; height:6px; border-radius:50%; background:var(--bc)}
 
 .head-pot{display:flex; align-items:center; gap:6px; line-height:1.35}
 /* トラックヘッダの VOL / PAN 行は高さを固定して 110px に 5 行を収める（#161）。 */
@@ -341,6 +348,10 @@ input[type=range]::-moz-range-thumb{
   display:flex; flex-direction:column; gap:7px;
 }
 .fxpanel .fx-top{display:flex; align-items:center; gap:8px}
+/* パネル見出しのトラック名（FX / ドラム / 打ち込み / 移調・テンポ）。文字は --text、トラック色は
+   クリップ名のチップ（#176）と同じく左の縦線で示す——トラック色はダーク用の明るい色で、
+   ライトテーマの --panel の上で文字色にすると 2〜3:1 しかない（#156）。 */
+.fx-top b{color:var(--text); border-left:3px solid var(--tc, transparent); padding-left:5px; line-height:15px}
 .fxpanel .fx-top b{
   font-size:12px; flex:1 1 auto; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
 }
@@ -554,10 +565,13 @@ input[type=range]::-moz-range-thumb{
   font-size:17px; font-weight:600; color:var(--text-dim);
 }
 .blank span{font-size:12.5px}
+/* ドロップの受け口。文字は 19px・太さ 400 で大きい文字に当たらず 4.5:1 が要る。--accent の文字は
+   ライトで --accent-soft を重ねた地の上に 3.9:1 しか出ないので、文字は --text にして、
+   アクセント色は破線の枠と淡い塗りで見せる（#201）。 */
 .catch{
   position:absolute; inset:0; z-index:9; display:none; place-content:center;
   background:var(--accent-soft); border:2px dashed var(--accent);
-  font-family:"IBM Plex Sans Condensed",sans-serif; font-size:19px; color:var(--accent);
+  font-family:"IBM Plex Sans Condensed",sans-serif; font-size:19px; color:var(--text);
 }
 .stage.armed .catch{display:grid}
 
