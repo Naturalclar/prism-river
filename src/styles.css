@@ -476,7 +476,7 @@ input[type=range]::-moz-range-thumb{
 
 /* Deck のプルダウン（#160）。見た目は右クリックメニューと同じ .ctxmenu を使う。 */
 .deck-menu-btn{white-space:nowrap}
-.deck-menu-btn .caret{margin-left:6px; font-size:10px; color:var(--text-faint)}
+.deck-menu-btn .caret{margin-left:6px; font-size:11px; color:var(--text-faint)}
 .deck-menu-btn[aria-expanded="true"]{border-color:var(--accent)}
 .deck-menu{min-width:220px}
 .deck-menu button{white-space:nowrap}

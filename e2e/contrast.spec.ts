@@ -1,4 +1,4 @@
-import { expect, load, makeTone, test, type Page } from "./helpers";
+import { expect, load, makeTone, menu, test, type Page } from "./helpers";
 
 /**
  * 補助テキストの読みやすさ（#155）。ラベルや数値（VOL / PAN の値、EQ の dB、BPM、
@@ -115,13 +115,14 @@ for (const scheme of ["dark", "light"] as const) {
       };
     });
     await page.emulateMedia({ colorScheme: scheme });
-    await page.setViewportSize({ width: 1440, height: 900 });
+    /* ロゴの副題（.brand small）は 1860px 以上でだけ出る（#160）ので、その幅で見る。 */
+    await page.setViewportSize({ width: 1920, height: 900 });
     await page.goto("/");
 
     await load(page, [makeTone("a.wav", 150, 2), makeTone("b.wav", 300, 2)]);
-    await page.getByRole("button", { name: "ドラムを追加", exact: true }).click();
+    await menu(page, "追加", "ドラムを追加");
     await expect(page.getByTestId("drumpanel")).toBeVisible();
-    await page.getByRole("button", { name: "打ち込みを追加", exact: true }).click();
+    await menu(page, "追加", "打ち込みを追加");
     await expect(page.locator(".rollpanel")).toBeVisible();
     /* パネル同士が重なるので、ボタンはクリック位置ではなく要素に直接押す。 */
     const press = (name: string) =>
