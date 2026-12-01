@@ -93,12 +93,30 @@ button{font:inherit; color:inherit; background:none; border:none; cursor:pointer
 
 .pot{display:flex; align-items:center; gap:8px}
 .pot label{font-size:11px; line-height:15.75px; letter-spacing:.1em; text-transform:uppercase; color:var(--text-faint)}
+/* スライダーの当たり判定は input の箱そのもの（どこを押してもつまみが来る）。
+   以前は箱が高さ 4px の線だけで、縦に 4px 外すと押せなかった。箱を 24px にして
+   透明にし、見えている細い線は擬似要素のトラックで描く（#158）。
+   上下の負のマージンでレイアウト上の高さは 14px に留め、FX / ドラム / ロールの
+   パネルの行を伸ばさない（パネルがトラック列を余計に覆わないように）。
+   24px が丸ごと押せるのはトラックヘッダ（行の高さ＝24px）と上段だけ。パネルの中は
+   行の間隔が 24px に足りず、隣のスライダーと 3〜4px 重なって実際の判定は 20〜21px。
+   パネルの間隔を広げると FX パネルの高さの上限（#178）を超えるので、パネルの作り直し
+   （#152）で揃える。 */
 input[type=range]{
-  -webkit-appearance:none; appearance:none; height:4px; border-radius:2px;
-  background:var(--line-strong); cursor:pointer;
+  -webkit-appearance:none; appearance:none; height:24px; margin-block:-5px;
+  background:transparent; cursor:pointer;
+}
+/* フォーカスの枠は箱の内側に描く。外側（既定の offset 2px）だと 28px になり、
+   トラックヘッダでは上のバス行・下の PAN 行に掛かる（#158）。 */
+input[type=range]:focus-visible{outline-offset:-2px}
+input[type=range]::-webkit-slider-runnable-track{
+  height:4px; border-radius:2px; background:var(--line-strong);
+}
+input[type=range]::-moz-range-track{
+  height:4px; border-radius:2px; background:var(--line-strong);
 }
 input[type=range]::-webkit-slider-thumb{
-  -webkit-appearance:none; width:13px; height:13px; border-radius:50%;
+  -webkit-appearance:none; width:13px; height:13px; border-radius:50%; margin-top:-4.5px;
   background:var(--accent); border:2px solid var(--panel); cursor:pointer;
 }
 input[type=range]::-moz-range-thumb{
@@ -109,6 +127,21 @@ input[type=range]::-moz-range-thumb{
 #mVol{width:88px}
 #zoom{width:76px}
 .buspot input{width:48px}
+/* 当たり判定の拡張（#158）。見た目の大きさは保ったまま、透明な ::before を
+   --hit 四方（WCAG 2.2 の 2.5.8 は 24px）まで外へ広げる。% は自身の箱の幅・高さ
+   なので calc(50% - --hit/2) で中心を揃え、元から大きい辺は min() で縮めない。
+   隣どうしの当たり判定が重ならないよう、並びの間隔は（見た目＋間隔）≥ --hit にしてある。
+   .tog はトラックヘッダとパネル見出しの ✕ に限る。ロールの長さ・音色の .tog は
+   文字が収まるかを scrollHeight で見ている（#71）ので、はみ出す擬似要素を足さない。 */
+.head .tog, .fx-top .tog, .bus-seg, .drum-step, .roll-cell{position:relative}
+.head .tog, .fx-top .tog, .bus-seg, .loop-x{--hit:24px}
+.drum-step, .roll-cell{--hit:20px}
+.head .tog::before, .fx-top .tog::before, .bus-seg::before, .loop-x::before, .drum-step::before, .roll-cell::before{
+  content:""; position:absolute;
+  top:min(0px, calc(50% - var(--hit) / 2)); bottom:min(0px, calc(50% - var(--hit) / 2));
+  left:min(0px, calc(50% - var(--hit) / 2)); right:min(0px, calc(50% - var(--hit) / 2));
+}
+
 .meter{display:flex; flex-direction:column; gap:2px; width:60px}
 .meter span{height:5px; border-radius:2px; background:var(--line-strong); overflow:hidden}
 .meter span i{display:block; height:100%; width:0%; background:var(--good); transition:width .05s linear}
@@ -197,10 +230,11 @@ input[type=range]::-moz-range-thumb{
   border-right:1px solid var(--accent); pointer-events:none;
 }
 .loop-x{
-  position:absolute; top:2px; right:2px; width:14px; height:14px; padding:0;
+  /* 見た目 20px、当たり判定は ::before で 24px（#158）。ルーラー（30px）の中に収まる。 */
+  position:absolute; top:5px; right:2px; width:20px; height:20px; padding:0;
   display:grid; place-content:center; pointer-events:auto; cursor:pointer;
   border:1px solid var(--line-strong); border-radius:3px;
-  background:var(--panel); color:var(--text-dim); font-size:11px; line-height:1;
+  background:var(--panel); color:var(--text-dim); font-size:13px; line-height:1;
 }
 .loop-x:hover{color:var(--accent); border-color:var(--accent)}
 .loop-zone{
@@ -211,33 +245,48 @@ input[type=range]::-moz-range-thumb{
 /* track header */
 .head.selected{background:var(--accent-soft)}
 /* 高さは LANE_H（110px）固定でレーンと揃える。名前行・ボタン行・バス行・VOL・PAN の
-   5 行を収めるため、余白と行間を詰め、VOL / PAN 行の高さを固定する（#161）。
-   行の高さを文字サイズに任せると、注記の文字を大きくしたときに下の行がはみ出す。 */
+   5 行を収めるため、各行の高さと間を固定する（#161）。
+   行の高さを文字サイズに任せると、注記の文字を大きくしたときに下の行がはみ出す。
+   当たり判定（#158）: ボタン行・バス行・VOL・PAN は横に重なって並ぶので、それぞれ
+   24px の帯が重ならないよう中心を 24px ずつ離す。4 帯で 96px、残り 13px（110 − 96 −
+   下の罫線 1）に名前行は入りきらないので、名前行は 14px にして上の余白を 1px に詰め、
+   ✕ の当たり判定はボタン行の右側（ボタン行のボタンが届かない所）へ下向きに伸ばす。
+   行を 24px に広げると 5 行で 110px を超えるので、見た目の大きさは変えていない。
+   縦の配置（ヘッダ上端から）: 名前 1–15 ／ ボタン 15–35（判定 13–37）／
+   バス 39–59（判定 37–61）／ VOL 61–85 ／ PAN 85–109。 */
 .head{
-  height:110px; border-bottom:1px solid var(--line); padding:5px 10px;
-  display:flex; flex-direction:column; gap:3px; position:relative;
+  height:110px; border-bottom:1px solid var(--line); padding:1px 10px 0;
+  display:flex; flex-direction:column; gap:0; position:relative;
 }
 .head > *{flex:none}
 .head::before{content:""; position:absolute; left:0; top:0; bottom:0; width:3px; background:var(--tc)}
 .head-row{display:flex; align-items:center; gap:4px}
+.head-title{height:14px}
+.head-tools{height:20px; margin-bottom:4px}
 .head-name{
-  flex:1 1 auto; font-size:12.5px; font-weight:500; overflow:hidden;
+  flex:1 1 auto; font-size:12.5px; line-height:14px; font-weight:500; overflow:hidden;
   text-overflow:ellipsis; white-space:nowrap;
 }
-/* 11px（#155）でも「FX」が縮んだ .tog（最小 18px）の枠に収まるよう、字間は付けない。 */
+/* 削除 ✕ は見た目 14px の高さで、当たり判定は上端から下へ 24px（#158）。
+   上へ広げると 1 本目のヘッダでは列の上端で切れる。下はボタン行の右端の空きに入る。 */
+.head-title .tog{height:14px}
+.head-title .tog::before{top:-1px; bottom:auto; height:24px}
+/* 11px（#155）でも「FX」が .tog の枠に収まるよう、字間は付けない。 */
 .tog{
   width:22px; height:20px; border-radius:4px; border:1px solid var(--line-strong);
   font-size:11px; font-weight:600; display:grid; place-items:center;
   color:var(--text-dim); background:var(--lane);
 }
 .tog[aria-pressed="true"]{background:var(--accent); border-color:var(--accent); color:var(--accent-ink)}
-.head-row .tog{min-width:18px}
+/* 縮むと当たり判定が 24px を割るので縮めない（#158）。ボタン行は「移調 +12」と
+   D / R が並んでも右端の ✕ の判定に届かない幅に収まる（e2e/hit-targets.spec.ts）。 */
+.head-row .tog{flex:none}
 .transpose-toggle{display:block; width:auto; flex-shrink:0; padding:0 5px; white-space:nowrap}
 .tog.x[aria-pressed="true"]{background:var(--danger); border-color:var(--danger); color:var(--danger-ink)}
 /* グループバスの割り当て（3択トグル）。--bc は各バスの色。 */
-.bus-pick{display:flex; gap:4px}
+.bus-pick{display:flex; gap:4px; height:20px; margin-bottom:2px}
 .bus-seg{
-  flex:1 1 0; height:19px; border-radius:4px; border:1px solid var(--line-strong);
+  flex:1 1 0; height:20px; border-radius:4px; border:1px solid var(--line-strong);
   font-size:11px; font-weight:600; display:grid; place-items:center;
   color:var(--text-dim); background:var(--lane);
 }
@@ -257,8 +306,10 @@ input[type=range]::-moz-range-thumb{
 .buspot span::before{content:""; flex:none; width:6px; height:6px; border-radius:50%; background:var(--bc)}
 
 .head-pot{display:flex; align-items:center; gap:6px; line-height:1.35}
-/* トラックヘッダの VOL / PAN 行は高さを固定して 110px に 5 行を収める（#161）。 */
-.head > .head-pot{height:14px}
+/* トラックヘッダの VOL / PAN 行は高さを固定して 110px に 5 行を収める（#161）。
+   行の高さ＝スライダーの当たり判定の 24px（#158）。 */
+.head > .head-pot{height:24px}
+.head > .head-pot input{margin-block:0}
 /* 11px（#155）にしても行の高さは 15px のまま。FX パネルが伸びてトラックヘッドを余計に隠さないように。
    ラベル幅は 11px の「VOL」「PAN」が収まる幅（それ以前の 15px では元から食み出していた）。 */
 .head-pot span{font-size:11px; letter-spacing:.08em; color:var(--text-faint); width:26px; flex:0 0 auto}
@@ -393,7 +444,8 @@ input[type=range]::-moz-range-thumb{
   position:fixed; left:274px; bottom:var(--panel-b); z-index:20;
   background:var(--panel); border:1px solid var(--line-strong); border-radius:6px;
   box-shadow:var(--shadow); padding:10px 12px;
-  display:flex; flex-direction:column; gap:7px;
+  /* 格子を 20px 刻みにして 5px 伸びたぶん、段の間を 1px ずつ詰めて相殺する（#158）。 */
+  display:flex; flex-direction:column; gap:6px;
 }
 .drumpanel .fx-top{display:flex; align-items:center; gap:8px}
 .drumpanel .fx-top b{font-size:12px; flex:1 1 auto}
@@ -402,14 +454,15 @@ input[type=range]::-moz-range-thumb{
 }
 .drumpanel .head-pot span{width:34px}
 .drumpanel .head-pot em{width:34px}
-.drum-grid{display:flex; flex-direction:column; gap:3px}
-.drum-row{display:flex; align-items:center; gap:3px}
+/* ステップは見た目 18px＋間隔 2px＝20px 刻み。当たり判定は ::before で 20px 四方（#158）。 */
+.drum-grid{display:flex; flex-direction:column; gap:2px}
+.drum-row{display:flex; align-items:center; gap:2px}
 .drum-name{
   width:80px; flex:0 0 auto; font-size:11px; line-height:1.35; color:var(--text-faint);
   overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
 }
 .drum-step{
-  width:16px; height:16px; flex:0 0 auto; padding:0; cursor:pointer;
+  width:18px; height:18px; flex:0 0 auto; padding:0; cursor:pointer;
   background:var(--bg); border:1px solid var(--line); border-radius:3px;
 }
 /* 拍の頭を少し濃くして、4つ区切りが目で追えるようにする。 */
@@ -458,19 +511,24 @@ input[type=range]::-moz-range-thumb{
 .rollpanel .head-pot span{width:auto; min-width:34px}
 .rollpanel .head-pot em{width:34px}
 /* 2オクターブぶんの行があるので、縦横ともスクロールさせる。 */
+/* セルは見た目 18px＋間隔 2px＝20px 刻み。当たり判定は ::before で 20px 四方（#158）。
+   以前は 15×13px が 1px 間隔で、隣の音程・ステップに置きやすかった。行が増えても
+   max-height で頭打ちなのでパネルは高くならない（見える行数が減り、スクロールで送る）。 */
 .roll-grid{
-  display:flex; flex-direction:column; gap:1px;
+  display:flex; flex-direction:column; gap:2px;
   max-height:260px; overflow:auto; padding-right:4px;
 }
-.roll-row{display:flex; align-items:center; gap:1px}
+.roll-row{display:flex; align-items:center; gap:2px}
 /* 黒鍵の行を沈めると、目で音程を追える。 */
 .roll-row.black{background:color-mix(in srgb, var(--bg) 70%, transparent)}
 .roll-key{
-  width:42px; flex:0 0 auto; font-size:11px; line-height:13px; color:var(--text-faint);
+  width:42px; flex:0 0 auto; font-size:11px; line-height:18px; color:var(--text-faint);
   position:sticky; left:0; background:var(--panel);
+  /* セルは当たり判定のため position:relative（#158）。横に送ったとき鍵盤名の上に描かれないよう前に出す。 */
+  z-index:1;
 }
 .roll-cell{
-  width:15px; height:13px; flex:0 0 auto; padding:0; cursor:pointer;
+  width:18px; height:18px; flex:0 0 auto; padding:0; cursor:pointer;
   background:var(--bg); border:1px solid var(--line); border-radius:2px;
 }
 .roll-cell.beat{border-color:var(--line-strong)}
@@ -610,7 +668,16 @@ input[type=range]::-moz-range-thumb{
 }
 /* 削除通知の「元に戻す」（#159）。ログの行の高さを押し広げない大きさにする。 */
 .log-undo{
-  margin-left:10px; padding:0 8px; border-radius:4px; border:1px solid var(--line-strong); line-height:1.3;
+  padding:0 8px; border-radius:4px; border:1px solid var(--line-strong); line-height:1.3;
   background:var(--lane-alt); font-size:11px; color:var(--text);
 }
 .log-undo:hover{border-color:var(--accent)}
+/* 取り消しの塊はログの文より前に置く（#192・Probe.tsx 参照）。 */
+.log-undo-group{margin-right:10px}
+/* 裏の処理の通知の前に残す削除の通知（#192）。いまの文（--text-dim）と見分けが
+   付くよう一段淡い --text-faint にし、区切りの線を添える。--text-faint は
+   --panel の上で両テーマ 4.5:1 以上（#155）。 */
+.log-undo-note{
+  margin-right:8px; padding-right:8px; border-right:1px solid var(--line-strong);
+  font-size:11px; color:var(--text-faint);
+}

@@ -273,9 +273,20 @@ export class Engine {
   private message = "音声ファイルを読み込むと計測が始まります。";
   /**
    * 直前に消したトラック（#159）。Track をノードごと取っておき、戻すときは
-   * 配線だけ組み直す。`message` は削除の通知文で、ログがまだそれを出している
-   * 間だけ取り消せる——「元に戻す」ボタンも Ctrl+Z / Cmd+Z も同じ条件（別の文に
-   * 変わった後だと、何を戻すのか分からない）。替わった時点で `say()` が空にする。
+   * 配線だけ組み直す。`message` は削除の通知文。
+   *
+   * 取り消せるのは、削除のあとにユーザーが「ログに文を書く操作」をするまで
+   * （#177・#192）。終わらせるのは、ユーザーの操作に応える `say()`（次の削除・
+   * 複製・バスの割り当て・トリム・書き出しの開始など）と、最初の文が await の後に
+   * なる操作の入口で呼ぶ `endUndo()`（パターン編集・テイク操作・読み込み・
+   * ストレッチ・録音の停止など）、それに新規 / プロジェクトの読み込みだけ。
+   * ログに何も書かない操作（音量・パン・ミュート / ソロ・EQ などの FX・選択・
+   * 録音していないときの再生 / 停止・シーク・ズーム）では終わらない。裏の処理の
+   * 通知（`report()`、端末内への保存とその削除の結果も含む）でも終わらない——
+   * ログの文が削除の通知から替わっても、削除の通知はボタンと一緒に文の前へ残る
+   * （Snapshot の `undoNote`）。
+   * 「元に戻す」ボタンも Ctrl+Z / Cmd+Z もこれが残っているかだけを見るので、
+   * 両者の条件は常に同じ。
    */
   private trash: { track: Track; index: number; stretchGen: number; message: string } | null = null;
   private telemetry: Telemetry = {
@@ -371,6 +382,7 @@ export class Engine {
       telemetry: this.telemetry,
       message: this.message,
       restorable: this.trash ? this.trash.track.name : null,
+      undoNote: this.trash && this.trash.message !== this.message ? this.trash.message : null,
       hasRender: this.lastRender !== null,
       auditioning: this.auditionSrc !== null,
       fxComparison: this.listeningPlan === null ? this.compare : null,
@@ -389,12 +401,46 @@ export class Engine {
     };
   }
 
+  /*
+   * ログへの書き込みは2種類ある（#192）。どちらで書くかは「その文を出した
+   * きっかけが、いまのユーザーの操作か」で決める。
+   *
+   * - `say()`: ユーザーの操作にその場で（await を挟まずに）応える文。次の削除・
+   *   編集・新規 / 読み込み・書き出しの開始など。直前の削除の取り消しを終える。
+   *   操作したあとで Ctrl+Z を押した人は、その操作を戻したいのであって、前に
+   *   消したトラックが急に戻ってくるのは事故になる（#159）。
+   * - `report()`: await の後に出る文＝裏で進んでいた処理の進捗・完了・失敗。
+   *   ストレッチ・ドラム / 打ち込みのレンダー・書き出し（WAV / webm / MP3）・
+   *   録音のデコード・MIDI の受信音数・読み込みの続き・再生の終了など。取り消しは
+   *   終えない。ユーザーは何もしていないので、待っている間に押し間違えて消した
+   *   トラックを、気づく前に戻せなくしてはいけない。
+   *
+   * 最初の文が await の後にしか出ない操作（パターン編集・テイク操作・読み込み・
+   * ストレッチなど）は、入口で `endUndo()` を呼んでから中では `report()` を使う。
+   * 中の文は処理の途中で削除が挟まっても出るので、`say()` にすると後から消した
+   * ぶんの取り消しまで終えてしまう。
+   */
+
+  /** ユーザーの操作への応答。取り消しを終える（上の規則）。 */
   private say(m: string): void {
-    /* 削除の通知が別の文に替わったら、取り消しの申し出も終わり（#159）。
-       ボタンだけ消えて Ctrl+Z が何分も後に効くと、汎用のアンドゥと思って押した
-       ときに前に消したトラックが急に戻ってくる。取っておいた Track もここで放す。 */
-    if (this.trash && m !== this.trash.message) this.trash = null;
+    this.trash = null;
     this.message = m;
+    this.emit();
+  }
+
+  /** 裏の処理の進捗・完了・失敗。取り消しは保つ（#192、上の規則）。 */
+  private report(m: string): void {
+    this.message = m;
+    this.emit();
+  }
+
+  /**
+   * ユーザーが操作した時点で取り消しを終える（#192）。最初の文が await の後に
+   * なる操作の入口で呼ぶ。取っておいた Track もここで放す。
+   */
+  private endUndo(): void {
+    if (!this.trash) return;
+    this.trash = null;
     this.emit();
   }
 
@@ -511,12 +557,14 @@ export class Engine {
       );
       return;
     }
+    /* 読み込みはユーザーの操作。以降の文は await の後なので report()（#192）。 */
+    this.endUndo();
     const ctx = this.audio();
     if (ctx.state === "suspended") await ctx.resume();
 
     const before = this.tracks.length;
     for (const f of list) {
-      this.say(`読み込み中: ${f.name} …`);
+      this.report(`読み込み中: ${f.name} …`);
       /* 1本ずつ順に読む。並列にすると読み込み中のログが混ざるうえ、
          デコード済みの PCM が一度にメモリへ乗る。 */
       // oxlint-disable-next-line no-await-in-loop
@@ -527,7 +575,7 @@ export class Engine {
           : this.decodeInto(ctx, f));
     }
     if (skipped.length) {
-      this.say(`${skipped.length}件を対応外としてスキップ: ${skipped.map((f) => f.name).join(" / ")}`);
+      this.report(`${skipped.length}件を対応外としてスキップ: ${skipped.map((f) => f.name).join(" / ")}`);
     }
     /* 再生中に足したトラックも、その場から鳴らす（#50）。移動やトリムと同じ
        扱いで、全部読み終えてから1回だけ組み直す（1本ごとに組み直すと、
@@ -551,7 +599,7 @@ export class Engine {
       song = parseSmf(await f.arrayBuffer());
     } catch (err) {
       /* 「ブラウザが対応していない」ではなく、読めない理由をそのまま出す。 */
-      this.say(
+      this.report(
         err instanceof MidiParseError
           ? `${f.name}: ${err.message}`
           : `${f.name} を MIDI として読めませんでした。`,
@@ -575,7 +623,7 @@ export class Engine {
         channels: [ch],
         durationSec: notes.reduce((m, n) => Math.max(m, n.startSec + n.durSec), 0),
       };
-      this.say(`${f.name}: ${channelLabel(ch)} をレンダー中（${notes.length}音）…`);
+      this.report(`${f.name}: ${channelLabel(ch)} をレンダー中（${notes.length}音）…`);
       // oxlint-disable-next-line no-await-in-loop
       const r = await renderMidi(part, ctx.sampleRate);
       totalMs += r.ms;
@@ -596,7 +644,7 @@ export class Engine {
       ...this.telemetry,
       midi: `${totalNotes}音 / ${totalMs.toFixed(0)} ms（約${rt}倍速）`,
     };
-    this.say(
+    this.report(
       `${f.name} — MIDI ${song.notes.length}音 / ${voices.length}トラック（チャンネルごと）/ ` +
         `${song.durationSec.toFixed(2)}s / 内蔵シンセで ${totalMs.toFixed(0)}ms でレンダー` +
         (unplayable
@@ -633,11 +681,11 @@ export class Engine {
       this.decodeTotal += ms;
       this.push(f.name.replace(/\.[^.]+$/, ""), f.name, f, buf, ms);
       const via = isVideoFile(f) ? "動画から音声のみ取り込み / " : "";
-      this.say(
+      this.report(
         `${f.name} — ${via}${buf.duration.toFixed(2)}s / ${buf.numberOfChannels}ch / ${buf.sampleRate}Hz / デコード ${ms.toFixed(0)}ms`,
       );
     } catch {
-      this.say(
+      this.report(
         isVideoFile(f)
           ? `${f.name} から音声を取り出せませんでした（このブラウザはこの動画コンテナの音声デコードに対応していません）`
           : `${f.name} をデコードできませんでした（この形式はブラウザが対応していません）`,
@@ -895,7 +943,7 @@ export class Engine {
   /** ストレッチの計算中はテイクを動かさない（結果を載せる先が入れ替わるため）。 */
   private takeBusy(t: Track): boolean {
     if (!this.stretching.has(t.id)) return false;
-    this.say(`${t.name} はストレッチの計算中です。終わってからテイクを操作してください。`);
+    this.report(`${t.name} はストレッチの計算中です。終わってからテイクを操作してください。`);
     return true;
   }
 
@@ -906,7 +954,7 @@ export class Engine {
    */
   private takeLocked(t: Track): boolean {
     if (this.rec) {
-      this.say("録音中はテイクを切り替え・削除できません。録音を止めてから操作してください。");
+      this.report("録音中はテイクを切り替え・削除できません。録音を止めてから操作してください。");
       return true;
     }
     return this.takeBusy(t);
@@ -916,7 +964,7 @@ export class Engine {
     t.takeRev++;
     this.refreshTelemetry();
     this.rebuildIfPlaying();
-    this.say(message);
+    this.report(message);
     this.touched();
   }
 
@@ -928,6 +976,8 @@ export class Engine {
   async addTake(id: string, file: File): Promise<boolean> {
     const t = this.find(id);
     if (!t) return false;
+    /* 結果の文はデコードの後に出るので、操作した時点で取り消しを終える（#192）。 */
+    this.endUndo();
     if (!this.takesAllowed(t)) {
       this.say(`${t.name} はパターンから音を作るトラックなので、テイクを重ねられません。`);
       return false;
@@ -942,7 +992,7 @@ export class Engine {
       raw = await ctx.decodeAudioData(bytes);
       ms = performance.now() - t0;
     } catch {
-      this.say(`${file.name} をデコードできませんでした（この形式はブラウザが対応していません）`);
+      this.report(`${file.name} をデコードできませんでした（この形式はブラウザが対応していません）`);
       return false;
     }
     if (generation !== this.projectGeneration || !this.tracks.includes(t)) return false;
@@ -980,7 +1030,7 @@ export class Engine {
     try {
       if (!(await this.stretchTake(t, chosen))) return false;
     } catch (err) {
-      this.say(`${t.name} のテイクを足せませんでした（${err instanceof Error ? err.message : String(err)}）`);
+      this.report(`${t.name} のテイクを足せませんでした（${err instanceof Error ? err.message : String(err)}）`);
       return false;
     }
     if (!this.tracks.includes(t) || !this.takesAllowed(t)) return false;
@@ -1006,11 +1056,14 @@ export class Engine {
   async selectTake(id: string, index: number): Promise<boolean> {
     const t = this.find(id);
     const take = t?.takes[index];
-    if (!t || !take || this.takeLocked(t)) return false;
+    if (!t || !take) return false;
+    /* 中の文（ストレッチの掛け直し・切り替え）は report()。操作した時点で終える（#192）。 */
+    this.endUndo();
+    if (this.takeLocked(t)) return false;
     try {
       if (!(await this.stretchTake(t, take))) return false;
     } catch (err) {
-      this.say(`${t.name} のテイクを切り替えられませんでした（${err instanceof Error ? err.message : String(err)}）`);
+      this.report(`${t.name} のテイクを切り替えられませんでした（${err instanceof Error ? err.message : String(err)}）`);
       return false;
     }
     /* 待っている間に他のテイクが消えて番号がずれていても、同じテイクへ切り替える。 */
@@ -1025,15 +1078,18 @@ export class Engine {
    */
   async removeTake(id: string, index: number): Promise<boolean> {
     const t = this.find(id);
-    if (!t || t.takes.length <= 1 || this.takeLocked(t)) return false;
+    if (!t || t.takes.length <= 1) return false;
     if (!Number.isInteger(index) || index < 0 || index >= t.takes.length) return false;
+    /* selectTake と同じ（#192）。 */
+    this.endUndo();
+    if (this.takeLocked(t)) return false;
     if (index === t.takeIndex) {
       /* 切り替え先がストレッチ待ちなら、消す前に掛けておく。 */
       const next = t.takes[takeAfterDrop(index)];
       try {
         if (!next || !(await this.stretchTake(t, next))) return false;
       } catch (err) {
-        this.say(`${t.name} のテイクを消せませんでした（${err instanceof Error ? err.message : String(err)}）`);
+        this.report(`${t.name} のテイクを消せませんでした（${err instanceof Error ? err.message : String(err)}）`);
         return false;
       }
       /* 待っている間に並びが変わったら、消す相手が違うのでやめる。 */
@@ -1055,7 +1111,10 @@ export class Engine {
    */
   removeOtherTakes(id: string): boolean {
     const t = this.find(id);
-    if (!t || t.takes.length <= 1 || this.takeLocked(t)) return false;
+    if (!t || t.takes.length <= 1) return false;
+    /* takeLocked の文は録音から載せるときにも出るので report()。ここで終える（#192）。 */
+    this.endUndo();
+    if (this.takeLocked(t)) return false;
     const dropped = keepOnlyActive<Take>(t);
     /* 鳴っているテイクは同じなので、再生は組み直さない（途切れさせない）。 */
     this.refreshTelemetry();
@@ -1125,8 +1184,11 @@ export class Engine {
    * 保存・復元の口（App 側）がログ欄に書くための公開版。Engine 自身は
    * ストレージに触らないので、進捗と結果の表示だけここを通る。
    */
-  notify(m: string): void {
-    this.say(m);
+  notify(m: string, from: "user" | "background" = "user"): void {
+    /* 区別は say() / report() と同じ（#192）。自動保存の失敗のように、ユーザーの
+       操作で出たのではない文は "background" で渡す。 */
+    if (from === "background") this.report(m);
+    else this.say(m);
   }
 
   /** シリアライズ可能な現在状態。メタの構築は audio/project.ts に置く。 */
@@ -1155,13 +1217,13 @@ export class Engine {
       const blob = await packProject(p.meta, p.blobs);
       const size = (blob.size / 1048576).toFixed(1);
       const ok = await deliverBlob(blob, PROJECT_FILE_NAME);
-      this.say(
+      this.report(
         ok
           ? `プロジェクトを書き出しました: ${PROJECT_FILE_NAME}（トラック ${p.meta.tracks.length} 本 / ${size}MB / 無圧縮 ZIP。中身は project.json と音声の元ファイル）。`
           : `プロジェクトはまとめました（${size}MB）。ただしこのビューではファイル保存が使えません。`,
       );
     } catch (err) {
-      this.say(`プロジェクトの書き出しに失敗しました: ${err instanceof Error ? err.message : String(err)}`);
+      this.report(`プロジェクトの書き出しに失敗しました: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
       this.projectBusy = false;
       this.emit();
@@ -1176,7 +1238,7 @@ export class Engine {
   private async ingestProjectFile(f: File): Promise<void> {
     const r = unpackProject(new Uint8Array(await f.arrayBuffer()));
     if ("error" in r) {
-      this.say(`${f.name}: ${r.error}`);
+      this.report(`${f.name}: ${r.error}`);
       return;
     }
     if (
@@ -1185,16 +1247,16 @@ export class Engine {
         `${f.name} を開くと、今のトラック ${this.tracks.length} 本は置き換わります（端末内の保存データも上書きされます）。続けますか？`,
       )
     ) {
-      this.say(`${f.name} の読み込みをやめました。今のトラックはそのままです。`);
+      this.report(`${f.name} の読み込みをやめました。今のトラックはそのままです。`);
       return;
     }
     try {
       await this.importProject(r.meta, r.blobs);
     } catch (err) {
-      this.say(`${f.name} を開けませんでした: ${err instanceof Error ? err.message : String(err)}`);
+      this.report(`${f.name} を開けませんでした: ${err instanceof Error ? err.message : String(err)}`);
       return;
     }
-    this.say(
+    this.report(
       `${f.name} を開きました（トラック ${r.meta.tracks.length} 本 / 保存日時 ${new Date(r.meta.savedAt).toLocaleString()}）。`,
     );
   }
@@ -1245,7 +1307,7 @@ export class Engine {
     /* 生成トラック（MIDI / ドラム / 打ち込み）は元バイト列が音声ではないので、
        decodeAudioData ではなくそれぞれのレンダー経路を通す（#46）。 */
     const decode = async (srcName: string, blob: Blob, midiChannel: number | undefined) => {
-      this.say(`復元中: ${srcName} …`);
+      this.report(`復元中: ${srcName} …`);
       const bytes = await blob.arrayBuffer();
       const t0 = performance.now();
       const drums = isDrumsFile({ name: srcName }) ? decodeDrumPattern(new TextDecoder().decode(bytes)) : null;
@@ -1385,7 +1447,7 @@ export class Engine {
     t.drums = pattern;
     t.srcBytes = bytes;
     this.putPatternAudio(t, raw, buf);
-    this.say(
+    this.report(
       `${t.name} — ${pattern.bpm}BPM / ${pattern.bars}小節 / ${hits}発 / ${buf.duration.toFixed(2)}s（レンダー ${ms.toFixed(0)}ms）`,
     );
     this.rebuildIfPlaying();
@@ -1394,6 +1456,8 @@ export class Engine {
 
   /** ドラムトラックを1本足して格子を開く。プリセットから始める（#54）。 */
   async addDrums(): Promise<void> {
+    /* 追加の文はレンダーの後に出るので、押した時点で取り消しを終える（#192）。 */
+    this.endUndo();
     const ctx = this.audio();
     if (ctx.state === "suspended") await ctx.resume();
     const pattern: DrumPattern = { ...emptyPattern(120, 2), hits: presetHits("four") };
@@ -1412,7 +1476,7 @@ export class Engine {
     this.selectedId = t.id;
     this.refreshTelemetry();
     this.rebuildIfPlaying();
-    this.say(`${name} を追加しました（${pattern.bpm}BPM / ${pattern.bars}小節）。`);
+    this.report(`${name} を追加しました（${pattern.bpm}BPM / ${pattern.bars}小節）。`);
     this.touched();
   }
 
@@ -1447,7 +1511,11 @@ export class Engine {
 
   private editDrums(id: string, update: (pattern: DrumPattern) => DrumPattern): void {
     const t = this.find(id);
-    if (t?.drums) this.schedulePatternChanges(t, this.pendingDrumChanges, () => t.drums, update, p => this.renderDrumsInto(t, p));
+    if (!t?.drums) return;
+    /* レンダー完了の文（renderDrumsInto）は report() なので、格子を押した時点で
+       取り消しを終える。先に始めた別トラックのレンダーの完了では終えない（#192）。 */
+    this.endUndo();
+    this.schedulePatternChanges(t, this.pendingDrumChanges, () => t.drums, update, p => this.renderDrumsInto(t, p));
   }
 
   /**
@@ -1462,7 +1530,7 @@ export class Engine {
       onTurn?.();
       if (this.tracks.includes(t)) await edit();
     }).catch((err: unknown) => {
-      if (this.tracks.includes(t)) this.say(`${t.name} の編集に失敗しました（${err instanceof Error ? err.message : String(err)}）`);
+      if (this.tracks.includes(t)) this.report(`${t.name} の編集に失敗しました（${err instanceof Error ? err.message : String(err)}）`);
     }).finally(() => {
       if (this.patternEdits.get(t) === next) this.patternEdits.delete(t);
     });
@@ -1508,7 +1576,10 @@ export class Engine {
 
   private editRoll(id: string, update: (roll: RollPattern) => RollPattern): void {
     const t = this.find(id);
-    if (t?.roll) this.schedulePatternChanges(t, this.pendingRollChanges, () => t.roll, update, p => this.renderRollInto(t, p));
+    if (!t?.roll) return;
+    /* editDrums と同じ（#192）。 */
+    this.endUndo();
+    this.schedulePatternChanges(t, this.pendingRollChanges, () => t.roll, update, p => this.renderRollInto(t, p));
   }
 
   /**
@@ -1530,7 +1601,7 @@ export class Engine {
     t.roll = currentRoll;
     t.srcBytes = bytes;
     this.putPatternAudio(t, r.buf, buf);
-    this.say(
+    this.report(
       `${t.name} — ${roll.bpm}BPM / ${roll.bars}小節 / ${roll.notes.length}音 / ${buf.duration.toFixed(2)}s（レンダー ${r.ms.toFixed(0)}ms）`,
     );
     this.rebuildIfPlaying();
@@ -1539,6 +1610,8 @@ export class Engine {
 
   /** 打ち込みトラックを1本足してロールを開く。空の格子から始まる（#55）。 */
   async addRoll(): Promise<void> {
+    /* addDrums と同じ（#192）。 */
+    this.endUndo();
     const ctx = this.audio();
     if (ctx.state === "suspended") await ctx.resume();
     const roll = emptyRoll(120, 1);
@@ -1557,7 +1630,7 @@ export class Engine {
     this.selectedId = t.id;
     this.refreshTelemetry();
     this.rebuildIfPlaying();
-    this.say(`${name} を追加しました（${roll.bpm}BPM / ${roll.bars}小節）。格子を押すと音が置けます。`);
+    this.report(`${name} を追加しました（${roll.bpm}BPM / ${roll.bars}小節）。格子を押すと音が置けます。`);
     this.touched();
   }
 
@@ -1633,8 +1706,12 @@ export class Engine {
    * 録音だけを止める（再生は呼び出し側が扱う）。録音中でなければ何もせず
    * false を返す。stop() の完了は recorder の "stop" イベントで受ける。
    */
+  /** ユーザーの操作（● / Space / 停止）から呼ぶ。録音を止めたら true。 */
   private stopRecording(): boolean {
     if (!this.rec) return false;
+    /* 止めたあとの文（デコード中・完了）は録音の停止イベントから出るので
+       report()。止める操作をした時点で取り消しを終える（#192）。 */
+    this.endUndo();
     if (this.rec.recorder.state !== "inactive") this.rec.recorder.stop();
     return true;
   }
@@ -1686,14 +1763,14 @@ export class Engine {
     }
     this.openingMic = false;
     if ("error" in res) {
-      this.say(res.error);
+      this.report(res.error);
       return;
     }
     /* 許可待ちの間に 停止 が押されていたら、録音も再生も始めない（#147）。
        止めたはずなのに、許可した瞬間に鳴り出して録り始めるのを防ぐ。 */
     if (this.micCancelled) {
       this.discardMic(res.rec);
-      this.say("録音を取り消しました。");
+      this.report("録音を取り消しました。");
       this.emit();
       return;
     }
@@ -1730,7 +1807,7 @@ export class Engine {
     this.recPasses = [{ at, from: this.take.lead, to: null }];
     this.recPassNo = 1;
     this.recTick();
-    this.say(
+    this.report(
       this.recTarget
         ? `${this.recTarget.name} に録り直し中 … もう一度 ● を押すと、録音と再生を止めて新しいテイクになります。`
         : "録音中 … もう一度 ● を押すと、録音と再生を止めてトラックになります。",
@@ -1769,7 +1846,7 @@ export class Engine {
       this.recAwait = null;
       this.setRecTarget(landed && this.tracks.includes(landed) && this.retakeable(landed) ? landed : null);
       if (this.recTarget) {
-        this.say(`${this.recTarget.name} に録り直し中 … もう一度 ● を押すと、録音と再生を止めて新しいテイクになります。`);
+        this.report(`${this.recTarget.name} に録り直し中 … もう一度 ● を押すと、録音と再生を止めて新しいテイクになります。`);
       }
     });
   }
@@ -1809,7 +1886,7 @@ export class Engine {
     this.recT0 = this.startedAt;
     /* 区切られていることが録っている最中に分かるようにする。 */
     const into = this.recTarget ? `${this.recTarget.name} に録り直し中` : "録音中";
-    this.say(`${into} … ${this.recPassNo} 周目。止めると、1周ごとに1テイクになります。`);
+    this.report(`${into} … ${this.recPassNo} 周目。止めると、1周ごとに1テイクになります。`);
   }
 
   /**
@@ -1908,10 +1985,10 @@ export class Engine {
     const blob = collectRecording(rec);
     if (!blob.size) {
       this.take = null;
-      this.say("録音データが空でした。マイクの入力レベルを確認してください。");
+      this.report("録音データが空でした。マイクの入力レベルを確認してください。");
       return null;
     }
-    this.say("録音をデコード中 …");
+    this.report("録音をデコード中 …");
     try {
       const bytes = await blob.arrayBuffer();
       const t0 = performance.now();
@@ -1959,7 +2036,7 @@ export class Engine {
         if (generation !== this.projectGeneration) return null;
         if (ok) {
           this.selectAfterRecording(into);
-          this.say(landed(into, true));
+          this.report(landed(into, true));
           return into;
         }
       }
@@ -1984,7 +2061,7 @@ export class Engine {
       this.rebuildIfPlaying();
       this.refreshTelemetry();
       this.selectAfterRecording(t);
-      this.say(landed(t, false));
+      this.report(landed(t, false));
       /* 録音もトラックが増える＝音に効く変更。自動保存（#80）に乗せる。 */
       this.touched();
       return t;
@@ -1992,7 +2069,7 @@ export class Engine {
       if (generation !== this.projectGeneration) return null;
       /* 本物が出ないので、仮クリップも消す（残すと差し替わらないまま居座る）。 */
       if (this.take === take) this.take = null;
-      this.say("録音をデコードできませんでした（この形式はブラウザが対応していません）");
+      this.report("録音をデコードできませんでした（この形式はブラウザが対応していません）");
       return null;
     }
   }
@@ -2053,7 +2130,7 @@ export class Engine {
       /* 無反応のまま録れていない、が一番困るので受けた音数を都度出す。 */
       if (e.kind !== "on" || !this.midiIn) return;
       const n = this.midiIn.events.filter((x) => x.kind === "on").length;
-      this.say(`MIDI 録音中 … 受信 ${n}音。もう一度 ♪ を押すと停止してトラックになります。`);
+      this.report(`MIDI 録音中 … 受信 ${n}音。もう一度 ♪ を押すと停止してトラックになります。`);
     }).catch((err: unknown) => ({
       error: `MIDI 入力を準備できませんでした: ${err instanceof Error ? err.message : String(err)}`,
     }));
@@ -2063,12 +2140,12 @@ export class Engine {
     }
     this.openingMidi = false;
     if ("error" in res) {
-      this.say(res.error);
+      this.report(res.error);
       return;
     }
     this.midiIn = res.midi;
     const names = res.midi.inputs.map((i) => i.name || "不明なデバイス").join(" / ");
-    this.say(`MIDI 録音中（入力: ${names}）… 弾いてください。もう一度 ♪ を押すと停止します。`);
+    this.report(`MIDI 録音中（入力: ${names}）… 弾いてください。もう一度 ♪ を押すと停止します。`);
   }
 
   /** 停止 → ノート化 → 内蔵シンセでレンダー → トラック化。 */
@@ -2076,6 +2153,8 @@ export class Engine {
     const generation = this.projectGeneration;
     const session = this.midiIn;
     if (!session) return;
+    /* ♪ で止めた＝ユーザーの操作。レンダー中・完了の文は report()（#192）。 */
+    this.endUndo();
     this.midiIn = null;
     session.close();
     /* 停止時刻は開始と同じ performance.now() の時間軸で取る（midiin.ts 参照）。 */
@@ -2087,7 +2166,7 @@ export class Engine {
     }
     const ctx = this.audio();
     if (ctx.state === "suspended") await ctx.resume();
-    this.say(`MIDI 録音をレンダー中（${song.notes.length}音）…`);
+    this.report(`MIDI 録音をレンダー中（${song.notes.length}音）…`);
     const r = await renderMidi(song, ctx.sampleRate);
     if (generation !== this.projectGeneration) return;
     this.decodeTotal += r.ms;
@@ -2103,7 +2182,7 @@ export class Engine {
     );
     this.rebuildIfPlaying();
     this.refreshTelemetry();
-    this.say(
+    this.report(
       `${name} — ${song.notes.length}音 / ${song.durationSec.toFixed(2)}s / 内蔵シンセで ${r.ms.toFixed(0)}ms でレンダー` +
         (r.skipped
           ? `。うち ${r.skipped}音は対応する音色が無いので鳴らしていません（タム・シンバル類）`
@@ -2524,7 +2603,7 @@ export class Engine {
     const gen = (this.stretchGen.get(id) ?? 0) + 1;
     this.stretchGen.set(id, gen);
     this.stretching.add(id);
-    this.say(`${t.name} — テイクに ${this.stretchLabel(params)} を掛けています…`);
+    this.report(`${t.name} — テイクに ${this.stretchLabel(params)} を掛けています…`);
     try {
       const { buf } = await stretchInWorker(this.audio(), take.rawBuf, params);
       if (gen !== this.stretchGen.get(id) || !this.tracks.includes(t)) return false;
@@ -2627,6 +2706,9 @@ export class Engine {
   async setStretch(id: string, params: StretchParams): Promise<void> {
     const t = this.find(id);
     if (!t) return;
+    /* stretchTrack の文はパターン編集の後ろで待ってから出ることもあり、完了の文は
+       必ず await の後なので全部 report()。操作した時点でここで終える（#192）。 */
+    this.endUndo();
     if (t.roll || t.drums) {
       this.pendingRollChanges.delete(t);
       this.pendingDrumChanges.delete(t);
@@ -2651,7 +2733,7 @@ export class Engine {
          消さないと「計算中」のまま残り、テイクの操作も塞がる（#162）。 */
       this.stretching.delete(id);
       this.putStretched(t, t.rawBuf, null, true);
-      this.say(`${t.name} — 等倍に戻しました。`);
+      this.report(`${t.name} — 等倍に戻しました。`);
       this.rebuildIfPlaying();
       this.touched();
       return;
@@ -2659,7 +2741,7 @@ export class Engine {
 
     const ctx = this.audio();
     this.stretching.add(id);
-    this.say(`${t.name} — ${this.stretchLabel(next)} を計算中…`);
+    this.report(`${t.name} — ${this.stretchLabel(next)} を計算中…`);
     this.emit();
     try {
       if (ctx.state === "suspended") await ctx.resume();
@@ -2670,13 +2752,13 @@ export class Engine {
       this.putStretched(t, buf, next, true);
       const rate = ms > 0 ? t.rawBuf.duration / (ms / 1000) : 0;
       this.telemetry.stretch = `${this.stretchLabel(next)} / ${t.rawBuf.duration.toFixed(1)}s → ${ms.toFixed(0)}ms（実時間の約${Math.round(rate)}倍速）`;
-      this.say(
+      this.report(
         `${t.name} — ${this.stretchLabel(next)} / ${buf.duration.toFixed(2)}s（ストレッチ ${ms.toFixed(0)}ms）`,
       );
       this.rebuildIfPlaying();
       this.touched();
     } catch (err) {
-      this.say(
+      this.report(
         `${t.name} のストレッチに失敗しました（${err instanceof Error ? err.message : String(err)}）`,
       );
     } finally {
@@ -2879,7 +2961,7 @@ export class Engine {
       this.seekAt = 0;
       this.emitFrame();
       /* 録音は曲の終わりを越えて続く（#147）。止め方が分かるように残す。 */
-      this.say(
+      this.report(
         this.rec
           ? "再生を終了しました。録音は続いています … ● を押すと停止してトラックになります。"
           : "再生を終了しました。",
@@ -2927,13 +3009,13 @@ export class Engine {
       const wav = encodeWav(output);
       const rt = (dur / (ms / 1000)).toFixed(0);
       const size = (wav.size / 1048576).toFixed(1);
-      this.say(
+      this.report(
         `レンダー完了: ${output.duration.toFixed(2)}s / ${size}MB / 実時間の約${rt}倍速。保存を試みています …`,
       );
 
-      await deliverWav(wav, rt, size, (m) => this.say(m), range ? "prism-river-selection.wav" : undefined);
+      await deliverWav(wav, rt, size, (m) => this.report(m), range ? "prism-river-selection.wav" : undefined);
     } catch (err) {
-      this.say(`書き出しに失敗しました: ${err instanceof Error ? err.message : String(err)}`);
+      this.report(`書き出しに失敗しました: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
       this.bouncing = false;
       this.emit();
@@ -2978,24 +3060,24 @@ export class Engine {
       if (ctx.state === "suspended") await ctx.resume();
       const dur = this.total();
       if (!dur) {
-        this.say("書き出すトラックがありません。");
+        this.report("書き出すトラックがありません。");
         return;
       }
-      this.say("webm 書き出し: まずミックスをレンダーしています …");
+      this.report("webm 書き出し: まずミックスをレンダーしています …");
       const { rendered } = await this.renderMix(dur);
       const blob = await recordToWebm(ctx, rendered, (el, total) =>
-        this.say(`webm 書き出し中（実時間）… ${el.toFixed(0)}s / ${total.toFixed(0)}s`),
+        this.report(`webm 書き出し中（実時間）… ${el.toFixed(0)}s / ${total.toFixed(0)}s`),
       );
       const size = (blob.size / 1048576).toFixed(1);
       this.telemetry = { ...this.telemetry, webm: `${rendered.duration.toFixed(1)} s（実時間）` };
       const ok = await deliverBlob(blob, "prism-river-mix.webm");
-      this.say(
+      this.report(
         ok
           ? `webm を書き出しました: ${dur.toFixed(2)}s / ${size}MB（Opus・実時間の1.0倍。WAV の一括レンダーと違い実時間かかるのは仕様）。`
           : `webm のレンダーは完了（${size}MB）。ただしこのビューではファイル保存が使えません。`,
       );
     } catch (err) {
-      this.say(`webm の書き出しに失敗しました: ${err instanceof Error ? err.message : String(err)}`);
+      this.report(`webm の書き出しに失敗しました: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
       this.webmBusy = false;
       this.emit();
@@ -3016,20 +3098,20 @@ export class Engine {
     this.say("MP3 書き出し: まずミックスをレンダーしています …");
     try {
       const { rendered, ms: renderMs } = await this.renderMix(dur);
-      this.say("MP3 書き出し: WASM（LAME）でエンコード中 …");
+      this.report("MP3 書き出し: WASM（LAME）でエンコード中 …");
       const { bytes, ms: encodeMs } = await encodeMp3InWorker(rendered);
       const blob = new Blob([bytes], { type: "audio/mpeg" });
       const rt = (dur / (encodeMs / 1000)).toFixed(0);
       this.telemetry = { ...this.telemetry, mp3: `${encodeMs.toFixed(0)} ms（約${rt}倍速）` };
       const size = (blob.size / 1048576).toFixed(2);
       const ok = await deliverBlob(blob, "prism-river-mix.mp3");
-      this.say(
+      this.report(
         ok
           ? `MP3 を書き出しました: ${dur.toFixed(2)}s / ${size}MB（CBR ${MP3_KBPS}kbps）。レンダー ${renderMs.toFixed(0)}ms + エンコード ${encodeMs.toFixed(0)}ms — エンコードは実時間の約${rt}倍速。`
           : `MP3 のエンコードは完了（${size}MB / 実時間の約${rt}倍速）。ただしこのビューではファイル保存が使えません。`,
       );
     } catch (err) {
-      this.say(`MP3 の書き出しに失敗しました: ${err instanceof Error ? err.message : String(err)}`);
+      this.report(`MP3 の書き出しに失敗しました: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
       this.mp3Busy = false;
       this.emit();
@@ -3105,11 +3187,11 @@ export class Engine {
       if (generation !== this.compareGeneration || !this.monitor) return;
       this.comparison = playComparison(ctx, this.monitor, pair);
       this.compare = "A";
-      this.say("同音量で比較中（A: 選択トラックのFXなし / B: FXあり）");
+      this.report("同音量で比較中（A: 選択トラックのFXなし / B: FXあり）");
     } catch (err) {
       if (generation !== this.compareGeneration) return;
       this.cancelComparison();
-      this.say(`A/Bの準備に失敗しました: ${String(err)}`);
+      this.report(`A/Bの準備に失敗しました: ${String(err)}`);
     }
   }
 

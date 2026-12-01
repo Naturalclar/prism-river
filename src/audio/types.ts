@@ -206,6 +206,13 @@ export type Snapshot = {
   message: string;
   /** ログの削除通知に「元に戻す」を添えるときの、そのトラック名（#159）。 */
   restorable: string | null;
+  /**
+   * 削除のあとに裏の処理の通知（進捗・完了）がログを書き替えたときの、削除の
+   * 通知文。ログの文の脇に「元に戻す」と一緒に残す——文だけ替わってボタンが
+   * 残ると、何を戻すボタンなのか分からない（#192）。削除の通知がそのまま
+   * 出ているとき・取り消せないときは null。
+   */
+  undoNote: string | null;
   hasRender: boolean;
   auditioning: boolean;
   fxComparison: "preparing" | "A" | "B" | null;

@@ -45,18 +45,29 @@ export function Probe({ snap }: { snap: Snapshot }) {
       {/* 失敗の通知もここに出るので、スクリーンリーダーにも読ませる（#150）。
           role="status" は暗黙で aria-live="polite"。 */}
       <div className="log" role="status" data-testid="log" ref={log}>
-        {snap.message}
-        {/* 削除の通知にだけ添える取り消し（#159）。Ctrl+Z / Cmd+Z でも同じ。 */}
+        {/* 削除の通知にだけ添える取り消し（#159）。Ctrl+Z / Cmd+Z でも同じ。
+            裏の処理の通知が後から来ても取り消しは続くので、削除の通知を残して
+            ボタンが何を戻すのかを示す（#192）。文より前に置く: ログは3行で止めて
+            残りをスクロールにしているので、後ろに置くと長い通知（自動保存の失敗
+            など）に押されて見えない所へ落ち、取り消せることに気づけない。 */}
         {snap.restorable !== null && (
-          <button
-            className="log-undo"
-            title="Ctrl+Z / ⌘Z"
-            aria-label={`${snap.restorable} の削除を元に戻す`}
-            onClick={() => engine.restoreRemoved()}
-          >
-            元に戻す
-          </button>
+          <span className="log-undo-group">
+            {snap.undoNote !== null && (
+              <span className="log-undo-note" data-testid="log-undo-note">
+                {snap.undoNote}
+              </span>
+            )}
+            <button
+              className="log-undo"
+              title="Ctrl+Z / ⌘Z"
+              aria-label={`${snap.restorable} の削除を元に戻す`}
+              onClick={() => engine.restoreRemoved()}
+            >
+              元に戻す
+            </button>
+          </span>
         )}
+        {snap.message}
       </div>
     </footer>
   );
