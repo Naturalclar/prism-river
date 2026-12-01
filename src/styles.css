@@ -407,11 +407,17 @@ input[type=range]::-moz-range-thumb{
 .roll-lens .tog{width:auto; min-width:22px; padding:0 8px; white-space:nowrap}
 .roll-lens .tog.on{background:var(--accent); border-color:var(--accent); color:var(--bg)}
 /* 名前は上端のフェードの帯より下に置く。帯の中だとフェードの丸が名前の先頭や
-   途中を隠す（#157）。 */
+   途中を隠す（#157）。帯の下は波形の上なので、名前に地の色を敷いて読めるように
+   し、フェードの陰影（z-index 1）より手前に出す。文字はトラック色ではなく本文色
+   ——トラック色は波形と同じ色で溶け、ライトテーマでは地の上でも読めない（#156）。
+   トラック色は左の縦線で残す。左端は 9px から（トリムのグリップ 8px を塞がない）。
+   pointer-events は通し、押せばクリップの移動になる（親の pointerdown）。 */
 .clip .tag{
-  position:absolute; left:5px; top:calc(var(--fade-band) + 1px); font-size:9.5px; letter-spacing:.05em;
-  color:var(--tc); font-weight:600; pointer-events:none;
-  text-shadow:0 1px 3px var(--bg);
+  position:absolute; left:9px; top:calc(var(--fade-band) + 1px); z-index:2;
+  max-width:calc(100% - 18px); overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
+  padding:0 4px 0 3px; border-left:2px solid var(--tc); border-radius:2px;
+  font-size:9.5px; line-height:14px; letter-spacing:.05em; font-weight:600;
+  color:var(--text); background:var(--lane-bg, var(--lane)); user-select:none;
 }
 .clip.off{opacity:.3}
 

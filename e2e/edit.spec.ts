@@ -173,7 +173,7 @@ test("左上のハンドルを掴むとフェードインが変わり、トリ�
 
 /** クリップ名（.tag）の先頭1文字の矩形。 */
 async function firstCharBox(page: import("@playwright/test").Page) {
-  return page.getByTestId("clip").locator(".tag").evaluate((el) => {
+  return page.getByTestId("clip-tag").evaluate((el) => {
     const r = document.createRange();
     const text = el.firstChild;
     if (!text) throw new Error("tag has no text");
@@ -182,6 +182,27 @@ async function firstCharBox(page: import("@playwright/test").Page) {
     const b = r.getBoundingClientRect();
     return { x: b.x, y: b.y, width: b.width, height: b.height };
   });
+}
+
+/** "rgb(…)" / "rgba(…)" を数値の配列に。 */
+function rgba(c: string): number[] {
+  const m = c.match(/[\d.]+/g);
+  if (!m) throw new Error(`unparsable colour ${c}`);
+  return m.map(Number);
+}
+
+/** WCAG の相対輝度。 */
+function luminance(c: number[]): number {
+  const [r, g, b] = c
+    .slice(0, 3)
+    .map((v) => (v / 255 <= 0.03928 ? v / 255 / 12.92 : ((v / 255 + 0.055) / 1.055) ** 2.4));
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
+/** WCAG のコントラスト比。 */
+function contrast(a: number[], b: number[]): number {
+  const [x, y] = [luminance(a), luminance(b)];
+  return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05);
 }
 
 type Rect = { x: number; y: number; width: number; height: number };
@@ -207,6 +228,43 @@ test("フェードのハンドルはクリップ名の先頭文字に重なら�
   await page.mouse.up();
   await expect(page.getByTestId("log")).toContainText("イン 0.50s");
   await check();
+});
+
+/* #157 再レビュー: 名前は帯の下（波形の上）にあるので、地の色を敷いて読めるように
+   し、フェードの陰影より手前に出す。音の大きい素材（ピーク 0.7）＋フェードイン 1.5s
+   で、両テーマとも文字と地のコントラストが 4.5:1 以上、先頭文字の位置で一番手前に
+   あるのが名前であること。 */
+test("クリップ名は波形とフェードの陰影の上でも読める", async ({ page }) => {
+  await load(page, [makeTone("vocal-take.wav", 440, 3)]);
+  const h = await page.getByTestId("fade-l").boundingBox();
+  if (!h) throw new Error("fade-l not found");
+  await page.mouse.move(h.x + h.width / 2, h.y + h.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(h.x + h.width / 2 + 105, h.y + h.height / 2, { steps: 5 });
+  await page.mouse.up();
+  await expect(page.getByTestId("log")).toContainText("vocal-take のフェード: イン 1.50s");
+
+  const ch = await firstCharBox(page);
+  const shade = await page.locator(".fade-shade.l").boundingBox();
+  if (!shade) throw new Error("fade-shade not found");
+  /* 先頭文字は陰影の範囲に入っている（陰影より手前かを確かめる意味がある）。 */
+  expect(ch.x + ch.width).toBeLessThan(shade.x + shade.width);
+
+  const check = async (colorScheme: "dark" | "light") => {
+    await page.emulateMedia({ colorScheme });
+    expect(await hitAt(page, ch.x + ch.width / 2, ch.y + ch.height / 2), colorScheme).toBe("clip-tag");
+    const cs = await page.getByTestId("clip-tag").evaluate((el) => {
+      const c = getComputedStyle(el);
+      return { fg: c.color, bg: c.backgroundColor };
+    });
+    const fg = rgba(cs.fg);
+    const bg = rgba(cs.bg);
+    /* 地が半透明だと下の波形の色で変わるので、不透明であることも条件にする。 */
+    expect(bg[3] ?? 1, colorScheme).toBe(1);
+    expect(contrast(fg, bg), `${colorScheme} ${cs.fg} on ${cs.bg}`).toBeGreaterThanOrEqual(4.5);
+  };
+  await check("dark");
+  await check("light");
 });
 
 /* #157 レビュー: フェードインが終端まで来ても（フェードアウト 0）、上端の帯の右端を

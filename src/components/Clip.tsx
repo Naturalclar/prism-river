@@ -184,7 +184,7 @@ export function Clip({ t, pxPerSec }: { t: TrackView; pxPerSec: number }) {
         style={{ "--fx": `${fo * pxPerSec}px` } as CSSProperties}
         onPointerDown={(e) => start(e, "fadeOut")}
       />
-      <div className="tag">{t.name}</div>
+      <div className="tag" data-testid="clip-tag">{t.name}</div>
       {/* テイクが2つ以上あるときだけ出す（#165）。録り直していないトラックには
           何も足さない。押すと一覧が開き、切り替え・削除ができる。 */}
       {t.takeCount > 1 && (
