@@ -450,9 +450,14 @@ input[type=range]::-moz-range-thumb{
 .take-row .take-del{flex:0 0 28px; min-height:28px; padding:0; text-align:center}
 .take-pick[aria-checked=true]{font-weight:600}
 
+/* プレイヘッドの台（#183）。.reel 直下・ルーラーより前に置き、縦スクロールしても
+   表示範囲の上端に留まる。高さ0なのでレイアウトは動かさない。.needle の長さは
+   Reel が測った .reel の表示高さ（clientHeight）。z-index はルーラー（3）と
+   クリップ内のフェードつまみ（4）より手前。 */
+.needle-rail{position:sticky; top:0; height:0; z-index:5; pointer-events:none}
 .needle{
-  position:absolute; top:0; bottom:0; width:1px; background:var(--accent);
-  pointer-events:none; z-index:4;
+  position:absolute; top:0; width:1px; background:var(--accent);
+  pointer-events:none;
 }
 .needle::before{
   content:""; position:absolute; top:0; left:-5px; border:5px solid transparent;
