@@ -534,9 +534,16 @@ input[type=range]::-moz-range-thumb{
 }
 /* 削除通知の「元に戻す」（#159）。ログの行の高さを押し広げない大きさにする。 */
 .log-undo{
-  margin-left:10px; padding:0 8px; border-radius:4px; border:1px solid var(--line-strong); line-height:1.3;
+  padding:0 8px; border-radius:4px; border:1px solid var(--line-strong); line-height:1.3;
   background:var(--lane-alt); font-size:11px; color:var(--text);
 }
 .log-undo:hover{border-color:var(--accent)}
-/* 裏の処理の通知の脇に残す削除の通知（#192）。本文と区別できるよう控えめに。 */
-.log-undo-note{margin-left:10px; color:var(--text-dim)}
+/* 取り消しの塊はログの文より前に置く（#192・Probe.tsx 参照）。 */
+.log-undo-group{margin-right:10px}
+/* 裏の処理の通知の前に残す削除の通知（#192）。いまの文（--text-dim）と見分けが
+   付くよう一段淡い --text-faint にし、区切りの線を添える。--text-faint は
+   --panel の上で両テーマ 4.5:1 以上（#155）。 */
+.log-undo-note{
+  margin-right:8px; padding-right:8px; border-right:1px solid var(--line-strong);
+  font-size:11px; color:var(--text-faint);
+}

@@ -89,11 +89,14 @@ export default function App() {
       const size = p.blobs.reduce((n, b) => n + b.size, 0);
       await saveProject(p.meta, p.blobs);
       setSavedAt(p.meta.savedAt);
+      /* 結果は IndexedDB を待った後に出る＝裏の処理の通知。待つ間に消したトラックの
+         取り消しを終えない（#192）。保存はトラックを変えないので、押したこと自体でも終えない。 */
       engine.notify(
         `プロジェクトを保存しました（トラック ${p.meta.tracks.length} 本 / 音声 ${(size / 1048576).toFixed(1)}MB / この端末のブラウザ内のみ）。`,
+        "background",
       );
     } catch (err) {
-      engine.notify(`保存に失敗しました: ${err instanceof Error ? err.message : String(err)}`);
+      engine.notify(`保存に失敗しました: ${err instanceof Error ? err.message : String(err)}`, "background");
     } finally {
       setStoreBusy(false);
     }
@@ -173,9 +176,10 @@ export default function App() {
       cancelAutoSave();
       await clearProject();
       setSavedAt(null);
-      engine.notify("保存データを削除しました。");
+      /* 保存と同じく IndexedDB を待った後の通知なので取り消しは保つ（#192）。 */
+      engine.notify("保存データを削除しました。", "background");
     } catch (err) {
-      engine.notify(`保存データの削除に失敗しました: ${err instanceof Error ? err.message : String(err)}`);
+      engine.notify(`保存データの削除に失敗しました: ${err instanceof Error ? err.message : String(err)}`, "background");
     } finally {
       setStoreBusy(false);
     }

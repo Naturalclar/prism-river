@@ -290,3 +290,38 @@ test("裏の通知のあとに別のトラックを消すと、前の取り消�
   await expect(heads(page)).toHaveCount(2);
   await expect(page.getByRole("button", { name: "nxB を削除", exact: true })).toHaveCount(0);
 });
+
+/* #192 のレビュー: 狭い画面で長い裏の通知が来ても、削除の通知と「元に戻す」は
+   ログの3行の中に見えていること。後ろに置くと、3行を超えた所（スクロールの先）へ
+   押し出されて、取り消せることに気づけない。 */
+test("狭い画面で長い裏の通知が来ても、「元に戻す」はログの見える範囲にある（390×844）", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  /* ストレッチ完了の文はトラック名で始まるので、名前を長くして通知を長くする。 */
+  const long = `Background Notice ${"very long track name ".repeat(8)}end`;
+  await load(page, [makeTone(`${long}.wav`, 440, 6), makeTone("narrowB.wav", 550)]);
+  await page
+    .getByRole("button", { name: `${long} の移調・テンポ`, exact: true })
+    .evaluate((b) => (b as HTMLElement).click());
+  await expect(page.getByTestId("stretchpanel")).toBeVisible();
+  await clickTogether(
+    page,
+    page.getByTestId("stretch-tempo-0.5"),
+    page.getByRole("button", { name: "narrowB を削除", exact: true }),
+  );
+  const log = page.getByTestId("log");
+  await expect(log).toContainText("テンポ 0.5x", { timeout: 30_000 });
+  await expect(undoNote(page)).toHaveText("narrowB を削除しました。");
+
+  /* 通知が実際に3行を超えてスクロールになっていること（でないと試験にならない）。 */
+  expect(await log.evaluate((el) => el.scrollHeight > el.clientHeight + 1)).toBe(true);
+  const box = await log.boundingBox();
+  if (!box) throw new Error("log not found");
+  const boxes = await Promise.all([undoButton(page).boundingBox(), undoNote(page).boundingBox()]);
+  for (const b of boxes) {
+    if (!b) throw new Error("undo affordance not found");
+    expect(b.y).toBeGreaterThanOrEqual(box.y);
+    expect(b.y + b.height).toBeLessThanOrEqual(box.y + box.height);
+  }
+  await undoButton(page).click();
+  await expect(heads(page)).toHaveCount(2);
+});
