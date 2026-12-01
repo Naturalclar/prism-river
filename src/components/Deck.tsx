@@ -81,7 +81,16 @@ export function Deck({
         </button>
         <button
           className={`key${snap.recording ? " rec" : ""}`}
-          title={snap.recording ? "録音と再生を停止してトラックにする" : "マイクから録音（再生も同時に始まる）"}
+          title={
+            snap.recording
+              ? snap.recInto
+                ? `録音と再生を停止して、${snap.recInto} の新しいテイクにする`
+                : "録音と再生を停止してトラックにする"
+              : snap.recInto
+                ? `${snap.recInto} に録り直す（再生も同時に始まる。別のトラックに録るなら選択を外す）`
+                : "マイクから録音（再生も同時に始まる）"
+          }
+          data-testid="rec"
           aria-label={snap.recording ? "録音を停止" : "マイクから録音"}
           disabled={snap.openingMic}
           aria-pressed={snap.recording}

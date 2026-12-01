@@ -253,10 +253,18 @@ export default function App() {
         return;
       }
       /* Ctrl+Z / Cmd+Z で直前に消したトラックを戻す（#159）。戻すのは削除1件だけで、
-         汎用のアンドゥではない。ログに削除の通知と「元に戻す」が出ている間だけ効く。Shift 付き（やり直し）は扱わない。文字入力欄の
-         Ctrl+Z は ownsKeys で上に素通しになり、ブラウザ標準の取り消しのまま。 */
+         汎用のアンドゥではない。ログに削除の通知と「元に戻す」が出ている間だけ効く。
+         Shift 付き（やり直し）は扱わない。文字入力欄の Ctrl+Z は ownsKeys で上に
+         素通しになり、ブラウザ標準の取り消しのまま。 */
       if ((e.ctrlKey || e.metaKey) && !e.shiftKey && isZ(e)) {
         if (engine.restoreRemoved()) e.preventDefault();
+        return;
+      }
+      /* , と . で選択中トラックのテイクを前後に送る（#165）。< > の位置で、
+         JIS / US どちらの配列でも同じ場所にある。修飾キーつきは横取りしない。 */
+      if ((e.key === "," || e.key === ".") && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        e.preventDefault();
+        engine.stepTakeOfSelected(e.key === "," ? -1 : 1);
         return;
       }
       if (e.code !== "Space") return;
@@ -356,7 +364,9 @@ export default function App() {
         <RollPanel snap={snap} />
         <StretchPanel snap={snap} />
       </div>
-      {menu && <ContextMenu at={menu} onClose={() => setMenu(null)} />}
+      {menu && (
+        <ContextMenu at={menu} track={snap.tracks.find((t) => t.id === menu.id)} onClose={() => setMenu(null)} />
+      )}
       <Probe snap={snap} />
     </>
   );

@@ -215,6 +215,8 @@ input[type=range]::-moz-range-thumb{
    「まだ確定していない」ことを示し、掴めなくする（トリムも移動もまだ効かない）。 */
 .clip.rec{cursor:default; pointer-events:none; border-style:dashed; opacity:.85}
 .clip.rec canvas{position:absolute; left:0; top:0}
+/* 録り直し中（#164）: 前のテイクは鳴っていないので、薄くして下がらせる。 */
+.lane.retaking .clip:not(.rec){opacity:.35}
 .clip.dragging{cursor:grabbing; box-shadow:0 0 0 2px var(--accent)}
 .clip.selected{box-shadow:0 0 0 2px var(--accent)}
 /* スナップ点に吸着中（#66）。dragging より後ろに置いて枠色で上書きする。 */
@@ -386,6 +388,25 @@ input[type=range]::-moz-range-thumb{
 .ctxmenu button{text-align:left; padding:6px 10px; border-radius:4px; font-size:12.5px}
 .ctxmenu button:hover{background:var(--accent-soft)}
 .ctxmenu button.danger:hover{background:var(--danger); color:#fff}
+.ctx-sep{height:1px; background:var(--line); margin:3px 0}
+
+/* テイク（#165）。クリップ左下の表示と、そこから開く一覧。
+   当たり判定は 24px 以上にする（#158）。文字はトラック色ではなく本文色——
+   トラック色はライトテーマで読めない（#156）。 */
+.take-badge{
+  position:absolute; left:9px; bottom:3px; height:24px; padding:0 8px;
+  font-size:11px; font-weight:600; white-space:nowrap; cursor:pointer;
+  color:var(--text); background:var(--panel);
+  border:1px solid var(--line-strong); border-radius:12px;
+}
+.take-badge:hover, .take-badge[aria-expanded=true]{border-color:var(--accent)}
+.take-menu{min-width:190px}
+.take-row{display:flex; gap:1px}
+.take-row .take-pick{flex:1 1 auto; display:flex; align-items:center; gap:6px; min-height:28px}
+.take-row .take-pick em{font-style:normal; margin-left:auto; padding-left:12px; color:var(--text-dim); font-variant-numeric:tabular-nums}
+.take-mark{width:10px; font-size:9px; color:var(--accent)}
+.take-row .take-del{flex:0 0 28px; min-height:28px; padding:0; text-align:center}
+.take-pick[aria-checked=true]{font-weight:600}
 
 .needle{
   position:absolute; top:0; bottom:0; width:1px; background:var(--accent);

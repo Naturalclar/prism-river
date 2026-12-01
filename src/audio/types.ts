@@ -117,6 +117,8 @@ export type Track = TakeHost<Take> & {
   fxComp: DynamicsCompressorNode;
   roomSend: ReturnType<typeof connectRoom> | null;
   color: string;
+  /** 使っているテイクが入れ替わるたびに進める（`TrackView.takeRev`）。 */
+  takeRev: number;
 };
 
 /** React に渡す読み取り専用の姿。AudioNode は含めない。 */
@@ -154,6 +156,16 @@ export type TrackView = {
   takeCount: number;
   /** いま使っているテイクの番号（0 始まり）。 */
   takeIndex: number;
+  /**
+   * 全テイクの一覧（#165）。切り替えメニューに出す。`duration` は使ったときの
+   * 実効長（秒）——ストレッチ待ちのテイクも、掛かった後の長さで出す。
+   */
+  takes: { duration: number; offset: number }[];
+  /**
+   * 使っているテイクが入れ替わるたびに進む番号（#165）。同じ長さのテイクへ
+   * 切り替えるとクリップの幅が変わらないので、波形の描き直しはこれで起こす。
+   */
+  takeRev: number;
 };
 
 export type Telemetry = {
@@ -207,6 +219,16 @@ export type Snapshot = {
    * 幅と振幅は DOM へ直接描く。停止後はデコード完了まで同じ番号を保つ。
    */
   recTakeId: number | null;
+  /**
+   * 仮クリップを出すレーンのトラック（#164）。録り直しならその録音先、
+   * 新しいトラックに録っているなら null（末尾に仮のレーンを出す）。
+   */
+  recTrackId: string | null;
+  /**
+   * 録り直しの録音先の名前（#164）。録音中はいま録っている先、止まっている間は
+   * ● を押したら録り直しになるトラック。null は「新しいトラックを作る」。
+   */
+  recInto: string | null;
   /** MIDI 実機入力の録音中（#56）。マイク録音とは独立。 */
   midiRecording: boolean;
   openingMidi: boolean;

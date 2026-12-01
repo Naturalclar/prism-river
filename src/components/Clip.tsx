@@ -1,7 +1,8 @@
-import { useRef, type CSSProperties, type PointerEvent } from "react";
+import { useRef, useState, type CSSProperties, type PointerEvent } from "react";
 import { engine } from "../audio/instance";
 import { CLIP_PAD, LANE_H, type TrackView } from "../audio/engine";
 import { clampFades } from "../lib/fade";
+import { TakeMenu } from "./TakeMenu";
 import { Tiles } from "./Tiles";
 
 const WAVE_H = LANE_H - CLIP_PAD * 2 - 2;
@@ -34,6 +35,9 @@ export function Clip({ t, pxPerSec }: { t: TrackView; pxPerSec: number }) {
   const fadeL = useRef<{ handle: HTMLDivElement | null; shade: HTMLDivElement | null }>({ handle: null, shade: null });
   const fadeR = useRef<{ handle: HTMLDivElement | null; shade: HTMLDivElement | null }>({ handle: null, shade: null });
   const drag = useRef<Drag | null>(null);
+  /* テイクのメニュー（#165）。開いているかどうかは UI だけの状態なので React に置く。 */
+  const [takeMenu, setTakeMenu] = useState(false);
+  const badge = useRef<HTMLButtonElement>(null);
 
   const w = Math.max(1, Math.round(t.duration * pxPerSec));
   /* トリムで縮んだ直後は保存値が実効長を超え得るので、表示は詰めた値で。 */
@@ -144,7 +148,7 @@ export function Clip({ t, pxPerSec }: { t: TrackView; pxPerSec: number }) {
       onPointerCancel={up}
     >
       <div className="wave" ref={wave}>
-        <Tiles width={w} height={WAVE_H} paint={paint} deps={[t.id, t.color, w]} />
+        <Tiles width={w} height={WAVE_H} paint={paint} deps={[t.id, t.color, w, t.takeRev]} />
       </div>
       <div
         className="fade-shade l"
@@ -173,6 +177,27 @@ export function Clip({ t, pxPerSec }: { t: TrackView; pxPerSec: number }) {
         onPointerDown={(e) => start(e, "fadeOut")}
       />
       <div className="tag">{t.name}</div>
+      {/* テイクが2つ以上あるときだけ出す（#165）。録り直していないトラックには
+          何も足さない。押すと一覧が開き、切り替え・削除ができる。 */}
+      {t.takeCount > 1 && (
+        <button
+          className="take-badge"
+          data-testid="take-badge"
+          aria-haspopup="menu"
+          ref={badge}
+          aria-expanded={takeMenu}
+          aria-label={`${t.name} のテイクを選ぶ（いまはテイク ${t.takeIndex + 1} / ${t.takeCount}）`}
+          title="テイクを切り替え・削除（選択中は , と . でも前後に送れる）"
+          /* クリップ本体の移動ドラッグと選択のトグルを始めない。 */
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={() => setTakeMenu(!takeMenu)}
+        >
+          テイク {t.takeIndex + 1} / {t.takeCount} <span aria-hidden="true">▾</span>
+        </button>
+      )}
+      {takeMenu && t.takeCount > 1 && badge.current && (
+        <TakeMenu t={t} anchor={badge.current} onClose={() => setTakeMenu(false)} />
+      )}
     </div>
   );
 }

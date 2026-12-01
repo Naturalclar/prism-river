@@ -1,16 +1,30 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { engine } from "../audio/instance";
+import type { TrackView } from "../audio/engine";
+import { TakeList } from "./TakeMenu";
 
 export type MenuAt = { x: number; y: number; id: string };
 
 /**
  * クリップ / トラックヘッダの右クリックメニュー（#78）。段1は 複製 / 削除。
+ * テイクが2つ以上あるトラックでは、その下にテイクの一覧も出す（#165）——
+ * クリップが短くてテイク表示が隠れていても、ここから切り替えられる。
  * 表示だけの状態なので React のローカル state（App）に置き、Engine には
  * 持たせない——オーディオの状態を React に持たせないの逆で、UI だけの状態を
  * オーディオ側に持たせない。
  */
-export function ContextMenu({ at, onClose }: { at: MenuAt; onClose: () => void }) {
+export function ContextMenu({
+  at,
+  track,
+  onClose,
+}: {
+  at: MenuAt;
+  /** メニューを出したトラック。テイクの一覧に使う（消えていれば undefined）。 */
+  track: TrackView | undefined;
+  onClose: () => void;
+}) {
   const box = useRef<HTMLDivElement>(null);
+  const [pos, setPos] = useState({ left: at.x, top: at.y });
 
   /* 外側クリックと Escape で閉じる。capture で聴くので、閉じた上でクリック先の
      操作（選択など）はそのまま通る。 */
@@ -29,15 +43,22 @@ export function ContextMenu({ at, onClose }: { at: MenuAt; onClose: () => void }
     };
   }, [onClose]);
 
-  /* 画面端では内側へ寄せる。メニューは小さいので固定幅ぶんのクランプでよい。 */
-  const left = Math.max(0, Math.min(at.x, window.innerWidth - 140));
-  const top = Math.max(0, Math.min(at.y, window.innerHeight - 90));
+  /* 画面端では内側へ寄せる。テイクの一覧で高さが変わるので、実寸を測って決める。 */
+  const takes = track && track.takeCount > 1 ? track.takeCount : 0;
+  useLayoutEffect(() => {
+    const r = box.current?.getBoundingClientRect();
+    if (!r) return;
+    setPos({
+      left: Math.max(0, Math.min(at.x, window.innerWidth - r.width)),
+      top: Math.max(0, Math.min(at.y, window.innerHeight - r.height)),
+    });
+  }, [at.x, at.y, takes]);
 
   return (
     <div
       ref={box}
       className="ctxmenu"
-      style={{ left, top }}
+      style={pos}
       role="menu"
       data-testid="ctxmenu"
       onContextMenu={(e) => e.preventDefault()}
@@ -61,6 +82,12 @@ export function ContextMenu({ at, onClose }: { at: MenuAt; onClose: () => void }
       >
         削除
       </button>
+      {track && takes > 0 && (
+        <>
+          <div className="ctx-sep" role="separator" />
+          <TakeList t={track} onDone={onClose} />
+        </>
+      )}
     </div>
   );
 }
