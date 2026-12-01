@@ -38,6 +38,7 @@ const TARGETS = [
   ".rollpanel .head-pot em",
   ".roll-key",
   ".cell dt", // テレメトリの見出し
+  ".clip .tag", // クリップ名（地の色を敷いたチップ・#157）
 ];
 
 type RGBA = [number, number, number, number];
@@ -166,7 +167,7 @@ for (const [w, h] of [
 ] as const) {
   test(`長いトラック名でも FX パネルの見出しとクリップ名が1行に収まる（${w}×${h}・#155）`, async ({ page }) => {
     await page.setViewportSize({ width: w, height: h });
-    await load(page, [makeTone(`${LONG}.wav`, 220, 3)]);
+    await load(page, [makeTone(`${LONG}.wav`, 220, 3), makeTone("b.wav", 330, 3)]);
     await page
       .getByRole("button", { name: `${LONG} のエフェクト`, exact: true })
       .evaluate((b) => (b as HTMLElement).click());
@@ -177,11 +178,15 @@ for (const [w, h] of [
     const boxes = await page.evaluate(() =>
       Array.from(document.querySelectorAll(".fxpanel .fx-top span, .clip .tag")).map((el) => ({
         what: `${el.classList.contains("tag") ? "クリップ名" : "FX 見出し"}「${el.textContent}」`,
+        w: el.getBoundingClientRect().width,
         h: el.getBoundingClientRect().height,
         lh: parseFloat(getComputedStyle(el).lineHeight),
       })),
     );
-    expect(boxes.filter((b) => b.what.startsWith("クリップ名"))).toHaveLength(1);
+    expect(boxes.filter((b) => b.what.startsWith("クリップ名"))).toHaveLength(2);
+    /* クリップ名のチップは名前の長さぶんだけ。left と right を両方決めるとクリップ幅いっぱいに伸びる。 */
+    const short = boxes.find((b) => b.what === "クリップ名「b」");
+    expect.soft(short?.w ?? Infinity, "短い名前のチップの幅").toBeLessThan(40);
     for (const b of boxes) expect.soft(b.h, `${b.what} が1行（${b.lh}px）を超える`).toBeLessThanOrEqual(b.lh + 1);
     expect.soft((await panel.boundingBox())?.height ?? Infinity, "FX パネルの高さ").toBeLessThanOrEqual(FX_PANEL_MAX_H);
   });
