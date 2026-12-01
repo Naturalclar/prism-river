@@ -1,11 +1,14 @@
 import { describe, expect, it } from "vitest";
 import {
+  blobSrcNames,
   decodeMeta,
   defaultFxMeta,
   encodeMeta,
   PROJECT_VERSION,
   sameBlobs,
+  takeBlobRanges,
   type ProjectMeta,
+  type TakeMeta,
 } from "./store";
 
 const track = {
@@ -126,6 +129,63 @@ describe("decodeMeta", () => {
   it("loop が壊れていれば null（保存なしに倒す）", () => {
     expect(decodeMeta(JSON.stringify({ ...meta, loop: { start: 1 } }))).toBeNull();
     expect(decodeMeta(JSON.stringify({ ...meta, loop: { start: "1", end: 3 } }))).toBeNull();
+  });
+});
+
+const take = (srcName: string): TakeMeta => ({
+  srcName,
+  offset: 2,
+  trimStart: 0.1,
+  trimEnd: 1.9,
+  fadeIn: 0,
+  fadeOut: 0.2,
+});
+
+/* テイク（#163）。使っているテイクの枠は null で、中身はトラック直下にある。 */
+describe("テイクの保存", () => {
+  const retaken = { ...track, srcName: "録音 1.webm", takes: [take("t1.webm"), null, take("t3.ogg")] };
+  const withTakes: ProjectMeta = { ...meta, tracks: [retaken, track] };
+
+  it("テイク付きの保存が往復で同じ値に戻る", () => {
+    expect(decodeMeta(encodeMeta(withTakes))).toEqual(withTakes);
+  });
+
+  it("v2 の保存は、テイクが1つだけのトラックとして読める", () => {
+    const decoded = decodeMeta(JSON.stringify({ ...meta, version: 2 }));
+    expect(decoded?.version).toBe(PROJECT_VERSION);
+    expect(decoded?.tracks[0].takes).toBeUndefined();
+    expect(blobSrcNames(decoded!)).toEqual(["a.wav"]);
+  });
+
+  it("v2 にテイクが付いていたら null（テイクは v3 から）", () => {
+    expect(decodeMeta(JSON.stringify({ ...withTakes, version: 2 }))).toBeNull();
+  });
+
+  it("使っているテイクの枠（null）がちょうど1つでなければ null", () => {
+    const none = { ...retaken, takes: [take("t1.webm"), take("t3.ogg")] };
+    const two = { ...retaken, takes: [null, take("t1.webm"), null] };
+    expect(decodeMeta(JSON.stringify({ ...meta, tracks: [none] }))).toBeNull();
+    expect(decodeMeta(JSON.stringify({ ...meta, tracks: [two] }))).toBeNull();
+    expect(decodeMeta(JSON.stringify({ ...meta, tracks: [{ ...retaken, takes: [] }] }))).toBeNull();
+    expect(decodeMeta(JSON.stringify({ ...meta, tracks: [{ ...retaken, takes: {} }] }))).toBeNull();
+  });
+
+  it("テイクのフィールドが欠けている・数でないなら null", () => {
+    const { trimEnd: _trimEnd, ...short } = take("t1.webm");
+    expect(decodeMeta(JSON.stringify({ ...meta, tracks: [{ ...retaken, takes: [short, null] }] }))).toBeNull();
+    const bad = { ...take("t1.webm"), offset: "2" };
+    expect(decodeMeta(JSON.stringify({ ...meta, tracks: [{ ...retaken, takes: [bad, null] }] }))).toBeNull();
+  });
+
+  it("音声の並びは、トラック順・その中でテイク順", () => {
+    expect(blobSrcNames(withTakes)).toEqual(["t1.webm", "録音 1.webm", "t3.ogg", "a.wav"]);
+  });
+
+  it("録り直したトラックより後ろのトラックは、テイクの数だけ後ろから始まる", () => {
+    expect(takeBlobRanges(withTakes)).toEqual([
+      { start: 0, count: 3 },
+      { start: 3, count: 1 },
+    ]);
   });
 });
 

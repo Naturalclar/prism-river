@@ -215,6 +215,8 @@ input[type=range]::-moz-range-thumb{
    「まだ確定していない」ことを示し、掴めなくする（トリムも移動もまだ効かない）。 */
 .clip.rec{cursor:default; pointer-events:none; border-style:dashed; opacity:.85}
 .clip.rec canvas{position:absolute; left:0; top:0}
+/* 録り直し中（#164）: 前のテイクは鳴っていないので、薄くして下がらせる。 */
+.lane.retaking .clip:not(.rec){opacity:.35}
 .clip.dragging{cursor:grabbing; box-shadow:0 0 0 2px var(--accent)}
 .clip.selected{box-shadow:0 0 0 2px var(--accent)}
 /* スナップ点に吸着中（#66）。dragging より後ろに置いて枠色で上書きする。 */
@@ -235,9 +237,14 @@ input[type=range]::-moz-range-thumb{
 }
 .clip .fade-handle:hover{opacity:1}
 
+/* 浮かせるパネル（FX / ドラム / ロール / TS）の下端。下段の最下行のログ（#150）の
+   すぐ上で、テレメトリには旧来どおり少し重なる。1行のログ（28px）のとき旧来の
+   56px と同じになり、パネルがトラックを覆う範囲を広げない。--log-h は Probe.tsx が書く。 */
+:root{--panel-b:calc(var(--log-h, 28px) + 28px)}
+
 /* fx panel */
 .fxpanel{
-  position:fixed; left:12px; bottom:56px; z-index:20; width:250px;
+  position:fixed; left:12px; bottom:var(--panel-b); z-index:20; width:250px;
   background:var(--panel); border:1px solid var(--line-strong); border-radius:6px;
   box-shadow:var(--shadow); padding:10px 12px;
   display:flex; flex-direction:column; gap:7px;
@@ -258,7 +265,7 @@ input[type=range]::-moz-range-thumb{
 
 .pitch-panel{display:grid; gap:4px; font-size:11px}
 .pitch-panel svg{display:block; width:100%; color:var(--accent)}
-.fxpanel:has(.pitch-panel){max-height:calc(100dvh - 72px); overflow-y:auto}
+.fxpanel:has(.pitch-panel){max-height:calc(100dvh - var(--panel-b) - 16px); overflow-y:auto}
 
 /* タイムストレッチ（#25）。FX パネルと同じ作りで、重ならないよう右端に置く。 */
 .pitch-controls{display:grid; gap:6px}
@@ -266,7 +273,7 @@ input[type=range]::-moz-range-thumb{
 .pitch-stepper strong{font-variant-numeric:tabular-nums}
 .pitch-stepper button{min-width:40px; min-height:32px}
 .pitch-controls .seg-row{display:grid; grid-template-columns:repeat(2,minmax(0,1fr))}
-.stretchpanel{left:auto; right:12px; width:262px; max-height:calc(100dvh - 72px); overflow:auto}
+.stretchpanel{left:auto; right:12px; width:262px; max-height:calc(100dvh - var(--panel-b) - 16px); overflow:auto}
 .group-pitch{display:grid; gap:6px; font-size:12px}
 .group-pitch fieldset{max-height:8rem; overflow:auto; border:1px solid var(--line-strong)}
 .group-pitch fieldset label{display:block; overflow-wrap:anywhere}
@@ -277,7 +284,7 @@ input[type=range]::-moz-range-thumb{
 
 /* ドラムの格子（#54）。FX パネルと同じ見た目で、右隣に並べる。 */
 .drumpanel{
-  position:fixed; left:274px; bottom:56px; z-index:20;
+  position:fixed; left:274px; bottom:var(--panel-b); z-index:20;
   background:var(--panel); border:1px solid var(--line-strong); border-radius:6px;
   box-shadow:var(--shadow); padding:10px 12px;
   display:flex; flex-direction:column; gap:7px;
@@ -308,26 +315,29 @@ input[type=range]::-moz-range-thumb{
 
 /* ピアノロール（#55）。ドラムの格子と同じ見た目で、行が音程になる。 */
 .rollpanel{
-  position:fixed; left:12px; right:12px; bottom:56px; z-index:21;
+  position:fixed; left:12px; right:12px; bottom:var(--panel-b); z-index:21;
   background:var(--panel); border:1px solid var(--line-strong); border-radius:6px;
   box-shadow:var(--shadow); padding:10px 12px;
   display:flex; flex-direction:column; gap:7px;
 }
 /* 同時に開いたロールとTSはスペースを分け、両方をクリックできるようにする。 */
 .pitch-editors.paired{
-  position:fixed; left:12px; right:12px; bottom:56px; z-index:21;
+  position:fixed; left:12px; right:12px; bottom:var(--panel-b); z-index:21;
   display:grid; grid-template-columns:minmax(0,1fr) 262px; align-items:end; gap:8px;
   pointer-events:none;
 }
 .pitch-editors.paired > div{
-  position:static; width:auto; min-width:0; max-height:calc(100dvh - 72px);
+  position:static; width:auto; min-width:0; max-height:calc(100dvh - var(--panel-b) - 16px);
   overflow:auto; pointer-events:auto;
 }
 @media (max-width:680px){
-  .pitch-editors .rollpanel{max-height:34dvh; overflow:auto}
+  /* 狭い画面ではログが2〜3行になり、パネルの下端が上がる（#150）。ロールの上端が
+     旧来より上に来てトラックの操作を覆わないよう、上がった分は高さから差し引く。
+     ただし格子が見えなくなるほどは縮めない。 */
+  .pitch-editors .rollpanel{max-height:max(8rem, calc(34dvh + 28px - var(--log-h, 28px))); overflow:auto}
   .pitch-editors .roll-grid{min-height:5rem}
   .pitch-editors.paired{grid-template-columns:minmax(0,1fr)}
-  .pitch-editors.paired > div{max-height:calc((100dvh - 80px) / 2)}
+  .pitch-editors.paired > div{max-height:calc((100dvh - var(--panel-b) - 24px) / 2)}
 }
 .rollpanel .fx-top{display:flex; align-items:center; gap:8px}
 .rollpanel .fx-top b{font-size:12px; flex:1 1 auto}
@@ -378,6 +388,25 @@ input[type=range]::-moz-range-thumb{
 .ctxmenu button{text-align:left; padding:6px 10px; border-radius:4px; font-size:12.5px}
 .ctxmenu button:hover{background:var(--accent-soft)}
 .ctxmenu button.danger:hover{background:var(--danger); color:#fff}
+.ctx-sep{height:1px; background:var(--line); margin:3px 0}
+
+/* テイク（#165）。クリップ左下の表示と、そこから開く一覧。
+   当たり判定は 24px 以上にする（#158）。文字はトラック色ではなく本文色——
+   トラック色はライトテーマで読めない（#156）。 */
+.take-badge{
+  position:absolute; left:9px; bottom:3px; height:24px; padding:0 8px;
+  font-size:11px; font-weight:600; white-space:nowrap; cursor:pointer;
+  color:var(--text); background:var(--panel);
+  border:1px solid var(--line-strong); border-radius:12px;
+}
+.take-badge:hover, .take-badge[aria-expanded=true]{border-color:var(--accent)}
+.take-menu{min-width:190px}
+.take-row{display:flex; gap:1px}
+.take-row .take-pick{flex:1 1 auto; display:flex; align-items:center; gap:6px; min-height:28px}
+.take-row .take-pick em{font-style:normal; margin-left:auto; padding-left:12px; color:var(--text-dim); font-variant-numeric:tabular-nums}
+.take-mark{width:10px; font-size:9px; color:var(--accent)}
+.take-row .take-del{flex:0 0 28px; min-height:28px; padding:0; text-align:center}
+.take-pick[aria-checked=true]{font-weight:600}
 
 .needle{
   position:absolute; top:0; bottom:0; width:1px; background:var(--accent);
@@ -406,8 +435,10 @@ input[type=range]::-moz-range-thumb{
 .stage.armed .catch{display:grid}
 
 /* ── telemetry ───────────────────────────────────────────────────────── */
+/* 下段。テレメトリの下にログの行を置く（#150）。 */
+.foot{flex:0 0 auto; background:var(--panel); min-width:0}
 .probe{
-  flex:0 0 auto; background:var(--panel); border-top:1px solid var(--line);
+  margin:0; border-top:1px solid var(--line);
   display:flex; gap:0; align-items:stretch; overflow-x:auto;
 }
 .cell{padding:7px 14px; border-right:1px solid var(--line); white-space:nowrap}
@@ -418,8 +449,15 @@ input[type=range]::-moz-range-thumb{
 }
 .cell dd.ok{color:var(--good)}
 .cell dd.no{color:var(--danger)}
+/* テレメトリの右隣だと幅が足りず画面外に出ていた（#150）。1行を占有し、長い文は折り返す。 */
 .log{
-  flex:1 1 auto; padding:7px 14px; font-family:"IBM Plex Mono",monospace;
-  font-size:11.5px; color:var(--text-dim); overflow:hidden; text-overflow:ellipsis;
-  white-space:nowrap; align-self:center;
+  padding:5px 14px; border-top:1px solid var(--line); font-family:"IBM Plex Mono",monospace;
+  font-size:11.5px; line-height:1.5; color:var(--text-dim); white-space:normal; overflow-wrap:anywhere;
+  /* 対応外ファイルを全部並べる文などは長さに上限がない。3行で止めて残りはスクロールで読む。 */
+  min-height:calc(1.5em + 10px); max-height:calc(3 * 1.5em + 10px); overflow-y:auto;
+}
+/* 狭い幅では短い文も2行になりがち。行数が変わるたびにタイムラインとパネルが
+   上下しないよう、2行ぶんを常に確保する。 */
+@media (max-width:680px){
+  .log{min-height:calc(2 * 1.5em + 10px)}
 }

@@ -44,6 +44,8 @@ const meta: ProjectMeta = {
   ],
 };
 
+const take = (srcName: string) => ({ srcName, offset: 0, trimStart: 0, trimEnd: 1, fadeIn: 0, fadeOut: 0 });
+
 const bytes = async (b: Blob) => new Uint8Array(await b.arrayBuffer());
 
 describe("packProject / unpackProject", () => {
@@ -61,6 +63,28 @@ describe("packProject / unpackProject", () => {
     expect(audioEntryName(0, "a.mp3")).toBe("audio/0.mp3");
     expect(audioEntryName(3, "ドラム 1.drums.json")).toBe("audio/3.json");
     expect(audioEntryName(1, "noext")).toBe("audio/1.bin");
+  });
+
+  /* テイク（#163）: 音声はテイクの数だけ入り、拡張子はテイクごとの元ファイルから。 */
+  const withTakes: ProjectMeta = {
+    ...meta,
+    tracks: [{ ...meta.tracks[0], takes: [take("t1.webm"), null, take("t3.ogg")] }, meta.tracks[1]],
+  };
+
+  it("テイクを重ねたトラックは、全テイクの音声ごと往復する", async () => {
+    const blobs = ["one", "two", "three", '{"bpm":120}'].map((s) => new Blob([s]));
+    const file = await packProject(withTakes, blobs);
+    const r = unpackProject(await bytes(file));
+    if ("error" in r) throw new Error(r.error);
+    expect(r.meta).toEqual(withTakes);
+    expect(await Promise.all(r.blobs.map((b) => b.text()))).toEqual(["one", "two", "three", '{"bpm":120}']);
+  });
+
+  it("テイクの音声が欠けていたら、どの項目が無いか伝える", async () => {
+    /* 4つ要るところへ2つだけ（v2 までの数え方＝トラックの本数ぶん）。 */
+    const file = await packProject(withTakes, [new Blob(["one"]), new Blob(["two"])]);
+    const r = unpackProject(await bytes(file));
+    expect("error" in r && r.error).toMatch(/audio\/2\.ogg/);
   });
 
   it("ZIP でないものは理由つきで断る", () => {

@@ -92,3 +92,11 @@ export function dropTake<T extends object>(
 export function eachTake<T extends object>(host: TakeHost<T>): T[] {
   return host.takes.map((t) => t ?? host);
 }
+
+/** 使っているテイクだけを残して、他を全部消す。消した数を返す。 */
+export function keepOnlyActive<T extends object>(host: TakeHost<T>): number {
+  const dropped = host.takes.length - 1;
+  host.takes = [null];
+  host.takeIndex = 0;
+  return dropped;
+}

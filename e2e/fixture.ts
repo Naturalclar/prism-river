@@ -55,6 +55,11 @@ function put(name: string, bytes: Uint8Array): string {
   return path;
 }
 
+/** テスト側で組み立てたバイト列（手で作った .prism 等）を同じ規則で置く。 */
+export function putBytes(name: string, bytes: Uint8Array): string {
+  return put(name, bytes);
+}
+
 /**
  * 既にあるファイル（書き出しのダウンロード等）を同じ規則で置き直す。
  * `put()` を通すので、これも並列に走って安全。
