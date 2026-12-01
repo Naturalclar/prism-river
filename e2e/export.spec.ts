@@ -1,5 +1,5 @@
 import { readFileSync, statSync } from "node:fs";
-import { expect, load, makeTone, menu, menuItem, openMenu, setRange, test } from "./helpers";
+import { closeMenu, expect, load, makeTone, menu, menuItem, openMenu, setRange, test } from "./helpers";
 
 /** ミックスの書き出し（WAV / webm）と保存経路の失敗からの復帰。 */
 
@@ -56,7 +56,9 @@ test("編集するとレンダー結果は捨てられ、表示だけの変更�
   await setRange(page, "#zoom", 200);
   await expect(audition).toBeEnabled();
 
-  /* トラックを消すと、その音を含んだレンダーは今のミックスと違う。 */
+  /* トラックを消すと、その音を含んだレンダーは今のミックスと違う。
+     開いたメニューがヘッダに重ならないよう、先に閉じる。 */
+  await closeMenu(page);
   await page.getByRole("button", { name: /を削除/ }).first().click();
   await openMenu(page, "書き出し");
   await expect(audition).toBeDisabled();

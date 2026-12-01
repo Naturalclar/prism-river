@@ -141,10 +141,11 @@ input[type=range]::-moz-range-thumb{
   .key{width:34px}
   .clock{font-size:20px; padding:3px 8px; min-width:0}
   .clock i{font-size:13px}
-  .meter{width:44px}
-  #mVol{width:64px}
-  #zoom{width:60px}
-  .buspot input{width:36px}
+  .meter{width:40px}
+  #mVol{width:60px}
+  #zoom{width:52px}
+  /* バス名の前の丸（#156）の 9px×3 ぶんを、フェーダーを短くして取り返す。 */
+  .buspot input{width:28px}
   .acts .ghost{padding:7px 10px}
 }
 /* 1366〜1439（よくあるノート PC の幅）でロゴを並べると余りが 2px ほどしかなく、
