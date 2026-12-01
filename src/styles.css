@@ -122,6 +122,11 @@ input[type=range]::-moz-range-thumb{
   font-size:10px; letter-spacing:.13em; text-transform:uppercase; color:var(--text-faint);
 }
 .rack-list{flex:1 1 auto; overflow:hidden}
+/* .reel と同じ所まで縦に送れるよう、ヘッダ列の末尾に余白を足す（#149）。
+   .reel には録音中の仮レーン（110px・対応するヘッダが無い）と横スクロールバーの
+   ぶんだけ余計な高さがあり、これが無いと一番下でヘッダが届かずにずれる。
+   余白が多すぎるぶんには .reel 側で頭打ちになり、scroll 同期で戻るので害は無い。 */
+.rack-list::after{content:""; display:block; height:140px}
 
 .reel{overflow:auto; position:relative}
 .ruler{

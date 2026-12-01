@@ -45,3 +45,56 @@ test("テーマを切り替えるとルーラーが描き直される", async ({
   await page.emulateMedia({ colorScheme: "light" });
   await expect.poll(shot, { timeout: 5000 }).not.toBe(dark);
 });
+
+/* トラックが画面に収まらないと、レーンだけが縦にスクロールしてヘッダ列が
+   取り残され、下のトラックのヘッダに届かなくなる回帰（#149）。 */
+test("縦スクロールしてもトラックヘッダとレーンの行がずれない", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const names = ["vocal", "bass", "guitar", "keys", "pad", "perc", "strings", "brass"];
+  await load(page, names.map((n, i) => makeTone(`${n}.wav`, 220 + i * 55, 1)));
+  const reel = page.getByTestId("reel");
+
+  /* 各行の top を [ヘッダ, レーン] で並べる。 */
+  const rows = () =>
+    page.evaluate(() => {
+      const [heads, lanes] = ["track-head", "lane"].map((id) =>
+        [...document.querySelectorAll(`[data-testid=${id}]`)].map((el) =>
+          Math.round(el.getBoundingClientRect().top),
+        ),
+      );
+      return { heads, lanes };
+    });
+
+  /* 前提: 8本は縦に収まらず、レーンがスクロールできる。 */
+  const overflow = await reel.evaluate((el) => el.scrollHeight - el.clientHeight);
+  expect(overflow).toBeGreaterThan(0);
+
+  /* レーンを一番下まで送る。全行でヘッダとレーンの top が一致する。 */
+  await reel.evaluate((el) => {
+    el.scrollTop = el.scrollHeight;
+  });
+  /* 同期はスクロールイベント経由なので、ずれ（ヘッダ − レーン）が全行 0 になるのを待つ。 */
+  const drift = async () => {
+    const r = await rows();
+    return r.heads.map((h, i) => h - (r.lanes[i] ?? Number.NaN));
+  };
+  await expect.poll(drift).toEqual(Array(8).fill(0));
+  const bottom = await rows();
+  expect(bottom.heads).toHaveLength(8);
+  expect(bottom.heads).toEqual(bottom.lanes);
+  /* 最後のトラックのヘッダが画面内にある（辿り着ける）。 */
+  await expect(page.getByTestId("track-head").last()).toBeInViewport();
+
+  /* 一番上に戻してから、ヘッダ列の上でホイールを回してもスクロールする。 */
+  await reel.evaluate((el) => {
+    el.scrollTop = 0;
+  });
+  await expect.poll(drift).toEqual(Array(8).fill(0));
+  const head = page.getByTestId("track-head").first();
+  const box = await head.boundingBox();
+  if (!box) throw new Error("track-head has no box");
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.wheel(0, 300);
+  await expect.poll(() => reel.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+  await expect.poll(drift).toEqual(Array(8).fill(0));
+});
