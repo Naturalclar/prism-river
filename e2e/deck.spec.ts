@@ -61,6 +61,27 @@ const FADERS: [number, [number, number, number]][] = [
   [1024, [88, 48, 76]], // どのみち折り返す幅では元の長さ
   [390, [88, 48, 76]],
 ];
+/** Deck のスライダー（マスター・バス3本・ズーム）の、実際に押せる高さ（px）。 */
+function hitHeights(page: Page) {
+  return page.locator(".deck input[type=range]").evaluateAll((els) =>
+    els.map((el) => {
+      const r = el.getBoundingClientRect();
+      const cx = r.left + r.width / 2;
+      const cy = r.top + r.height / 2;
+      const hits = (y: number) => {
+        const at = document.elementFromPoint(cx, y);
+        return !!at && el.contains(at);
+      };
+      const run = (dy: number) => {
+        let n = 0;
+        while (n < 40 && hits(cy + dy * (n + 1))) n++;
+        return n;
+      };
+      return hits(cy) ? run(-1) + run(1) + 1 : 0;
+    }),
+  );
+}
+
 test("フェーダーは幅に応じた長さで、当たり判定は 24px を保つ", async ({ page }) => {
   await load(page, [makeTone("deck5.wav", 440, 1)]);
   const sizes = () =>
@@ -77,6 +98,11 @@ test("フェーダーは幅に応じた長さで、当たり判定は 24px を�
     const got = await sizes();
     expect(got.map(([w]) => w), `${width}px のフェーダーの長さ`).toEqual(lengths);
     for (const [, h] of got) expect(h, `${width}px のフェーダーの高さ`).toBeGreaterThanOrEqual(24);
+    /* 折り返す幅では、上下の段のスライダーが当たり判定（上下へ 5px はみ出す・#204）を
+       食い合わないこと。箱の高さは常に 24px なので、中心から elementFromPoint で外へ
+       たどって、実際に押せる高さを測る（hit-targets.spec と同じ測り方）。 */
+    // oxlint-disable-next-line no-await-in-loop
+    if (width < 1260) expect(await hitHeights(page), `${width}px のフェーダーの当たり判定`).toEqual([24, 24, 24, 24, 24]);
     /* 1段に収めるために縮める幅では、実際に1段になっている。 */
     // oxlint-disable-next-line no-await-in-loop
     if (width >= 1260) await expectOneRow(page);
