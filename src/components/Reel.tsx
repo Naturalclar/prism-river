@@ -7,6 +7,9 @@ import { Needle } from "./Needle";
 import { RecClip } from "./RecClip";
 import { Ruler } from "./Ruler";
 
+/** 止まったときにこれ以上動いていたら「位置が飛んだ」（■・再生の終わり）と読む。一時停止の1フレーム差は含めない。 */
+const JUMP_SEC = 0.1;
+
 export function Reel({ snap, rack }: { snap: Snapshot; rack: RefObject<HTMLDivElement | null> }) {
   const reel = useRef<HTMLDivElement>(null);
   const [viewW, setViewW] = useState(800);
@@ -62,10 +65,23 @@ export function Reel({ snap, rack }: { snap: Snapshot; rack: RefObject<HTMLDivEl
      - held: .reel の中でポインタを押している間（クリップ・グリップ・ルーラーの
        ドラッグ、スクロールバーのつまみ）。足元が動くと狙いがずれるので追わない
      - idle: 本当に止まっている。ループの折り返しやシークは halt→play を同期で
-       続けるだけなので、マイクロタスクで見て「再生し直した」と区別する
-     - stopT: 止まった時点の位置。止まっている間に位置が飛んだ（停止で頭へ・
-       再生し終わって頭へ）ときだけ、そこを見せに行く */
-  const follow = useRef({ own: 0, manual: false, held: false, idle: true, stopT: null as number | null, pps: snap.pxPerSec });
+       続けるだけなので、止まったフレームの判定はマイクロタスクまで待ち、
+       その時点でまだ止まっているかで「再生し直した」と区別する
+     - playT: 再生中に最後に見た位置。stopT: 止まってから最後に見た位置。
+       止まったときに位置が飛んでいた（再生中の ■ で頭へ・再生し終わって頭へ・
+       一時停止中の ■）ら、そこを見せに行く。再生中の ■ は halt(true) が古い
+       seekAt のままフレームを出し、seekAt = 0 の後にもう一度出すので、止まった
+       最初のフレームの値ではなく再生中の最後の位置と比べる（PR #180 のレビュー） */
+  const follow = useRef({
+    own: 0,
+    manual: false,
+    held: false,
+    idle: true,
+    queued: false,
+    playT: 0,
+    stopT: null as number | null,
+    pps: snap.pxPerSec,
+  });
   useLayoutEffect(() => {
     follow.current.pps = snap.pxPerSec;
   }, [snap.pxPerSec]);
@@ -74,35 +90,50 @@ export function Reel({ snap, rack }: { snap: Snapshot; rack: RefObject<HTMLDivEl
     const el = reel.current;
     if (!el) return;
     const f = follow.current;
-    const onFrame = () => {
+    /* 止まっている間の判定。同じタスクの中の halt→seekAt 変更→emitFrame を
+       全部見終えてから、最終的な位置で1回だけ判断する。 */
+    const settle = () => {
+      f.queued = false;
+      if (engine.isPlaying()) return;
+      f.idle = true;
       const t = engine.now();
-      const playing = engine.isPlaying();
-      if (!playing) {
-        if (!f.idle)
-          queueMicrotask(() => {
-            if (!engine.isPlaying()) f.idle = true;
-          });
-        if (f.stopT === null) {
-          f.stopT = t;
-          return;
+      const from = f.stopT ?? f.playT;
+      f.stopT = t;
+      /* 一時停止は止めた瞬間の位置（再生中の最後のフレームと1フレーム差以内）に
+         留まるので飛んだとは読まない。手で見に行った先からも引き戻さない。 */
+      if (Math.abs(t - from) < JUMP_SEC) return;
+      /* ■ や再生の終わりは明示的な移動なので、手動スクロール中でも見せに行く。 */
+      f.manual = false;
+      if (f.held) return;
+      const x = t * f.pps;
+      const left = el.scrollLeft;
+      const w = el.clientWidth;
+      /* 画面内に収まっているなら動かさない（右端の帯でのクリックでページ送りしない）。 */
+      if (x >= left && x <= left + w) return;
+      const next = catchLeft(x, left, w, el.scrollWidth - w);
+      if (next === null) return;
+      el.scrollLeft = next;
+      f.own = el.scrollLeft;
+    };
+    const onFrame = () => {
+      if (!engine.isPlaying()) {
+        if (!f.queued) {
+          f.queued = true;
+          queueMicrotask(settle);
         }
-        if (t === f.stopT) return;
-        f.stopT = t;
+        return;
+      }
+      const t = engine.now();
+      f.playT = t;
+      f.stopT = null;
+      if (f.idle) {
+        f.idle = false;
         f.manual = false;
-      } else {
-        f.stopT = null;
-        if (f.idle) {
-          f.idle = false;
-          f.manual = false;
-        }
       }
       if (f.held) return;
       const x = t * f.pps;
       const left = el.scrollLeft;
       const w = el.clientWidth;
-      /* 止まっている間は、画面外へ飛んだときだけ動かす（右端の帯でのクリックで
-         ページ送りしない）。 */
-      if (!playing && x >= left && x <= left + w) return;
       if (f.manual) {
         if (!inCatchView(x, left, w)) return;
         f.manual = false;

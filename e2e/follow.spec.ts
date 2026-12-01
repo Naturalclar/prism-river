@@ -108,3 +108,34 @@ test("手で横スクロールした先からは引き戻さず、再生し直�
   await expect.poll(async () => reel.evaluate((el) => el.scrollLeft)).toBeLessThan(3200);
   expectAllVisible(await sample(page, 500));
 });
+
+/* PR #180 のレビュー: 再生中の ■ は halt(true) が古い位置のままフレームを出してから
+   頭へ戻すので、「位置が飛んだ」と判定されず、表示がページ送りした先に残っていた。 */
+test("ページ送りした後に再生中の ■ を押すと、頭へ戻ったプレイヘッドが表示範囲に入る", async ({ page }) => {
+  await load(page, [makeTone("f-s-a.wav", 440, 12), makeTone("f-s-b.wav", 330, 12), makeTone("f-s-c.wav", 220, 12)]);
+  await setRange(page, "#zoom", 400);
+  await page.getByRole("button", { name: "再生", exact: true }).click();
+  const reel = page.getByTestId("reel");
+  /* 1回ページ送りされるまで待つ（約3秒）。 */
+  await expect.poll(async () => reel.evaluate((el) => el.scrollLeft), { timeout: 8000 }).toBeGreaterThan(0);
+
+  await page.getByRole("button", { name: "停止", exact: true }).click();
+  await expect(page.getByTestId("clock-pos")).toHaveText("00:00.00");
+  await expect.poll(async () => reel.evaluate((el) => el.scrollLeft)).toBe(0);
+  expectAllVisible(await sample(page, 300));
+});
+
+test("手で先を見ている間に一時停止しても、プレイヘッドへ引き戻さない", async ({ page }) => {
+  await load(page, [makeTone("f-p.wav", 440, 12)]);
+  await setRange(page, "#zoom", 400);
+  await page.getByRole("button", { name: "再生", exact: true }).click();
+  await expect.poll(async () => page.getByTestId("clock-pos").textContent()).not.toBe("00:00.00");
+  const reel = page.getByTestId("reel");
+  await reel.evaluate((el) => {
+    el.scrollLeft = 3200;
+  });
+  await page.getByRole("button", { name: "一時停止", exact: true }).click();
+  await expect(page.getByRole("button", { name: "再生", exact: true })).toBeVisible();
+  const seen = await sample(page, 500);
+  expect(seen.every((s) => s.left === 3200)).toBe(true);
+});
