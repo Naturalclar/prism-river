@@ -491,7 +491,10 @@ for (const failFirst of [false, true]) {
        着地したトラックへの録り直しになる（#164）——どちらもクリップは2つ。 */
     await expect(page.getByTestId("clip")).toHaveCount(2);
     await expect(page.getByTestId("clip").last()).toHaveCSS("left", "210px");
-    await expect(page.getByTestId("track-head").last()).toContainText(failFirst ? "録音 2" : "録音 1");
+    /* 名前はどちらも「録音 1」（失敗した録音は番号を使わない・#181）。
+       録り直しになったほうだけ、テイクが2つある。 */
+    await expect(page.getByTestId("track-head").last()).toContainText("録音 1");
+    await expect(page.getByTestId("take-badge")).toHaveCount(failFirst ? 0 : 1);
   });
 }
 
