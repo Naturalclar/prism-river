@@ -189,7 +189,7 @@ export class Engine {
   private openingMic = false;
   /** マイクの許可待ちの間に 停止 が押された（録音を始めずに取り消す）。 */
   private micCancelled = false;
-  /** 録音中だったので見送った再生の組み直しがある（finishRecording 参照）。 */
+  /** 録音中だったので見送った再生の組み直しがある（rebuildIfPlaying 参照）。 */
   private rebuildDeferred = false;
   private recRaf = 0;
   /**
@@ -839,8 +839,8 @@ export class Engine {
     this.balance();
     this.refreshTelemetry();
     /* 再生中なら、戻したトラックもその場から鳴らす（読み込み・複製と同じ）。
-       録音中は録音が終わるまで見送る（rebuildUnlessRecording 参照）。 */
-    this.rebuildUnlessRecording();
+       録音中は録音が終わるまで見送る（rebuildIfPlaying 参照）。 */
+    this.rebuildIfPlaying();
     this.message = `${t.name} を元に戻しました。`;
     /* 音に効く変更なので touched() で締める＝自動保存（#80）にも乗る。 */
     this.touched();
@@ -912,7 +912,7 @@ export class Engine {
   private takeChanged(t: Track, message: string): void {
     t.takeRev++;
     this.refreshTelemetry();
-    this.rebuildUnlessRecording();
+    this.rebuildIfPlaying();
     this.say(message);
     this.touched();
   }
@@ -1776,15 +1776,6 @@ export class Engine {
     this.clearRoom(t);
   }
 
-  /**
-   * 録音中は再生を組み直さない。組み直すと再生だけが予約ぶん遅れて、録音中の
-   * テイクが聴いている音からずれる。録音が終わったときにまとめて組み直す。
-   */
-  private rebuildUnlessRecording(): void {
-    if (this.rec) this.rebuildDeferred = true;
-    else this.rebuildIfPlaying();
-  }
-
   /* ── サイクル録音（#166） ──────────────────────────────────────────── */
 
   /**
@@ -1982,7 +1973,7 @@ export class Engine {
          止まったときや、デコード中に再生し直したときはここで拾う。
          ただし次の録音がもう回っているなら組み直さない。このトラックは、
          その録音が終わるか、次に再生を始めたときから鳴る。 */
-      this.rebuildUnlessRecording();
+      this.rebuildIfPlaying();
       this.refreshTelemetry();
       this.selectAfterRecording(t);
       this.say(landed(t, false));
@@ -2458,9 +2449,25 @@ export class Engine {
     this.touched();
   }
 
-  /** 再生中にクリップの形が変わったら、位置を保ったままソースを組み直す。 */
+  /**
+   * 再生中にクリップの形が変わったら、位置を保ったままソースを組み直す。
+   *
+   * **録音中は組み直さない**（#173）。組み直すと再生だけが予約ぶん（約 60ms）
+   * 止まり、止まらずに回っている録音が、聴いている音からそのぶんずれる。
+   * 編集を重ねれば回数ぶん積み上がり、録ったテイクには直せない形で残る。
+   * 見送ったぶんは、録音が終わったとき（`landRecording`）にまとめて組み直す。
+   * その間、編集した内容は画面には出るが、音には録音が終わるまで出ない——
+   * 一時的な食い違いと、テイクに残るずれなら、前者を取る。
+   *
+   * シークとループの折り返しはここを通らない（どちらも再生位置そのものを
+   * 動かす操作で、見送ると操作が効かなくなる）。
+   */
   private rebuildIfPlaying(): void {
     if (!this.playing) return;
+    if (this.rec) {
+      this.rebuildDeferred = true;
+      return;
+    }
     const at = this.now();
     this.halt(true);
     this.seekAt = at;
