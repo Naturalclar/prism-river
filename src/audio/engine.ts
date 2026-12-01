@@ -225,8 +225,8 @@ export class Engine {
   /**
    * 直前に消したトラック（#159）。Track をノードごと取っておき、戻すときは
    * 配線だけ組み直す。`message` は削除の通知文で、ログがまだそれを出している
-   * 間だけ「元に戻す」ボタンを添える（別の文に変わった後に添えると、何を
-   * 戻すのか分からない）。Ctrl+Z / Cmd+Z はログに関係なく効く。
+   * 間だけ取り消せる——「元に戻す」ボタンも Ctrl+Z / Cmd+Z も同じ条件（別の文に
+   * 変わった後だと、何を戻すのか分からない）。替わった時点で `say()` が空にする。
    */
   private trash: { track: Track; index: number; stretchGen: number; message: string } | null = null;
   private telemetry: Telemetry = {
@@ -314,7 +314,7 @@ export class Engine {
       stretchId: this.stretchId,
       telemetry: this.telemetry,
       message: this.message,
-      restorable: this.trash && this.trash.message === this.message ? this.trash.track.name : null,
+      restorable: this.trash ? this.trash.track.name : null,
       hasRender: this.lastRender !== null,
       auditioning: this.auditionSrc !== null,
       fxComparison: this.listeningPlan === null ? this.compare : null,
@@ -331,6 +331,10 @@ export class Engine {
   }
 
   private say(m: string): void {
+    /* 削除の通知が別の文に替わったら、取り消しの申し出も終わり（#159）。
+       ボタンだけ消えて Ctrl+Z が何分も後に効くと、汎用のアンドゥと思って押した
+       ときに前に消したトラックが急に戻ってくる。取っておいた Track もここで放す。 */
+    if (this.trash && m !== this.trash.message) this.trash = null;
     this.message = m;
     this.emit();
   }
@@ -777,8 +781,11 @@ export class Engine {
     this.followSelection();
     this.balance();
     this.refreshTelemetry();
-    /* 再生中なら、戻したトラックもその場から鳴らす（読み込み・複製と同じ）。 */
-    this.rebuildIfPlaying();
+    /* 再生中なら、戻したトラックもその場から鳴らす（読み込み・複製と同じ）。
+       録音中は finishRecording と同じく見送る（再生だけが予約ぶん遅れて、
+       録っているテイクが聴いている音からずれるため）。 */
+    if (this.rec) this.rebuildDeferred = true;
+    else this.rebuildIfPlaying();
     this.message = `${t.name} を元に戻しました。`;
     /* 音に効く変更なので touched() で締める＝自動保存（#80）にも乗る。 */
     this.touched();
@@ -1308,9 +1315,16 @@ export class Engine {
     if (t?.drums) this.schedulePatternChanges(t, this.pendingDrumChanges, () => t.drums, update, p => this.renderDrumsInto(t, p));
   }
 
-  private queuePatternEdit(t: Track, edit: () => Promise<void>): Promise<void> {
+  /**
+   * `onTurn` は順番が来たら、トラックが消えていても必ず呼ぶ。まとめ待ちの
+   * 変更（`schedulePatternChanges`）の片付けはここで行う——`edit()` の中だけで
+   * 片付けると、消している間に順番が来た分が残り、「元に戻す」（#159）で同じ
+   * Track が戻ったあとの編集がそこへ足されるだけでレンダーされなくなる。
+   */
+  private queuePatternEdit(t: Track, edit: () => Promise<void>, onTurn?: () => void): Promise<void> {
     const previous = this.patternEdits.get(t) ?? Promise.resolve();
     const next = previous.then(async () => {
+      onTurn?.();
       if (this.tracks.includes(t)) await edit();
     }).catch((err: unknown) => {
       if (this.tracks.includes(t)) this.say(`${t.name} の編集に失敗しました（${err instanceof Error ? err.message : String(err)}）`);
@@ -1333,11 +1347,16 @@ export class Engine {
     // スライダー操作や連打は次のレンダー1回にまとめる。
     const changes = [update];
     batches.set(t, changes);
-    void this.queuePatternEdit(t, async () => {
-      if (batches.get(t) === changes) batches.delete(t);
-      const base = current();
-      if (base !== null) await render(changes.reduce<P>((p, change) => change(p), base));
-    });
+    void this.queuePatternEdit(
+      t,
+      async () => {
+        const base = current();
+        if (base !== null) await render(changes.reduce<P>((p, change) => change(p), base));
+      },
+      () => {
+        if (batches.get(t) === changes) batches.delete(t);
+      },
+    );
   }
 
   private putPatternAudio(t: Track, raw: AudioBuffer, buf: AudioBuffer): void {

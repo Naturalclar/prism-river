@@ -87,13 +87,29 @@ test("✕ で消したトラックを「元に戻す」と Ctrl+Z で同じ位�
   await expect(page.getByLabel("undoB の音量")).toHaveValue("0.5");
 });
 
-test("再生中に消して戻すと、そのまま鳴り出す", async ({ page }) => {
-  await load(page, [makeTone("liveA.wav", 440, 6), makeTone("liveB.wav", 550, 6)]);
+test("再生中に消して戻すと、コンプの配線ごと戻ってそのまま鳴り出す", async ({ page }) => {
+  await load(page, [makeTone("liveA.wav", 440, 8), makeTone("liveB.wav", 550, 8)]);
   /* liveA をミュートしておけば、liveB を消している間は無音になる。 */
   await page.getByRole("button", { name: "liveA をミュート" }).click();
 
   await page.keyboard.press("Space");
-  expect(await peakMeter(page, 600)).toBeGreaterThan(0);
+  await page.waitForTimeout(300);
+  const plain = await peakMeter(page, 600);
+  expect(plain).toBeGreaterThan(0);
+
+  /* 深くかかるコンプを ON にして、メーターがはっきり下がることを先に見ておく。
+     書き出しは設定からオフラインで組み直すので、生のノードの配線（fxHigh →
+     コンプ → pan）を戻せているかは、再生中のメーターでしか見えない。 */
+  await page.getByRole("button", { name: "liveB のエフェクト" }).click();
+  await page.getByTestId("fx-comp").click();
+  await expect(page.getByTestId("fx-threshold")).toBeEnabled();
+  await setRange(page, '[data-testid="fx-threshold"]', -50);
+  await setRange(page, '[data-testid="fx-ratio"]', 20);
+  await expect(page.getByTestId("fx-ratio")).toHaveValue("20");
+  await page.waitForTimeout(500);
+  const comped = await peakMeter(page, 600);
+  expect(comped).toBeGreaterThan(0);
+  expect(comped).toBeLessThan(plain * 0.75);
 
   await page.getByRole("button", { name: "liveB を削除", exact: true }).click();
   await page.waitForTimeout(300);
@@ -101,7 +117,53 @@ test("再生中に消して戻すと、そのまま鳴り出す", async ({ page 
 
   await undoButton(page).click();
   await expect(heads(page)).toHaveCount(2);
-  expect(await peakMeter(page, 800)).toBeGreaterThan(0);
+  await page.waitForTimeout(500);
+  const restored = await peakMeter(page, 800);
+  /* コンプを素通しに繋ぎ直していれば plain の高さに戻ってしまう。 */
+  expect(restored).toBeGreaterThan(0);
+  expect(restored).toBeLessThan((plain + comped) / 2);
+  expect(Math.abs(restored - comped)).toBeLessThan(comped * 0.35);
+});
+
+/* レビュー指摘: パターン編集が前の処理（ストレッチ）の後ろで待っている間に消して
+   戻すと、待っていた変更のまとまりが残り、以後の格子の編集が足されるだけで
+   レンダーされなくなっていた。 */
+test("編集待ちのあいだに消して戻したドラムも、そのあと格子を編集できる", async ({ page }) => {
+  await page.getByRole("button", { name: "ドラムを追加" }).click();
+  await page.getByTestId("drum-preset-empty").click();
+  await expect(page.getByTestId("drum-kick-0")).toHaveAttribute("aria-pressed", "false");
+  /* 長い音にしてストレッチを遅くし、その後ろに格子の編集を待たせる。 */
+  await setRange(page, '[data-testid="drum-bpm"]', 40);
+  await setRange(page, '[data-testid="drum-bars"]', 4);
+  await expect(page.getByTestId("log")).toContainText("40BPM / 4小節", { timeout: 15_000 });
+
+  await page.getByRole("button", { name: "ドラム 1 の移調・テンポ" }).click();
+  await page.getByTestId("stretch-tempo-0.5").click();
+  await page.getByTestId("drum-kick-1").click();
+  await page.getByRole("button", { name: "ドラム 1 を削除", exact: true }).click();
+  await expect(heads(page)).toHaveCount(0);
+  /* ストレッチも待っていた編集も、消えている間に順番が来て見送られる。 */
+  await page.waitForTimeout(4000);
+  await page.keyboard.press("Control+z");
+  await expect(heads(page)).toHaveCount(1);
+
+  await page.getByRole("button", { name: "ドラム 1 のドラム" }).click();
+  await page.getByTestId("drum-kick-2").click();
+  await expect(page.getByTestId("drum-kick-2")).toHaveAttribute("aria-pressed", "true", { timeout: 15_000 });
+  await page.getByTestId("drum-kick-3").click();
+  await expect(page.getByTestId("drum-kick-3")).toHaveAttribute("aria-pressed", "true", { timeout: 15_000 });
+});
+
+test("通知が別の文に替わったあとは、Ctrl+Z でも戻らない", async ({ page }) => {
+  await load(page, [makeTone("lateA.wav", 440), makeTone("lateB.wav", 550)]);
+  await page.getByRole("button", { name: "lateA を削除", exact: true }).click();
+  await expect(undoButton(page)).toBeVisible();
+  /* ログに別の文を出す操作（バスの割り当て）。 */
+  await page.getByRole("button", { name: "lateB を弦バスへ" }).click();
+  await expect(page.getByTestId("log")).toContainText("lateB → 弦バス");
+  await expect(undoButton(page)).toHaveCount(0);
+  await page.keyboard.press("Control+z");
+  await expect(heads(page)).toHaveCount(1);
 });
 
 test("新規プロジェクトのあとは、前のプロジェクトで消したトラックを戻せない", async ({ page }) => {
