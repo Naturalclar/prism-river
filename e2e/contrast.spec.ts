@@ -192,3 +192,138 @@ for (const [w, h] of [
     expect.soft((await panel.boundingBox())?.height ?? Infinity, "FX パネルの高さ").toBeLessThanOrEqual(FX_PANEL_MAX_H);
   });
 }
+
+/* ── 塗り（ON 状態）の上の文字（#174）──────────────────────────────────
+   押されている状態を示す塗りのボタンは、ON のときだけ文字色と背景色が入れ替わる。
+   その組み合わせ（--accent-ink / --accent、--danger-ink / --danger、--hue-ink / バス色）が
+   両テーマで 4.5:1 以上あること。文字は 11px 前後の太字なので大きい文字の 3:1 は当てはまらない。
+   再生・ループ・録音のキーは SVG のアイコンだが、fill は currentColor なので color で見る。 */
+
+/** 要素自身から祖先へ、不透明な背景に当たるまでの背景色と、要素の文字色。 */
+function filled(page: Page, selector: string) {
+  return page.locator(selector).evaluateAll((els) =>
+    els
+      .filter((el) => el.getBoundingClientRect().width > 0)
+      .map((el) => {
+        const layers: string[] = [];
+        for (let e: Element | null = el; e; e = e.parentElement) {
+          const bg = getComputedStyle(e).backgroundColor;
+          if (bg === "rgba(0, 0, 0, 0)" || bg === "transparent") continue;
+          layers.push(bg);
+          if (bg.startsWith("rgb(")) break;
+        }
+        return {
+          text: (el.textContent?.trim() || el.getAttribute("aria-label") || "").slice(0, 16),
+          color: getComputedStyle(el).color,
+          layers,
+        };
+      }),
+  );
+}
+
+for (const scheme of ["dark", "light"] as const) {
+  test(`ON 状態の塗りボタンの文字が 4.5:1 以上で読める（${scheme}・#174）`, async ({ page }) => {
+    /* MIDI 録音（♪）を ON にするため、入力ポート1つの MIDIAccess を差し込む（midiin.spec.ts と同じ）。 */
+    await page.addInitScript(() => {
+      const input = { id: "fake", name: "Fake Keys", addEventListener() {}, removeEventListener() {} };
+      (navigator as { requestMIDIAccess?: unknown }).requestMIDIAccess = () =>
+        Promise.resolve({ inputs: new Map([["fake", input]]) });
+    });
+    /* .key の背景は 0.12s かけて変わるので、途中の色を測らないよう動きを止める。 */
+    await page.emulateMedia({ colorScheme: scheme, reducedMotion: "reduce" });
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto("/");
+
+    const bad: string[] = [];
+    const seen = new Set<string>();
+    /** いま ON になっている selector の要素を全部測る。1個も無ければ失敗にする（素通り防止）。 */
+    const check = async (what: string, selector: string) => {
+      const rows = await filled(page, selector);
+      expect(rows.length, `${what}（${selector}）が見つからない`).toBeGreaterThan(0);
+      seen.add(what);
+      for (const r of rows) {
+        const ratio = contrast(r.color, r.layers);
+        if (ratio < MIN_CONTRAST) bad.push(`${what}「${r.text}」 ${r.color} on ${r.layers.join(" / ")} ${ratio.toFixed(2)}:1`);
+      }
+    };
+    const press = (name: string | RegExp) =>
+      page.getByRole("button", { name, exact: typeof name === "string" }).evaluate((b) => (b as HTMLElement).click());
+
+    await load(page, [makeTone("a.wav", 150, 6), makeTone("b.wav", 300, 6), makeTone("c.wav", 450, 6)]);
+    const heads = page.getByTestId("track-head");
+
+    /* S（a）・M（b）・バス 弦 / 管 / 鍵盤（a / b / c）。 */
+    await press("a をソロ");
+    await press("b をミュート");
+    for (const [i, bus] of (["strings", "winds", "keys"] as const).entries()) {
+      /* 割り当ては1本ずつ順に（並べるとログと再描画が入り乱れる）。 */
+      // oxlint-disable-next-line no-await-in-loop
+      await heads.nth(i).getByTestId(`bus-${bus}`).click();
+      // oxlint-disable-next-line no-await-in-loop
+      await expect(heads.nth(i).getByTestId(`bus-${bus}`)).toHaveAttribute("aria-pressed", "true");
+    }
+    await check("S", '.head .tog:not(.x)[aria-pressed="true"]');
+    await check("M", '.head .tog.x[aria-pressed="true"]');
+    await check("バス", '.bus-seg[aria-pressed="true"]');
+
+    /* 自動保存（.ghost の押下）。OFF なら ON にする。 */
+    const auto = page.getByTestId("autosave");
+    if ((await auto.getAttribute("aria-pressed")) !== "true") await auto.click();
+    await expect(auto).toHaveAttribute("aria-pressed", "true");
+    await check("自動保存", '[data-testid=autosave][aria-pressed="true"]');
+
+    /* ピアノロールの長さ・音色の選択。 */
+    await press("打ち込みを追加");
+    await expect(page.locator(".rollpanel")).toBeVisible();
+    await check("ロールの長さ・音色", ".roll-lens .tog.on");
+
+    /* ルーラーで区間を引くとループが入る。続けて a の FX を開き、A/B 比較の A を押下にする。 */
+    const ruler = await page.getByTestId("ruler").boundingBox();
+    if (!ruler) throw new Error("ruler not found");
+    await page.mouse.move(ruler.x + 70, ruler.y + ruler.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(ruler.x + 210, ruler.y + ruler.height / 2, { steps: 8 });
+    await page.mouse.up();
+    await expect(page.getByRole("button", { name: "ループ", exact: true })).toHaveAttribute("aria-pressed", "true");
+    await check("ループ", ".key.lit");
+    await press("a のエフェクト");
+    const fx = page.getByTestId("fxpanel");
+    await expect(fx).toBeVisible();
+    await check("ヘッダのトグル（S / M / FX / R など）", '.head .tog[aria-pressed="true"]');
+    /* パネル同士が重なるので、パネル内のボタンも要素に直接押す。 */
+    await fx.getByRole("button", { name: /FXをA.B比較/ }).evaluate((b) => (b as HTMLElement).click());
+    const sideA = fx.getByRole("button", { name: "A: FXなし" });
+    await expect(sideA).toHaveAttribute("aria-pressed", "true");
+    await expect(sideA).toBeEnabled();
+    await check("A/B の選択側", '.fxpanel .ghost[aria-pressed="true"]');
+    await fx.getByRole("button", { name: "比較を停止" }).evaluate((b) => (b as HTMLElement).click());
+
+    /* 再生中（.key.lit がループと再生の2つになる）。 */
+    await press("再生");
+    await expect(page.getByRole("button", { name: "一時停止", exact: true })).toBeVisible();
+    await expect(page.locator(".key.lit")).toHaveCount(2);
+    await check("再生中", ".key.lit");
+    await press("一時停止");
+
+    /* 録音中の ●（フェイクマイク）と ♪（フェイク MIDI）。 */
+    await press("マイクから録音");
+    await expect(page.getByRole("button", { name: "録音を停止", exact: true })).toHaveAttribute("aria-pressed", "true");
+    await check("録音中 ●", ".key.rec");
+    await press("録音を停止");
+    await expect(page.getByRole("button", { name: "マイクから録音", exact: true })).toBeEnabled({ timeout: 10_000 });
+    await press("MIDI キーボードから録音");
+    await expect(page.getByRole("button", { name: "MIDI 録音を停止", exact: true })).toHaveAttribute("aria-pressed", "true");
+    await check("MIDI 録音中 ♪", ".key.rec");
+    await press("MIDI 録音を停止");
+
+    /* クリップの右クリックメニューの「削除」に乗せたとき（--danger の塗り）。 */
+    await page.getByTestId("clip").first().click({ button: "right" });
+    const menu = page.getByTestId("ctxmenu");
+    await expect(menu).toBeVisible();
+    await menu.getByRole("menuitem", { name: "削除" }).hover();
+    await check("メニューの削除（hover）", ".ctxmenu button.danger:hover");
+
+    expect(seen.size).toBe(12);
+    expect([...new Set(bad)], "塗りの上で 4.5:1 未満の文字").toEqual([]);
+  });
+}

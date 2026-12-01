@@ -23,6 +23,7 @@ import {
   type RollPattern,
 } from "../lib/pianoroll";
 import { MP3_KBPS } from "../lib/mp3";
+import { nextNumber } from "../lib/naming";
 import { computePeaks, type Peaks } from "../lib/peaks";
 import {
   chosenPass,
@@ -188,10 +189,14 @@ export class Engine {
   private openingMic = false;
   /** マイクの許可待ちの間に 停止 が押された（録音を始めずに取り消す）。 */
   private micCancelled = false;
-  /** 録音中だったので見送った再生の組み直しがある（finishRecording 参照）。 */
+  /** 録音中だったので見送った再生の組み直しがある（rebuildIfPlaying 参照）。 */
   private rebuildDeferred = false;
   private recRaf = 0;
-  private recCount = 0;
+  /**
+   * 録音の通し番号。仮クリップの作り直し（`recTakeId`）に使うだけで、名前には
+   * 使わない——名前の連番は今あるトラックから数える（`nextNumbered`・#181）。
+   */
+  private recSeq = 0;
   /** 録音中の仮クリップ（#63）。本物に差し替わるまでのあいだだけ持つ。 */
   private take: RecTake | null = null;
   /** 録り始めのオーディオ時計。仮クリップの経過はこれとの差で測る（#63）。 */
@@ -225,7 +230,6 @@ export class Engine {
   /** MIDI 実機入力のセッション（#56）。マイク録音とは独立に持つ。 */
   private midiIn: MidiInSession | null = null;
   private openingMidi = false;
-  private midiRecCount = 0;
   private pxPerSec = DEFAULT_PX_PER_SEC;
   private playing = false;
   private looping = false;
@@ -251,13 +255,11 @@ export class Engine {
   private selectedId: string | null = null;
   private fxId: string | null = null;
   private drumsId: string | null = null;
-  private drumCount = 0;
   private rollId: string | null = null;
   private stretchId: string | null = null;
   /** ストレッチを計算中のトラック（#25）。連打で古い結果を後から被せないための世代も持つ。 */
   private stretching = new Set<string>();
   private stretchGen = new Map<string, number>();
-  private rollCount = 0;
   /** 同じトラックのパターン編集とTSを入力順に適用する。 */
   private patternEdits = new WeakMap<Track, Promise<void>>();
   private pendingRollChanges = new WeakMap<Track, Array<(roll: RollPattern) => RollPattern>>();
@@ -374,7 +376,7 @@ export class Engine {
       exporting: this.exporting,
       recording: this.rec !== null,
       openingMic: this.openingMic,
-      recTakeId: this.take ? `${this.recCount}-${this.recPassNo}` : null,
+      recTakeId: this.take ? `${this.recSeq}-${this.recPassNo}` : null,
       recTrackId: this.take ? this.recLane : null,
       recInto: (this.rec ? this.recTarget : this.retakeTarget())?.name ?? null,
       midiRecording: this.midiIn !== null,
@@ -837,8 +839,8 @@ export class Engine {
     this.balance();
     this.refreshTelemetry();
     /* 再生中なら、戻したトラックもその場から鳴らす（読み込み・複製と同じ）。
-       録音中は録音が終わるまで見送る（rebuildUnlessRecording 参照）。 */
-    this.rebuildUnlessRecording();
+       録音中は録音が終わるまで見送る（rebuildIfPlaying 参照）。 */
+    this.rebuildIfPlaying();
     this.message = `${t.name} を元に戻しました。`;
     /* 音に効く変更なので touched() で締める＝自動保存（#80）にも乗る。 */
     this.touched();
@@ -910,7 +912,7 @@ export class Engine {
   private takeChanged(t: Track, message: string): void {
     t.takeRev++;
     this.refreshTelemetry();
-    this.rebuildUnlessRecording();
+    this.rebuildIfPlaying();
     this.say(message);
     this.touched();
   }
@@ -1069,6 +1071,23 @@ export class Engine {
     const next = t.takeIndex + step;
     if (next < 0 || next >= t.takes.length) return;
     void this.selectTake(t.id, next);
+  }
+
+  /**
+   * アプリが付ける連番の名前の次の番号（#181）。トラック名と、全テイクの元
+   * ファイル名から数える——録り直したテイクの元ファイル名（`録音 2.webm`）も
+   * 同じ連番から付けるので、トラック名だけを見ると番号が食い違う。
+   */
+  private nextNumbered(prefix: string): number {
+    /* 消した直後で「元に戻す」が効くトラック（#159）も数える。戻したときに
+       同じ名前が2本並ばないように。 */
+    const all = this.trash ? [...this.tracks, this.trash.track] : this.tracks;
+    const names: string[] = [];
+    for (const t of all) {
+      names.push(t.name);
+      for (const k of eachTake<Take>(t)) names.push(k.srcName);
+    }
+    return nextNumber(names, prefix);
   }
 
   /** 波形描画用。React には流さず、Clip から直に読む。トリム範囲だけ畳む。 */
@@ -1371,7 +1390,7 @@ export class Engine {
     if (ctx.state === "suspended") await ctx.resume();
     const pattern: DrumPattern = { ...emptyPattern(120, 2), hits: presetHits("four") };
     const { buf, ms } = await renderDrums(pattern, ctx.sampleRate);
-    const name = `ドラム ${++this.drumCount}`;
+    const name = `ドラム ${this.nextNumbered("ドラム")}`;
     const t = this.push(
       name,
       `${name}.drums.json`,
@@ -1516,7 +1535,7 @@ export class Engine {
     if (ctx.state === "suspended") await ctx.resume();
     const roll = emptyRoll(120, 1);
     const r = await renderMidi(toMidiSong(roll), ctx.sampleRate);
-    const name = `打ち込み ${++this.rollCount}`;
+    const name = `打ち込み ${this.nextNumbered("打ち込み")}`;
     const t = this.push(
       name,
       `${name}.roll.json`,
@@ -1675,7 +1694,7 @@ export class Engine {
        getUserMedia の許可待ちで止まることがあり、その間も再生は進むので、
        押した時刻を使うと許可にかかった秒数ぶん手前にクリップが落ちる。
        MediaRecorder が回り始めるのは許可のあと＝ここなので、音の中身と揃う。 */
-    this.recCount++;
+    this.recSeq++;
     /* 録音先を決める（#164）。再生を始める前に決めること——録り直しなら、その
        トラックの前のテイクは最初から鳴らさない。 */
     this.aimRecording(session, this.landing);
@@ -1755,15 +1774,6 @@ export class Engine {
        音に被って聴こえるのを避ける。他のトラックはそのまま鳴る。 */
     this.stopSrc(t);
     this.clearRoom(t);
-  }
-
-  /**
-   * 録音中は再生を組み直さない。組み直すと再生だけが予約ぶん遅れて、録音中の
-   * テイクが聴いている音からずれる。録音が終わったときにまとめて組み直す。
-   */
-  private rebuildUnlessRecording(): void {
-    if (this.rec) this.rebuildDeferred = true;
-    else this.rebuildIfPlaying();
   }
 
   /* ── サイクル録音（#166） ──────────────────────────────────────────── */
@@ -1871,7 +1881,6 @@ export class Engine {
     const take = this.take;
     if (!rec || !take) return null;
     const generation = this.projectGeneration;
-    const name = `録音 ${this.recCount}`;
     /* 次の録音が始まると書き換わるので、ここで写しを取る。 */
     const passes = this.recPasses.map((p) => ({ ...p }));
     let target = this.recTarget;
@@ -1917,6 +1926,11 @@ export class Engine {
          録音が毎回 0秒 へ落ちる。ループを回しながら録っていれば、折り返しごとに
          1周＝1テイクへ分ける（#166）。 */
       const spans = passSpans(passes, buf.duration, MIN_CLIP);
+      /* 名前はトラックにする直前に決める（#181）。止めた時点で決めると、前の
+         録音がまだデコード中のとき、2つの録音が同じ番号を取る。ここから
+         トラック（テイク）に載るまでの間に待ちが入るのは録り直しのストレッチ
+         だけで、そのときは新しいトラックを作らないので番号は重ならない。 */
+      const name = `録音 ${this.nextNumbered("録音")}`;
       const takes = spans.length > 1 ? this.cutPasses(buf, name, spans, ms) : [this.wholeTake(blob, buf, name, passes, spans, ms)];
       const use = spans.length > 1 ? chosenPass(spans) : 0;
       const first = takes[0];
@@ -1959,7 +1973,7 @@ export class Engine {
          止まったときや、デコード中に再生し直したときはここで拾う。
          ただし次の録音がもう回っているなら組み直さない。このトラックは、
          その録音が終わるか、次に再生を始めたときから鳴る。 */
-      this.rebuildUnlessRecording();
+      this.rebuildIfPlaying();
       this.refreshTelemetry();
       this.selectAfterRecording(t);
       this.say(landed(t, false));
@@ -2069,7 +2083,7 @@ export class Engine {
     const r = await renderMidi(song, ctx.sampleRate);
     if (generation !== this.projectGeneration) return;
     this.decodeTotal += r.ms;
-    const name = `MIDI 録音 ${++this.midiRecCount}`;
+    const name = `MIDI 録音 ${this.nextNumbered("MIDI 録音")}`;
     /* 元ファイルが無い生成トラックなので、srcBytes はノート列の JSON
        （ドラム / ピアノロールと同じ形）。保存（#18）はこれをそのまま書く。 */
     this.push(
@@ -2435,9 +2449,25 @@ export class Engine {
     this.touched();
   }
 
-  /** 再生中にクリップの形が変わったら、位置を保ったままソースを組み直す。 */
+  /**
+   * 再生中にクリップの形が変わったら、位置を保ったままソースを組み直す。
+   *
+   * **録音中は組み直さない**（#173）。組み直すと再生だけが予約ぶん（約 60ms）
+   * 止まり、止まらずに回っている録音が、聴いている音からそのぶんずれる。
+   * 編集を重ねれば回数ぶん積み上がり、録ったテイクには直せない形で残る。
+   * 見送ったぶんは、録音が終わったとき（`landRecording`）にまとめて組み直す。
+   * その間、編集した内容は画面には出るが、音には録音が終わるまで出ない——
+   * 一時的な食い違いと、テイクに残るずれなら、前者を取る。
+   *
+   * シークとループの折り返しはここを通らない（どちらも再生位置そのものを
+   * 動かす操作で、見送ると操作が効かなくなる）。
+   */
   private rebuildIfPlaying(): void {
     if (!this.playing) return;
+    if (this.rec) {
+      this.rebuildDeferred = true;
+      return;
+    }
     const at = this.now();
     this.halt(true);
     this.seekAt = at;
