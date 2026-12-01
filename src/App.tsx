@@ -48,6 +48,13 @@ function ownsKeys(target: EventTarget | null): boolean {
   return false;
 }
 
+/* Z キーか（#159）。文字で見るので QWERTZ 配列（Z と Y の位置が逆）でも Z で効く。
+   ラテン文字が取れない配列（キリル文字など）や IME 中は、物理キーの位置で見る。 */
+function isZ(e: KeyboardEvent): boolean {
+  if (/^[a-z]$/i.test(e.key)) return e.key.toLowerCase() === "z";
+  return e.code === "KeyZ";
+}
+
 export default function App() {
   const snap = useSyncExternalStore(engine.subscribe, engine.getSnapshot);
   const [armed, setArmed] = useState(false);
@@ -243,6 +250,14 @@ export default function App() {
       if ((e.ctrlKey || e.metaKey) && e.code === "KeyD") {
         e.preventDefault();
         engine.duplicateSelected();
+        return;
+      }
+      /* Ctrl+Z / Cmd+Z で直前に消したトラックを戻す（#159）。戻すのは削除1件だけで、
+         汎用のアンドゥではない。ログに削除の通知と「元に戻す」が出ている間だけ効く。
+         Shift 付き（やり直し）は扱わない。文字入力欄の Ctrl+Z は ownsKeys で上に
+         素通しになり、ブラウザ標準の取り消しのまま。 */
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && isZ(e)) {
+        if (engine.restoreRemoved()) e.preventDefault();
         return;
       }
       /* , と . で選択中トラックのテイクを前後に送る（#165）。< > の位置で、
