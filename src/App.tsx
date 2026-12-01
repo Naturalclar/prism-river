@@ -32,13 +32,17 @@ const AUTOSAVE_DELAY = 1200;
 
 /* キー入力そのものが操作になる要素か（#151）。文字・数値を打つ input、
    textarea、select、contenteditable では Space / Delete / Backspace を
-   その要素に任せる。range / checkbox / button 等の「押す・つまむ」部品は
-   ここに含めず、グローバルのショートカットを優先する。 */
-const KEY_PASSTHROUGH_INPUTS = new Set(["range", "checkbox", "radio", "button", "submit", "reset", "file", "color", "image"]);
+   その要素に任せる。range / button 等の「押す・つまむ」部品はここに含めず、
+   グローバルのショートカットを優先する（ボタンは Enter で押せる）。
+   checkbox / radio は Enter で切り替わらず Space が唯一のキーボード操作なので、
+   横取りするとキーボードから触れなくなる。右クリックメニューの中も Space＝項目の
+   実行なので、メニュー内のキーはメニューに任せる。 */
+const KEY_PASSTHROUGH_INPUTS = new Set(["range", "button", "submit", "reset", "file", "color", "image"]);
 
 function ownsKeys(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
   if (target.isContentEditable) return true;
+  if (target.closest("[role=menu]")) return true;
   if (target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement) return true;
   if (target instanceof HTMLInputElement) return !KEY_PASSTHROUGH_INPUTS.has(target.type);
   return false;

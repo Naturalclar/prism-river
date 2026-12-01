@@ -83,6 +83,11 @@ test("ボタンやスライダーをクリックした後の Space でも再生�
   await page.keyboard.press("Space");
   await expect(play).toBeVisible();
   await expect(mute).toHaveAttribute("aria-pressed", "true");
+  /* ボタンのキーボード操作は Enter で残る。 */
+  await expect(mute).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(mute).toHaveAttribute("aria-pressed", "false");
+  await expect(play).toBeVisible();
 
   const vol = page.getByRole("slider", { name: /の音量/ }).first();
   await vol.click();
@@ -111,4 +116,28 @@ test("数値入力欄での Space / Backspace は横取りしない", async ({ p
   await expect(delta).toHaveValue("-5");
   await expect(page.getByTestId("track-head")).toHaveCount(2);
   await expect(page.getByRole("button", { name: "再生", exact: true })).toBeVisible();
+});
+
+/* #151 のレビュー: checkbox は Enter で切り替わらず Space が唯一のキーボード操作、
+   右クリックメニューの中では Space＝項目の実行。どちらも再生に横取りしない。 */
+test("チェックボックスとメニュー項目では Space がその要素の操作になる", async ({ page }) => {
+  await load(page, [makeTone("cb-a.wav", 440, 4), makeTone("cb-b.wav", 330, 4)]);
+  const play = page.getByRole("button", { name: "再生", exact: true });
+  await page.getByRole("button", { name: "cb-a の移調・テンポ" }).click();
+  await page.getByRole("button", { name: "まとめて移調", exact: true }).click();
+
+  const box = page.getByRole("checkbox", { name: "cb-b" });
+  const before = await box.isChecked();
+  await box.focus();
+  await page.keyboard.press("Space");
+  await expect(box).toBeChecked({ checked: !before });
+  await expect(play).toBeVisible();
+
+  await page.getByTestId("track-head").first().click({ button: "right" });
+  const remove = page.getByRole("menuitem", { name: "削除" });
+  await remove.focus();
+  await page.keyboard.press("Space");
+  await expect(page.getByTestId("ctxmenu")).toHaveCount(0);
+  await expect(page.getByTestId("track-head")).toHaveCount(1);
+  await expect(play).toBeVisible();
 });
