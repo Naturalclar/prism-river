@@ -1,65 +1,15 @@
 import { readFileSync } from "node:fs";
 import { expect, makeTone, savedProject, test, wavWindowHz, type Page } from "./helpers";
 import { putBytes, putCopy } from "./fixture";
-import { packProject, unpackProject } from "../src/lib/projectfile";
-import { defaultFxMeta, PROJECT_VERSION, type ProjectMeta, type TrackMeta } from "../src/lib/store";
+import { threeTakes, track } from "./take-fixture";
+import { unpackProject } from "../src/lib/projectfile";
+import { PROJECT_VERSION } from "../src/lib/store";
 
 /**
  * 録音テイク（#162）の保存と復元（#163）。1本のトラックが音声をいくつも持ち、
  * 鳴るのはそのうち1つ。使っていないテイクも、保存・再読み込み・プロジェクト
  * ファイルの往復で消えないことを見る。
  */
-
-const track = (name: string, srcName: string, extra: Partial<TrackMeta> = {}): TrackMeta => ({
-  name,
-  srcName,
-  vol: 0.85,
-  panv: 0,
-  mute: false,
-  solo: false,
-  offset: 0,
-  trimStart: 0,
-  trimEnd: 3,
-  fadeIn: 0,
-  fadeOut: 0,
-  fx: defaultFxMeta(),
-  color: "#6E8FD4",
-  ...extra,
-});
-
-const take = (srcName: string, trimEnd: number) => ({
-  srcName,
-  offset: 0,
-  trimStart: 0,
-  trimEnd,
-  fadeIn: 0,
-  fadeOut: 0,
-});
-
-/**
- * 3テイクのトラック（使っているのは2つ目）と、その後ろに普通のトラックを1本。
- * 後ろのトラックはミュートして、書き出しに乗るのを録り直したトラックだけにする。
- */
-async function threeTakes(name: string): Promise<{ path: string; sources: Buffer[] }> {
-  const sources = [
-    makeTone("take1.wav", 330, 2),
-    makeTone("take2.wav", 550, 3),
-    makeTone("take3.wav", 770, 4),
-    makeTone("backing.wav", 220, 3),
-  ].map((p) => readFileSync(p));
-  const meta: ProjectMeta = {
-    version: PROJECT_VERSION,
-    savedAt: 1756200000000,
-    masterVol: 0.9,
-    pxPerSec: 70,
-    tracks: [
-      track("録音 1", "take2.wav", { takes: [take("take1.wav", 2), null, take("take3.wav", 4)] }),
-      track("backing", "backing.wav", { mute: true }),
-    ],
-  };
-  const file = await packProject(meta, sources.map((b) => new Blob([new Uint8Array(b)])));
-  return { path: putBytes(name, new Uint8Array(await file.arrayBuffer())), sources };
-}
 
 async function exportWav(page: Page): Promise<string> {
   const download = page.waitForEvent("download");

@@ -245,6 +245,13 @@ export default function App() {
         engine.duplicateSelected();
         return;
       }
+      /* , と . で選択中トラックのテイクを前後に送る（#165）。< > の位置で、
+         JIS / US どちらの配列でも同じ場所にある。修飾キーつきは横取りしない。 */
+      if ((e.key === "," || e.key === ".") && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        e.preventDefault();
+        engine.stepTakeOfSelected(e.key === "," ? -1 : 1);
+        return;
+      }
       if (e.code !== "Space") return;
       e.preventDefault();
       engine.toggle();
@@ -342,7 +349,9 @@ export default function App() {
         <RollPanel snap={snap} />
         <StretchPanel snap={snap} />
       </div>
-      {menu && <ContextMenu at={menu} onClose={() => setMenu(null)} />}
+      {menu && (
+        <ContextMenu at={menu} track={snap.tracks.find((t) => t.id === menu.id)} onClose={() => setMenu(null)} />
+      )}
       <Probe snap={snap} />
     </>
   );

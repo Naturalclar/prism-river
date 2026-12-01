@@ -487,8 +487,11 @@ for (const failFirst of [false, true]) {
     await expect.poll(width).toBeGreaterThan(before);
     await stop.click();
     await expect(ghost).toHaveCount(0);
-    await expect(page.getByTestId("clip")).toHaveCount(failFirst ? 2 : 3);
+    /* 前の録音が失敗していれば、次の録音は新しいトラックになる。成功していれば、
+       着地したトラックへの録り直しになる（#164）——どちらもクリップは2つ。 */
+    await expect(page.getByTestId("clip")).toHaveCount(2);
     await expect(page.getByTestId("clip").last()).toHaveCSS("left", "210px");
+    await expect(page.getByTestId("track-head").last()).toContainText(failFirst ? "録音 2" : "録音 1");
   });
 }
 
