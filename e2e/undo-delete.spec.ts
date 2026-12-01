@@ -1,3 +1,4 @@
+import type { Locator } from "@playwright/test";
 import { expect, load, makeTone, peakMeter, setRange, test, wavWindowPeak, type Page } from "./helpers";
 
 /**
@@ -179,4 +180,113 @@ test("新規プロジェクトのあとは、前のプロジェクトで消し�
   await page.keyboard.press("Control+z");
   await expect(heads(page)).toHaveCount(0);
   await expect(undoButton(page)).toHaveCount(0);
+});
+
+/* ── #192: 裏の処理の通知では取り消しを終えない ─────────────────────────── */
+
+const undoNote = (page: Page) => page.getByTestId("log-undo-note");
+
+/**
+ * 2つのボタンを同じタスクの中で続けて押す。裏の処理を始めた直後、その処理が
+ * 返ってくる前に削除したことを、処理の速さ（CI の台）に関係なく確かにする。
+ */
+async function clickTogether(page: Page, first: Locator, second: Locator) {
+  const a = await first.elementHandle();
+  const b = await second.elementHandle();
+  if (!a || !b) throw new Error("button not found");
+  await page.evaluate(([x, y]) => {
+    (x as HTMLElement).click();
+    (y as HTMLElement).click();
+  }, [a, b] as const);
+}
+
+test("ストレッチの計算中に消したトラックは、完了の通知のあとも「元に戻す」で戻せる", async ({ page }) => {
+  await load(page, [makeTone("bgA.wav", 440, 6), makeTone("bgB.wav", 550)]);
+  await page.getByRole("button", { name: "bgA の移調・テンポ", exact: true }).click();
+  await expect(page.getByTestId("stretchpanel")).toBeVisible();
+
+  /* bgA に 0.5x を掛け始め、計算が返る前に bgB を消す。 */
+  await clickTogether(
+    page,
+    page.getByTestId("stretch-tempo-0.5"),
+    page.getByRole("button", { name: "bgB を削除", exact: true }),
+  );
+  await expect(heads(page)).toHaveCount(1);
+  await expect(undoButton(page)).toBeVisible();
+
+  /* ストレッチの完了でログの文は替わるが、取り消しは続く。削除の通知も脇に残る。 */
+  await expect(page.getByTestId("log")).toContainText("bgA — テンポ 0.5x", { timeout: 30_000 });
+  await expect(page.locator(".clock i")).toHaveText("/ 00:12.00");
+  await expect(undoButton(page)).toBeVisible();
+  await expect(undoNote(page)).toHaveText("bgB を削除しました。");
+
+  await undoButton(page).click();
+  await expect(heads(page)).toHaveCount(2);
+  await expect(head(page, 1)).toContainText("bgB");
+  await expect(page.getByTestId("log")).toContainText("bgB を元に戻しました");
+  await expect(undoButton(page)).toHaveCount(0);
+  await expect(undoNote(page)).toHaveCount(0);
+});
+
+test("WAV の書き出し中に消したトラックは、完了の通知のあとも Ctrl+Z で戻せ、次の操作で終わる", async ({
+  page,
+}) => {
+  await load(page, [makeTone("wavA.wav", 440), makeTone("wavB.wav", 550), makeTone("wavC.wav", 660)]);
+
+  /* 書き出しを始め、レンダーが返る前に wavB を消す。 */
+  const download = page.waitForEvent("download");
+  await clickTogether(
+    page,
+    page.getByRole("button", { name: "ミックスを書き出す", exact: true }),
+    page.getByRole("button", { name: "wavB を削除", exact: true }),
+  );
+  await download;
+  await expect(page.getByTestId("log")).toContainText("書き出しました");
+  await expect(heads(page)).toHaveCount(2);
+  await expect(undoButton(page)).toBeVisible();
+  await expect(undoNote(page)).toHaveText("wavB を削除しました。");
+
+  await page.keyboard.press("Control+z");
+  await expect(heads(page)).toHaveCount(3);
+  await expect(head(page, 1)).toContainText("wavB");
+
+  /* 裏の通知のあとでも、ユーザーの次の操作（ここではバスの割り当て）で取り消しは終わる。 */
+  const download2 = page.waitForEvent("download");
+  await clickTogether(
+    page,
+    page.getByRole("button", { name: "ミックスを書き出す", exact: true }),
+    page.getByRole("button", { name: "wavB を削除", exact: true }),
+  );
+  await download2;
+  await expect(page.getByTestId("log")).toContainText("書き出しました");
+  await expect(undoButton(page)).toBeVisible();
+  await page.getByRole("button", { name: "wavA を弦バスへ" }).click();
+  await expect(page.getByTestId("log")).toContainText("wavA → 弦バス");
+  await expect(undoButton(page)).toHaveCount(0);
+  await expect(undoNote(page)).toHaveCount(0);
+  await page.keyboard.press("Control+z");
+  await expect(heads(page)).toHaveCount(2);
+});
+
+test("裏の通知のあとに別のトラックを消すと、前の取り消しは終わる", async ({ page }) => {
+  await load(page, [makeTone("nxA.wav", 440, 6), makeTone("nxB.wav", 550), makeTone("nxC.wav", 660)]);
+  await page.getByRole("button", { name: "nxA の移調・テンポ", exact: true }).click();
+  await clickTogether(
+    page,
+    page.getByTestId("stretch-tempo-0.5"),
+    page.getByRole("button", { name: "nxB を削除", exact: true }),
+  );
+  await expect(page.getByTestId("log")).toContainText("nxA — テンポ 0.5x", { timeout: 30_000 });
+  await expect(undoButton(page)).toBeVisible();
+
+  /* 2回目の削除は1件目を置き換える（#159）。戻るのは nxC だけ。 */
+  await page.getByRole("button", { name: "nxC を削除", exact: true }).click();
+  await expect(page.getByRole("button", { name: "nxC の削除を元に戻す" })).toBeVisible();
+  await expect(undoNote(page)).toHaveCount(0);
+  await page.keyboard.press("Control+z");
+  await expect(heads(page)).toHaveCount(2);
+  await expect(head(page, 1)).toContainText("nxC");
+  await page.keyboard.press("Control+z");
+  await expect(heads(page)).toHaveCount(2);
+  await expect(page.getByRole("button", { name: "nxB を削除", exact: true })).toHaveCount(0);
 });

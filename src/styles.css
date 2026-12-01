@@ -528,3 +528,5 @@ input[type=range]::-moz-range-thumb{
   background:var(--lane-alt); font-size:11px; color:var(--text);
 }
 .log-undo:hover{border-color:var(--accent)}
+/* 裏の処理の通知の脇に残す削除の通知（#192）。本文と区別できるよう控えめに。 */
+.log-undo-note{margin-left:10px; color:var(--text-dim)}

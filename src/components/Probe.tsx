@@ -46,7 +46,14 @@ export function Probe({ snap }: { snap: Snapshot }) {
           role="status" は暗黙で aria-live="polite"。 */}
       <div className="log" role="status" data-testid="log" ref={log}>
         {snap.message}
-        {/* 削除の通知にだけ添える取り消し（#159）。Ctrl+Z / Cmd+Z でも同じ。 */}
+        {/* 削除の通知にだけ添える取り消し（#159）。Ctrl+Z / Cmd+Z でも同じ。
+            裏の処理の通知が後から来ても取り消しは続くので、削除の通知を脇に
+            残して、ボタンが何を戻すのかを示す（#192）。 */}
+        {snap.undoNote !== null && (
+          <span className="log-undo-note" data-testid="log-undo-note">
+            {snap.undoNote}
+          </span>
+        )}
         {snap.restorable !== null && (
           <button
             className="log-undo"

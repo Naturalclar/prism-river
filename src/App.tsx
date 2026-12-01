@@ -208,6 +208,8 @@ export default function App() {
         engine.notify(
           `自動保存できませんでした: ${err instanceof Error ? err.message : String(err)}。` +
             "「プロジェクトを保存」で手動保存を試すか、不要なトラックを減らしてください。",
+          /* 編集の後に裏で走る保存の失敗。削除の取り消しは終えない（#192）。 */
+          "background",
         );
       }
     };
