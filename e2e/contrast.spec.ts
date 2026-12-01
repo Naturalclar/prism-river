@@ -39,6 +39,12 @@ const TARGETS = [
   ".roll-key",
   ".cell dt", // テレメトリの見出し
   ".clip .tag", // クリップ名（地の色を敷いたチップ・#157）
+  /* トラック色・バス色だった文字（#156）。色は縦線・丸で示し、文字は --text。 */
+  ".fxpanel:not(.stretchpanel) .fx-top b", // パネル見出しのトラック名
+  ".stretchpanel .fx-top b",
+  ".drumpanel .fx-top b",
+  ".rollpanel .fx-top b",
+  ".buspot span", // Deck のバス名 弦 / 管 / 鍵盤
 ];
 
 type RGBA = [number, number, number, number];
@@ -79,7 +85,7 @@ function contrast(color: string, layers: string[]) {
 }
 
 /** 各要素の文字色・大きさと、不透明な背景に当たるまでの祖先の背景色を集める。 */
-function collect(page: Page) {
+function collect(page: Page, sels: string[] = TARGETS) {
   return page.evaluate((targets) => {
     const rows: { sel: string; text: string; fontPx: number; color: string; layers: string[] }[] = [];
     for (const sel of targets) {
@@ -99,7 +105,7 @@ function collect(page: Page) {
       }
     }
     return rows;
-  }, TARGETS);
+  }, sels);
 }
 
 for (const scheme of ["dark", "light"] as const) {
@@ -151,6 +157,82 @@ for (const scheme of ["dark", "light"] as const) {
       const px = Number(c.font.match(/([\d.]+)px/)?.[1] ?? 0);
       expect(px, `ルーラーの font: ${c.font}`).toBeGreaterThanOrEqual(MIN_FONT_PX);
       expect(contrast(c.fill, [panel]), `ルーラーの色 ${c.fill} on ${panel}`).toBeGreaterThanOrEqual(MIN_CONTRAST);
+    }
+  });
+}
+
+/* 裏の処理の通知の前に残す削除の通知と「元に戻す」（#192）。ログの文（--text-dim）と
+   見分けが付くこと（色が違う）と、#155 と同じ 4.5:1・11px の基準。削除の通知は
+   書き出しの最中に消したときにだけ出るので、上のテストとは別に組む。 */
+for (const scheme of ["dark", "light"] as const) {
+  test(`取り消しに添える削除の通知が、ログの文と見分けられ 4.5:1 以上で読める（${scheme}・#192）`, async ({ page }) => {
+    await page.emulateMedia({ colorScheme: scheme });
+    await load(page, [makeTone("noteA.wav", 440, 2), makeTone("noteB.wav", 550, 2)]);
+    const exp = await page.getByRole("button", { name: "ミックスを書き出す", exact: true }).elementHandle();
+    const del = await page.getByRole("button", { name: "noteB を削除", exact: true }).elementHandle();
+    if (!exp || !del) throw new Error("button not found");
+    /* 書き出しのレンダーが返る前に消す（同じタスクで続けて押す）。 */
+    await page.evaluate(([x, y]) => {
+      (x as HTMLElement).click();
+      (y as HTMLElement).click();
+    }, [exp, del] as const);
+    await expect(page.getByTestId("log")).toContainText("書き出しました");
+    await expect(page.getByTestId("log-undo-note")).toBeVisible();
+
+    const sels = [".log-undo-note", ".log-undo"];
+    const rows = await collect(page, sels);
+    for (const sel of sels) expect(rows.some((r) => r.sel === sel), `${sel} が見つからない`).toBe(true);
+    for (const r of rows) {
+      expect(contrast(r.color, r.layers), `${r.sel} のコントラスト`).toBeGreaterThanOrEqual(MIN_CONTRAST);
+      expect(r.fontPx, `${r.sel} の文字の大きさ`).toBeGreaterThanOrEqual(MIN_FONT_PX);
+    }
+    const [note, message] = await page.evaluate(() => [
+      getComputedStyle(document.querySelector(".log-undo-note") as Element).color,
+      getComputedStyle(document.querySelector(".log") as Element).color,
+    ]);
+    expect(note, "削除の通知の色がログの文と同じ").not.toBe(message);
+  });
+}
+
+/** #RRGGBB を getComputedStyle の rgb() 表記に。 */
+const hex = (s: string) => `rgb(${[1, 3, 5].map((i) => parseInt(s.slice(i, i + 2), 16)).join(", ")})`;
+
+/* トラック色・バス色を文字色から外しても、色の手がかりは残っていること（#156）。
+   パネル見出しはトラック名の左の縦線、Deck のバス名は名前の前の丸に、それぞれの色がそのまま出る。 */
+for (const scheme of ["dark", "light"] as const) {
+  test(`パネル見出しとバス名にトラック色・バス色の印が残る（${scheme}・#156）`, async ({ page }) => {
+    await page.emulateMedia({ colorScheme: scheme });
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto("/");
+    await load(page, [makeTone("a.wav", 150, 2)]);
+    await page.getByRole("button", { name: "a のエフェクト", exact: true }).evaluate((b) => (b as HTMLElement).click());
+    await expect(page.getByTestId("fxpanel")).toBeVisible();
+
+    const marks = await page.evaluate(() => {
+      const b = document.querySelector(".fxpanel .fx-top b") as HTMLElement;
+      const head = document.querySelector("[data-testid=track-head]") as HTMLElement;
+      /* --tc はトラックヘッダの左の帯と同じ色。計算値どうしで比べるため、同じ色を border に通して正規化する。 */
+      const probe = document.createElement("i");
+      probe.style.borderLeft = `1px solid ${getComputedStyle(head).getPropertyValue("--tc")}`;
+      document.body.append(probe);
+      const trackColor = getComputedStyle(probe).borderLeftColor;
+      probe.remove();
+      const cs = getComputedStyle(b);
+      return {
+        bar: { color: cs.borderLeftColor, width: parseFloat(cs.borderLeftWidth), trackColor },
+        dots: Array.from(document.querySelectorAll(".buspot span")).map((s) => ({
+          bg: getComputedStyle(s, "::before").backgroundColor,
+          w: parseFloat(getComputedStyle(s, "::before").width),
+          bc: (s as HTMLElement).style.getPropertyValue("--bc"),
+        })),
+      };
+    });
+    expect(marks.bar.width, "見出しの縦線の幅").toBeGreaterThanOrEqual(2);
+    expect(marks.bar.color, "見出しの縦線がトラック色").toBe(marks.bar.trackColor);
+    expect(marks.dots).toHaveLength(3);
+    for (const d of marks.dots) {
+      expect(d.w, "バスの丸の大きさ").toBeGreaterThanOrEqual(4);
+      expect(d.bg, "バスの丸がバス色").toBe(hex(d.bc));
     }
   });
 }
@@ -324,5 +406,83 @@ for (const scheme of ["dark", "light"] as const) {
 
     expect(seen.size).toBe(12);
     expect([...new Set(bad)], "塗りの上で 4.5:1 未満の文字").toEqual([]);
+  });
+}
+
+/* ── ドロップのオーバーレイ（#201）──────────────────────────────────────
+   ファイルをドラッグしたときの「ドロップして読み込む」（.catch）は 19px・太さ 400 なので
+   大きい文字には当たらず、基準は 4.5:1。.catch は .stage 全面に重なる兄弟要素で、
+   祖先をたどっても実際に後ろに見えるもの（レーン / ヘッダ / 地の色）は出てこない。
+   そこで文字の上の数点で、.catch を除いた elementsFromPoint の一番手前から祖先へ背景を集め、
+   その手前に .catch 自身の半透明の塗り（--accent-soft）を重ねた色を実効背景とする。 */
+
+/** .stage に dragenter を1回送ってオーバーレイを出す（App.tsx はファイルの有無を見ず深さで数える）。 */
+async function showDropOverlay(page: Page) {
+  await page.locator(".stage").evaluate((stage) => {
+    const dt = new DataTransfer();
+    dt.items.add(new File([new Uint8Array(8)], "x.wav", { type: "audio/wav" }));
+    stage.dispatchEvent(new DragEvent("dragenter", { bubbles: true, cancelable: true, dataTransfer: dt }));
+  });
+  await expect(page.locator(".stage")).toHaveClass(/armed/);
+  await expect(page.locator(".catch")).toBeVisible();
+}
+
+/** 文字の左端・中央・右端（縦は中央）それぞれで、文字色と手前から奥への背景の層。 */
+function dropOverlaySamples(page: Page) {
+  return page.locator(".catch").evaluate((cat) => {
+    const range = document.createRange();
+    range.selectNodeContents(cat);
+    const r = range.getBoundingClientRect();
+    const own = getComputedStyle(cat).backgroundColor;
+    const y = r.top + r.height / 2;
+    return [0.05, 0.5, 0.95].map((f) => {
+      const x = r.left + r.width * f;
+      const under = document.elementsFromPoint(x, y).find((e) => e !== cat && !cat.contains(e));
+      const layers = [own];
+      for (let e: Element | null = under ?? null; e; e = e.parentElement) {
+        const bg = getComputedStyle(e).backgroundColor;
+        if (bg === "rgba(0, 0, 0, 0)" || bg === "transparent") continue;
+        layers.push(bg);
+        if (bg.startsWith("rgb(")) break;
+      }
+      return {
+        at: `${Math.round(f * 100)}% の位置（下は .${under?.className.toString().split(" ")[0] ?? "?"}）`,
+        fontPx: parseFloat(getComputedStyle(cat).fontSize),
+        weight: Number(getComputedStyle(cat).fontWeight),
+        color: getComputedStyle(cat).color,
+        layers,
+      };
+    });
+  });
+}
+
+for (const scheme of ["dark", "light"] as const) {
+  test(`ドロップのオーバーレイの文字が 4.5:1 以上で読める（${scheme}・#201）`, async ({ page }) => {
+    await page.emulateMedia({ colorScheme: scheme });
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto("/");
+
+    const bad: string[] = [];
+    const measure = async (where: string) => {
+      await showDropOverlay(page);
+      const rows = await dropOverlaySamples(page);
+      expect(rows).toHaveLength(3);
+      for (const r of rows) {
+        /* 大きい文字（24px 以上か 18.66px 以上の太字）なら 3:1 でよいが、今は当たらない前提で 4.5 を見る。 */
+        expect(r.fontPx >= 24 || (r.fontPx >= 18.66 && r.weight >= 700), "大きい文字の扱いになっている").toBe(false);
+        const ratio = contrast(r.color, r.layers);
+        if (ratio < MIN_CONTRAST) bad.push(`${where} ${r.at} ${r.color} on ${r.layers.join(" / ")} ${ratio.toFixed(2)}:1`);
+      }
+      /* 片付け: dragleave で深さを 0 に戻す。 */
+      await page.locator(".stage").evaluate((s) => s.dispatchEvent(new DragEvent("dragleave", { bubbles: true })));
+      await expect(page.locator(".stage")).not.toHaveClass(/armed/);
+    };
+
+    /* トラックの無い所（地の色）と、レーンの上（トラックを並べて文字の下までレーンで埋める）。 */
+    await measure("トラックなし");
+    await load(page, Array.from({ length: 8 }, (_, i) => makeTone(`t${i}.wav`, 150 + 50 * i, 1)));
+    await measure("レーンの上");
+
+    expect(bad, "オーバーレイの文字が 4.5:1 未満").toEqual([]);
   });
 }

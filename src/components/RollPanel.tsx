@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type CSSProperties } from "react";
 import { engine } from "../audio/instance";
 import type { Snapshot } from "../audio/engine";
 import { BARS_MAX, BARS_MIN, BPM_MAX, BPM_MIN } from "../lib/grid";
@@ -35,7 +35,7 @@ export function RollPanel({ snap }: { snap: Snapshot }) {
   return (
     <div className="rollpanel" data-testid="rollpanel">
       <div className="fx-top">
-        <b style={{ color: t.color }}>{t.name}</b>
+        <b style={{ "--tc": t.color } as CSSProperties}>{t.name}</b>
         <span>Piano roll</span>
         <button
           className="tog"
