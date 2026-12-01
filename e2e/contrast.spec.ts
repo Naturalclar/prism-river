@@ -153,3 +153,36 @@ for (const scheme of ["dark", "light"] as const) {
     }
   });
 }
+
+/* 11px にしたことで、長いトラック名のときに新しく折り返さないこと（#155 のレビュー）。
+   FX パネルの見出しの注記が3行に折れてパネルが伸びる／クリップ名が2行に折れて波形に載る、の2件。 */
+const LONG = "Lead Vocal - Final Take (comped) v3";
+/** main（11px 化の前）で同じ名前のときの FX パネルの高さ。これより伸ばさない。 */
+const FX_PANEL_MAX_H = 315;
+
+for (const [w, h] of [
+  [1440, 900],
+  [390, 844],
+] as const) {
+  test(`長いトラック名でも FX パネルの見出しとクリップ名が1行に収まる（${w}×${h}・#155）`, async ({ page }) => {
+    await page.setViewportSize({ width: w, height: h });
+    await load(page, [makeTone(`${LONG}.wav`, 220, 3)]);
+    await page
+      .getByRole("button", { name: `${LONG} のエフェクト`, exact: true })
+      .evaluate((b) => (b as HTMLElement).click());
+    const panel = page.getByTestId("fxpanel");
+    await expect(panel).toBeVisible();
+
+    /* 1行＝高さが line-height 以下。全部集めてから soft で見て、どれが折れたか一度に分かるようにする。 */
+    const boxes = await page.evaluate(() =>
+      Array.from(document.querySelectorAll(".fxpanel .fx-top span, .clip .tag")).map((el) => ({
+        what: `${el.classList.contains("tag") ? "クリップ名" : "FX 見出し"}「${el.textContent}」`,
+        h: el.getBoundingClientRect().height,
+        lh: parseFloat(getComputedStyle(el).lineHeight),
+      })),
+    );
+    expect(boxes.filter((b) => b.what.startsWith("クリップ名"))).toHaveLength(1);
+    for (const b of boxes) expect.soft(b.h, `${b.what} が1行（${b.lh}px）を超える`).toBeLessThanOrEqual(b.lh + 1);
+    expect.soft((await panel.boundingBox())?.height ?? Infinity, "FX パネルの高さ").toBeLessThanOrEqual(FX_PANEL_MAX_H);
+  });
+}
