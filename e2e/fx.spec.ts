@@ -94,3 +94,62 @@ test("roomの末尾、バス、再読み込み後のPCMが一致する", async (
   await expect(page.getByTestId("fx-room")).toHaveValue("1");
   expect(readFileSync(await mix()).equals(readFileSync(wet))).toBe(true);
 });
+
+/* FX パネルの A/B 比較・音程表示のボタンが素の文字にならないこと（#153）。
+   無効は薄く not-allowed、押下中の側（aria-pressed="true"）だけ塗りが変わる。 */
+test("FX パネルのボタンは無効・有効と、比較中の A / B を見分けられる（#153）", async ({ page }) => {
+  await load(page, [makeTone("ab.wav", 220, 4)]);
+  await page.getByRole("button", { name: /のエフェクト$/ }).click();
+  const panel = page.getByTestId("fxpanel");
+  const style = (name: string | RegExp) => panel.getByRole("button", { name }).evaluate((el) => {
+    const s = getComputedStyle(el);
+    return { opacity: Number(s.opacity), cursor: s.cursor, background: s.backgroundColor, border: s.borderTopStyle };
+  });
+
+  const looksDisabled = async (name: RegExp) => {
+    await expect(panel.getByRole("button", { name })).toBeDisabled();
+    const s = await style(name);
+    expect(s.opacity).toBeLessThan(0.6);
+    expect(s.cursor).toBe("not-allowed");
+    expect(s.border).not.toBe("none");
+  };
+  const looksEnabled = async (name: RegExp) => {
+    await expect(panel.getByRole("button", { name })).toBeEnabled();
+    const s = await style(name);
+    expect(s.opacity).toBe(1);
+    expect(s.cursor).toBe("pointer");
+  };
+
+  /* 範囲が無いうちは2つとも無効で、見た目にも無効と分かる。 */
+  await looksDisabled(/A.B比較には/);
+  await looksDisabled(/選択トラックの音程を表示/);
+
+  /* ルーラーで 1〜3 秒を選ぶと有効になり、見た目も戻る。 */
+  const ruler = await page.getByTestId("ruler").boundingBox();
+  if (!ruler) throw new Error("ruler not found");
+  await page.mouse.move(ruler.x + 70, ruler.y + ruler.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(ruler.x + 210, ruler.y + ruler.height / 2, { steps: 8 });
+  await page.mouse.up();
+  await looksEnabled(/FXをA.B比較/);
+  await looksEnabled(/選択トラックの音程を表示/);
+
+  /* 比較中は、押下中の A だけ背景が変わる。B に切り替えると入れ替わる。 */
+  await panel.getByRole("button", { name: /FXをA.B比較/ }).click();
+  const a = panel.getByRole("button", { name: "A: FXなし" });
+  const b = panel.getByRole("button", { name: "B: FXあり" });
+  await expect(a).toHaveAttribute("aria-pressed", "true");
+  await expect(a).toBeEnabled();
+  const pressedA = (await style("A: FXなし")).background;
+  const idleB = (await style("B: FXあり")).background;
+  expect(pressedA).not.toBe(idleB);
+  await b.click();
+  await expect(b).toHaveAttribute("aria-pressed", "true");
+  expect((await style("B: FXあり")).background).toBe(pressedA);
+  expect((await style("A: FXなし")).background).toBe(idleB);
+  expect((await style("比較を停止")).border).not.toBe("none");
+
+  /* 同じ取りこぼしを防ぐため、パネル内に class の無いボタンが無いことも見る。 */
+  expect(await panel.locator("button:not([class])").count()).toBe(0);
+  await panel.getByRole("button", { name: "比較を停止" }).click();
+});

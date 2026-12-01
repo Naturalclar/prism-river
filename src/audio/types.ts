@@ -5,6 +5,7 @@ import type { RollPattern } from "../lib/pianoroll";
 import type { BusId, BusVols } from "../lib/store";
 import type { LoopRange } from "../lib/loop";
 import type { StretchParams } from "../lib/stretch";
+import type { TakeHost } from "../lib/takes";
 
 /* 先頭3色は騒霊三姉妹。弦=ルナサ / 管=メルラン / 鍵盤=リリカ。
    4本目以降は同系統から外して、隣り合うトラックが混ざらないようにする。 */
@@ -34,26 +35,68 @@ export const defaultFx = (): TrackFx => ({
   comp: { on: false, threshold: -24, ratio: 4, attack: 0.003, release: 0.25 },
 });
 
-export type Track = {
-  id: string;
-  name: string;
+/**
+ * テイクごとに持つもの（#162）。1本のトラックは音声をいくつも持てて、そのうち
+ * 1つだけを鳴らす。使っているテイクのぶんは `Track` 直下にそのまま展開して
+ * あり、使っていないテイクが `Track.takes` に退避している（`lib/takes.ts`）。
+ *
+ * 録音中の仮クリップ（`lib/rectake.ts` の `RecTake`）とは別物。
+ */
+export type Take = {
   /** 元ファイル名（拡張子つき）と、その中身。保存（#18）でそのまま書く。 */
   srcName: string;
   srcBytes: Blob;
+  buf: AudioBuffer;
+  /**
+   * ストレッチ前の元バッファ（#25）。等倍のあいだは `buf` と同じ実体を指すので
+   * メモリは増えない。比率を変えるときは必ずここからかけ直す——かかった音に
+   * 重ねがけすると戻せなくなるうえ、回数ぶん音が痩せる。
+   *
+   * 退避中のテイクは、トラックの `stretch` が変わると等倍（`buf === rawBuf`）へ
+   * 戻しておき、次に使うときに掛け直す（`Engine.selectTake`）。
+   */
+  rawBuf: AudioBuffer;
+  offset: number;
+  /** バッファ内のトリム範囲（秒）。非破壊で、再生時に範囲指定するだけ。 */
+  trimStart: number;
+  trimEnd: number;
+  /** フェードの長さ（秒、クリップ実効長基準）。0 で無効。 */
+  fadeIn: number;
+  fadeOut: number;
+  decodeMs: number;
+  peaks: Peaks | null;
+};
+
+/**
+ * `Take` のキー。切り替えで入れ替えるのはこれだけ（音量や FX は動かさない）。
+ * `Record<keyof Take, …>` から作るので、`Take` にフィールドを足して
+ * ここに書き忘れると型エラーになる（入れ替え漏れは音では気づけない）。
+ */
+const TAKE_SHAPE: Record<keyof Take, true> = {
+  srcName: true,
+  srcBytes: true,
+  buf: true,
+  rawBuf: true,
+  offset: true,
+  trimStart: true,
+  trimEnd: true,
+  fadeIn: true,
+  fadeOut: true,
+  decodeMs: true,
+  peaks: true,
+};
+export const TAKE_KEYS = Object.keys(TAKE_SHAPE) as (keyof Take)[];
+
+export type Track = TakeHost<Take> & {
+  id: string;
+  name: string;
   /** MIDI 由来なら元のチャンネル、そうでなければ null（#46）。 */
   midiChannel: number | null;
   /** アプリ内で作ったドラムパターン（#54）。生成トラックはこれが音の正本。 */
   drums: DrumPattern | null;
   /** ピアノロールで打ち込んだノート（#55）。同じく生成トラックの正本。 */
   roll: RollPattern | null;
-  buf: AudioBuffer;
-  /**
-   * ストレッチ前の元バッファ（#25）。等倍のあいだは `buf` と同じ実体を指すので
-   * メモリは増えない。比率を変えるときは必ずここからかけ直す——かかった音に
-   * 重ねがけすると戻せなくなるうえ、回数ぶん音が痩せる。
-   */
-  rawBuf: AudioBuffer;
-  /** タイムストレッチ / ピッチシフトの設定（#25）。null は等倍。 */
+  /** タイムストレッチ / ピッチシフトの設定（#25）。null は等倍。テイク間で共通。 */
   stretch: StretchParams | null;
   gain: GainNode;
   pan: StereoPannerNode;
@@ -62,13 +105,6 @@ export type Track = {
   panv: number;
   mute: boolean;
   solo: boolean;
-  offset: number;
-  /** バッファ内のトリム範囲（秒）。非破壊で、再生時に範囲指定するだけ。 */
-  trimStart: number;
-  trimEnd: number;
-  /** フェードの長さ（秒、クリップ実効長基準）。0 で無効。 */
-  fadeIn: number;
-  fadeOut: number;
   /** 再生セッションごとに作るフェード用 GainNode。停止時に外す。 */
   fade: GainNode | null;
   /** 割り当てバス。null は Master 直結（既定）。 */
@@ -81,8 +117,6 @@ export type Track = {
   fxComp: DynamicsCompressorNode;
   roomSend: ReturnType<typeof connectRoom> | null;
   color: string;
-  decodeMs: number;
-  peaks: Peaks | null;
 };
 
 /** React に渡す読み取り専用の姿。AudioNode は含めない。 */
@@ -116,6 +150,10 @@ export type TrackView = {
   drums: DrumPattern | null;
   /** 打ち込みトラックならそのノート列。ピアノロールの表示元（#55）。 */
   roll: RollPattern | null;
+  /** テイクの数（#162）。録り直していないトラックは 1。 */
+  takeCount: number;
+  /** いま使っているテイクの番号（0 始まり）。 */
+  takeIndex: number;
 };
 
 export type Telemetry = {
