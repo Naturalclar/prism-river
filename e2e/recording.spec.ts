@@ -90,7 +90,9 @@ test("停止中に録音を始めると再生も始まり、録音を止める�
      これが抜けると、位置は 0秒 のまま中身だけが 60ms 遅れる。 */
   await expect
     .poll(async () => (await savedProject(page))?.tracks[1]?.trimStart, { timeout: 10_000 })
-    .toBeCloseTo(0.06, 2);
+    .toBeGreaterThan(0.055);
+  /* 予約は 60ms 先。録音はその少し前から回っているので、僅かに長くなりうる。 */
+  expect((await savedProject(page))?.tracks[1]?.trimStart).toBeLessThan(0.1);
   expect((await savedProject(page))?.tracks[1]?.offset).toBe(0);
 });
 
@@ -142,6 +144,39 @@ test("マイクの許可待ちの間に停止を押すと、録音も再生も�
   await expect(page.getByTestId("clock-pos")).toHaveText("00:00.00");
   await expect(page.getByTestId("track-head")).toHaveCount(1);
   await expect(page.getByTestId("rec-clip")).toHaveCount(0);
+});
+
+/* #147: 試聴は再生を止めて鳴る。その状態で録音を止めたとき、試聴の音だけが
+   残らない。停止後のデコードを保留して、トラックが増える前の状態を見る
+   （トラックが増えるとレンダー結果ごと捨てられ、試聴ボタン自体が消える）。 */
+test("録音を止めると、鳴っていたレンダーの試聴も止まる", async ({ page }) => {
+  await load(page, [makeTone("base.wav", 440, 30)]);
+  const download = page.waitForEvent("download");
+  await page.getByRole("button", { name: "ミックスを書き出す", exact: true }).click();
+  await download;
+  await expect(page.getByRole("button", { name: "レンダーを試聴" })).toBeVisible({ timeout: 15_000 });
+
+  await page.getByRole("button", { name: "マイクから録音", exact: true }).click();
+  await expect(page.getByTestId("log")).toContainText("録音中");
+  await page.getByRole("button", { name: "レンダーを試聴" }).click();
+  await expect(page.getByRole("button", { name: "試聴を止める" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "録音を停止", exact: true })).toBeVisible();
+  await page.waitForTimeout(500);
+
+  await page.evaluate(() => {
+    const decode = AudioContext.prototype.decodeAudioData;
+    AudioContext.prototype.decodeAudioData = async function (bytes) {
+      AudioContext.prototype.decodeAudioData = decode;
+      await new Promise<void>((resolve) => window.addEventListener("finish-take", () => resolve(), { once: true }));
+      return decode.call(this, bytes);
+    };
+  });
+  await page.getByRole("button", { name: "録音を停止", exact: true }).click();
+  await expect(page.getByRole("button", { name: "レンダーを試聴" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "試聴を止める" })).toHaveCount(0);
+
+  await page.evaluate(() => window.dispatchEvent(new Event("finish-take")));
+  await expect(page.getByTestId("track-head")).toHaveCount(2, { timeout: 10_000 });
 });
 
 /* #147: 鳴らすものが残っていない位置では、録音だけが始まる。 */
@@ -413,12 +448,25 @@ for (const failFirst of [false, true]) {
     await mic.click();
     await expect(ghost).toHaveCSS("left", "210px");
     await expect.poll(width).toBeGreaterThan(15);
+    /* 録音中の再生を組み直すと、再生だけが予約ぶん遅れて、回っているテイクが
+       聴いている音からずれる（#147）。前のテイクが現れても、ソースを張り直さない。 */
+    await page.evaluate(() => {
+      const start = AudioBufferSourceNode.prototype.start;
+      document.documentElement.dataset.sourceStarts = "0";
+      AudioBufferSourceNode.prototype.start = function (...args) {
+        const el = document.documentElement;
+        el.dataset.sourceStarts = String(Number(el.dataset.sourceStarts) + 1);
+        return start.apply(this, args);
+      };
+    });
     await page.evaluate(() => window.dispatchEvent(new Event("finish-take")));
     if (failFirst) {
       await expect(page.getByTestId("log")).toContainText("デコードできませんでした");
     } else {
       await expect(page.getByTestId("clip").nth(1)).toHaveCSS("left", "70px");
     }
+    await expect(page.getByRole("button", { name: "一時停止", exact: true })).toBeVisible();
+    await expect(page.locator("html")).toHaveAttribute("data-source-starts", "0");
     await expect(ghost).toBeVisible();
     expect(await amplitude()).toBe(0);
     const before = await width();

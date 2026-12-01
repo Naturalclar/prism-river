@@ -145,6 +145,8 @@ export class Engine {
   private openingMic = false;
   /** マイクの許可待ちの間に 停止 が押された（録音を始めずに取り消す）。 */
   private micCancelled = false;
+  /** 録音中だったので見送った再生の組み直しがある（finishRecording 参照）。 */
+  private rebuildDeferred = false;
   private recRaf = 0;
   private recCount = 0;
   /** 録音中の仮クリップ（#63）。本物に差し替わるまでのあいだだけ持つ。 */
@@ -1186,6 +1188,7 @@ export class Engine {
     this.cancelComparison();
     this.stopAudition();
     if (this.playing) this.halt();
+    else this.emit();
   }
 
   /**
@@ -1206,6 +1209,7 @@ export class Engine {
     this.take = null;
     this.openingMic = false;
     this.micCancelled = false;
+    this.rebuildDeferred = false;
     this.midiIn?.close();
     this.midiIn = null;
     this.openingMidi = false;
@@ -1223,9 +1227,12 @@ export class Engine {
     this.micCancelled = false;
     this.say("マイクを準備しています …");
     let res;
+    /* 停止イベントは遅れて届く。取り消して捨てたセッションのものが、その後に
+       始まった別の録音を終わらせないよう、いま回っているセッションか確かめる。 */
+    let session: RecSession | null = null;
     try {
       res = await openMic(this.audio(), () => {
-        if (generation === this.projectGeneration) void this.finishRecording();
+        if (generation === this.projectGeneration && this.rec === session) void this.finishRecording();
       });
     } catch (err) {
       res = { error: `録音を開始できませんでした: ${err instanceof Error ? err.message : String(err)}` };
@@ -1247,7 +1254,7 @@ export class Engine {
       this.emit();
       return;
     }
-    this.rec = res.rec;
+    this.rec = session = res.rec;
     /* 「● を押した時刻」ではなく「実際に録り始めた時刻」を採る。openMic は
        getUserMedia の許可待ちで止まることがあり、その間も再生は進むので、
        押した時刻を使うと許可にかかった秒数ぶん手前にクリップが落ちる。
@@ -1257,16 +1264,22 @@ export class Engine {
        伴奏が鳴らないと入りのタイミングが取れず、録音と再生を別々に始めると
        クリップがずれる。許可待ちの間に進めないよう、録り始めたここで始める。
        鳴らすものが無い（トラックが無い・位置が末尾）なら録音だけにする。 */
+    /* 時計は play() の前に一度だけ読む。play() はトラックの本数ぶん同期で
+       仕事をし、その間もオーディオ時計は進むので、後から読むと予約までの
+       残りを短く見積もって、そのぶんクリップが遅れる。 */
+    const t0 = this.audio().currentTime;
     if (!this.playing && this.seekAt < this.total() - 0.001) this.play();
     /* 録れている範囲をその場で見せる（#63）。位置は録り始めた所＝本物と同じ。
-       play() は音を少し先の時刻に予約するので、鳴り出すまでの間 now() は
+       play() は音を少し先の時刻に予約するので、鳴り出すまでの間、再生位置は
        seekAt より手前を指す。その間に回り始めた録音の頭は、まだ何も聴こえて
        いない余分なので lead として分け、クリップは鳴り出す位置に置く。 */
-    const now = this.now();
+    const now = this.playing
+      ? Math.min(this.total(), this.seekAt + (t0 - this.startedAt))
+      : this.seekAt;
     const at = this.playing ? Math.max(now, this.seekAt) : now;
     this.take = emptyTake(at, at - now);
     /* 仮クリップの経過は、lead を過ぎた所（＝クリップの頭）から数える。 */
-    this.recT0 = this.audio().currentTime + this.take.lead;
+    this.recT0 = t0 + this.take.lead;
     this.recTick();
     this.say("録音中 … もう一度 ● を押すと、録音と再生を止めてトラックになります。");
   }
@@ -1280,6 +1293,13 @@ export class Engine {
     const name = `録音 ${this.recCount}`;
     this.rec = null;
     cancelAnimationFrame(this.recRaf);
+    /* 前のテイクのために見送った組み直しを、録音が終わったここで行う。● で
+       止めたなら再生も止まっていて何も起きない。デバイス切断などで録音だけが
+       止まったときに、前のテイクのトラックが無音のまま残るのを防ぐ。 */
+    if (this.rebuildDeferred) {
+      this.rebuildDeferred = false;
+      this.rebuildIfPlaying();
+    }
     const blob = collectRecording(rec);
     if (!blob.size) {
       this.take = null;
@@ -1310,8 +1330,9 @@ export class Engine {
          止まったときや、デコード中に再生し直したときはここで拾う。
          ただし次の録音がもう回っているなら組み直さない。組み直すと再生だけが
          予約ぶん遅れて、録音中のテイクが聴いている音からずれる。このトラックは
-         次に再生を始めたときから鳴る。 */
-      if (!this.rec) this.rebuildIfPlaying();
+         このトラックは、その録音が終わるか、次に再生を始めたときから鳴る。 */
+      if (this.rec) this.rebuildDeferred = true;
+      else this.rebuildIfPlaying();
       this.refreshTelemetry();
       this.say(
         `${name} — ${(t.trimEnd - t.trimStart).toFixed(2)}s / ${buf.numberOfChannels}ch / ${buf.sampleRate}Hz / ` +
