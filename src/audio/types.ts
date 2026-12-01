@@ -204,6 +204,8 @@ export type Snapshot = {
   stretchId: string | null;
   telemetry: Telemetry;
   message: string;
+  /** ログの削除通知に「元に戻す」を添えるときの、そのトラック名（#159）。 */
+  restorable: string | null;
   hasRender: boolean;
   auditioning: boolean;
   fxComparison: "preparing" | "A" | "B" | null;
@@ -213,10 +215,11 @@ export type Snapshot = {
   recording: boolean;
   openingMic: boolean;
   /**
-   * 仮クリップのテイク番号。次の録音に切り替わったらキャンバスも作り直す。
+   * 仮クリップの番号（録音の通し番号と、その中の周）。次の録音や、サイクル
+   * 録音の次の周（#166）に切り替わったらキャンバスも作り直す。
    * 幅と振幅は DOM へ直接描く。停止後はデコード完了まで同じ番号を保つ。
    */
-  recTakeId: number | null;
+  recTakeId: string | null;
   /**
    * 仮クリップを出すレーンのトラック（#164）。録り直しならその録音先、
    * 新しいトラックに録っているなら null（末尾に仮のレーンを出す）。

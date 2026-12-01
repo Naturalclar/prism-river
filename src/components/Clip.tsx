@@ -10,6 +10,9 @@ const WAVE_H = LANE_H - CLIP_PAD * 2 - 2;
 /** move＝移動、start / end＝左右端のトリム、fadeIn / fadeOut＝上端のフェード。 */
 type DragMode = "move" | "start" | "end" | "fadeIn" | "fadeOut";
 
+/** 左右のフェードのハンドルが重なったら、長い方（必ず縮められる側）を上にする（#157）。 */
+const front = (fadeIn: number, fadeOut: number) => (fadeIn >= fadeOut ? "l" : "r");
+
 type Drag = {
   id: number;
   x0: number;
@@ -104,14 +107,16 @@ export function Clip({ t, pxPerSec }: { t: TrackView; pxPerSec: number }) {
       const r = engine.fadeTo(t.id, "in", d.fi0 + dx / pxPerSec);
       if (r) {
         const px = r.fadeIn * pxPerSec;
-        if (fadeL.current.handle) fadeL.current.handle.style.left = `${px - 5}px`;
+        fadeL.current.handle?.style.setProperty("--fx", `${px}px`);
+        b.dataset.front = front(r.fadeIn, r.fadeOut);
         if (fadeL.current.shade) fadeL.current.shade.style.width = `${px}px`;
       }
     } else {
       const r = engine.fadeTo(t.id, "out", d.fo0 - dx / pxPerSec);
       if (r) {
         const px = r.fadeOut * pxPerSec;
-        if (fadeR.current.handle) fadeR.current.handle.style.right = `${px - 5}px`;
+        fadeR.current.handle?.style.setProperty("--fx", `${px}px`);
+        b.dataset.front = front(r.fadeIn, r.fadeOut);
         if (fadeR.current.shade) fadeR.current.shade.style.width = `${px}px`;
       }
     }
@@ -142,6 +147,7 @@ export function Clip({ t, pxPerSec }: { t: TrackView; pxPerSec: number }) {
       style={{ "--tc": t.color, left: t.offset * pxPerSec, width: w } as CSSProperties}
       data-testid="clip"
       data-track-id={t.id}
+      data-front={front(fi, fo)}
       onPointerDown={(e) => start(e, "move")}
       onPointerMove={move}
       onPointerUp={up}
@@ -160,23 +166,25 @@ export function Clip({ t, pxPerSec }: { t: TrackView; pxPerSec: number }) {
         ref={(el) => void (fadeR.current.shade = el)}
         style={{ width: fo * pxPerSec }}
       />
+      {/* 上端の帯（--fade-band）はフェード、その下の左右端はトリム。縦に分けて
+          当たり判定を重ねない（#157）。位置と幅は styles.css 側で決める。 */}
       <div className="grip l" data-testid="grip-l" onPointerDown={(e) => start(e, "start")} />
       <div className="grip r" data-testid="grip-r" onPointerDown={(e) => start(e, "end")} />
       <div
         className="fade-handle l"
         data-testid="fade-l"
         ref={(el) => void (fadeL.current.handle = el)}
-        style={{ left: fi * pxPerSec - 5 }}
+        style={{ "--fx": `${fi * pxPerSec}px` } as CSSProperties}
         onPointerDown={(e) => start(e, "fadeIn")}
       />
       <div
         className="fade-handle r"
         data-testid="fade-r"
         ref={(el) => void (fadeR.current.handle = el)}
-        style={{ right: fo * pxPerSec - 5 }}
+        style={{ "--fx": `${fo * pxPerSec}px` } as CSSProperties}
         onPointerDown={(e) => start(e, "fadeOut")}
       />
-      <div className="tag">{t.name}</div>
+      <div className="tag" data-testid="clip-tag">{t.name}</div>
       {/* テイクが2つ以上あるときだけ出す（#165）。録り直していないトラックには
           何も足さない。押すと一覧が開き、切り替え・削除ができる。 */}
       {t.takeCount > 1 && (

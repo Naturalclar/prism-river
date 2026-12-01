@@ -1,5 +1,17 @@
 import { describe, expect, it } from "vitest";
-import { TAKE_SLICE, emptyTake, growTake, peakOfBytes, takeAmpAt, takeSpan } from "./rectake";
+import {
+  MAX_PASSES,
+  TAKE_SLICE,
+  chosenPass,
+  emptyTake,
+  growTake,
+  passSpans,
+  peakOfBytes,
+  pushPass,
+  takeAmpAt,
+  takeSpan,
+  type RecPass,
+} from "./rectake";
 
 describe("emptyTake", () => {
   it("録り始めた位置を持ち、長さは 0 から始まる", () => {
@@ -93,5 +105,98 @@ describe("peakOfBytes", () => {
 
   it("下側の振れも同じに数える", () => {
     expect(peakOfBytes(new Uint8Array([128, 0]))).toBe(1);
+  });
+});
+
+/* サイクル録音（#166）。区間 2〜4秒 を回しながら録った形で確かめる。
+   0.06秒の予約のあと 2.5秒 から録り始め、4秒で折り返して2周目、3周目へ。 */
+const twoAndABit = (): RecPass[] => [
+  { at: 2.5, from: 0.06, to: 1.56 },
+  { at: 2, from: 1.62, to: 3.62 },
+  { at: 2, from: 3.68, to: null },
+];
+
+describe("passSpans", () => {
+  it("1周だけなら takeSpan と同じ位置になる（サイクルでない録音は変わらない）", () => {
+    const take = emptyTake(3, 0.06);
+    const span = takeSpan(take, 5, 0.05);
+    const [only] = passSpans([{ at: take.at, from: take.lead, to: null }], 5, 0.05);
+    expect(only).toEqual({ offset: span.offset, from: span.trimStart, to: 5, complete: false });
+  });
+
+  it("1周ごとに分かれ、2周目以降は区間の頭に置かれる", () => {
+    expect(passSpans(twoAndABit(), 5.5, 0.05)).toEqual([
+      { offset: 2.5, from: 0.06, to: 1.56, complete: true },
+      { offset: 2, from: 1.62, to: 3.62, complete: true },
+      { offset: 2, from: 3.68, to: 5.5, complete: false },
+    ]);
+  });
+
+  it("折り返しの隙間（再生が止まっていた間）は、どの周にも入らない", () => {
+    const spans = passSpans(twoAndABit(), 5.5, 0.05);
+    expect(spans[1].from - spans[0].to).toBeCloseTo(0.06);
+    expect(spans[2].from - spans[1].to).toBeCloseTo(0.06);
+  });
+
+  it("止めたときに録りかけだった周は、1秒より短ければ捨てる", () => {
+    const spans = passSpans(twoAndABit(), 4.2, 0.05);
+    expect(spans).toHaveLength(2);
+    expect(spans.every((s) => s.complete)).toBe(true);
+  });
+
+  it("録りかけの周しか無ければ、短くても残す（録ったものを空にしない）", () => {
+    expect(passSpans([{ at: 0, from: 0.06, to: null }], 0.4, 0.05)).toHaveLength(1);
+  });
+
+  it("折り返した直後に止めて、次の周に音が残っていなければその周は出さない", () => {
+    const passes: RecPass[] = [
+      { at: 2, from: 0.06, to: 2.06 },
+      { at: 2, from: 2.12, to: null },
+    ];
+    expect(passSpans(passes, 2.1, 0.05)).toEqual([{ offset: 2, from: 0.06, to: 2.06, complete: true }]);
+  });
+
+  it("バッファより先を指す範囲は、バッファの長さで切る", () => {
+    const [span] = passSpans([{ at: 0, from: 0, to: 9 }], 3, 0.05);
+    expect(span.to).toBe(3);
+  });
+});
+
+describe("chosenPass", () => {
+  it("最後まで録り切った周のうち、いちばん新しいものを使う", () => {
+    const spans = passSpans(
+      [
+        { at: 2, from: 0, to: 2 },
+        { at: 2, from: 2.06, to: 4.06 },
+        { at: 2, from: 4.12, to: null },
+      ],
+      6,
+      0.05,
+    );
+    expect(spans).toHaveLength(3);
+    expect(chosenPass(spans)).toBe(1);
+  });
+
+  it("録り切った周が無ければ、最後の周を使う", () => {
+    expect(chosenPass(passSpans([{ at: 0, from: 0, to: null }], 3, 0.05))).toBe(0);
+  });
+});
+
+describe("pushPass", () => {
+  it("前の周を閉じて、次の周を足す", () => {
+    const passes: RecPass[] = [{ at: 2.5, from: 0.06, to: null }];
+    pushPass(passes, 1.56, { at: 2, from: 1.62, to: null });
+    expect(passes).toEqual([
+      { at: 2.5, from: 0.06, to: 1.56 },
+      { at: 2, from: 1.62, to: null },
+    ]);
+  });
+
+  it("上限を超えたら古い周から捨てる", () => {
+    const passes: RecPass[] = [{ at: 0, from: 0, to: null }];
+    for (let i = 1; i <= MAX_PASSES + 3; i++) pushPass(passes, i, { at: 0, from: i + 0.06, to: null });
+    expect(passes).toHaveLength(MAX_PASSES);
+    expect(passes[0].from).toBeCloseTo(4.06);
+    expect(passes[passes.length - 1].to).toBeNull();
   });
 });

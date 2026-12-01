@@ -24,7 +24,17 @@ import {
 } from "../lib/pianoroll";
 import { MP3_KBPS } from "../lib/mp3";
 import { computePeaks, type Peaks } from "../lib/peaks";
-import { emptyTake, growTake, peakOfBytes, takeSpan, type RecTake } from "../lib/rectake";
+import {
+  chosenPass,
+  emptyTake,
+  growTake,
+  passSpans,
+  peakOfBytes,
+  pushPass,
+  takeSpan,
+  type RecPass,
+  type RecTake,
+} from "../lib/rectake";
 import { clampLoop, loopEnd, loopStart, makeLoop, type LoopRange } from "../lib/loop";
 import { SNAP_PX, snapEdge, snapOffset } from "../lib/snap";
 import { isProjectFileName, packProject, PROJECT_FILE_NAME, unpackProject } from "../lib/projectfile";
@@ -106,8 +116,9 @@ function isMidiRecFile(f: { name: string }): boolean {
    録り直しの録音先にできるトラックをこれで見分ける。読み込んだ伴奏を選んだまま
    ● を押しても、その伴奏が録り直しの対象にならないようにするための区別。
    他の生成トラック（ドラム / 打ち込み / MIDI 録音）と同じく名前で見るので、
-   保存形式に手を入れずに、復元後も既存の保存データでも効く。 */
-const REC_SRC = /^録音 \d+\.(webm|ogg|m4a)$/;
+   保存形式に手を入れずに、復元後も既存の保存データでも効く。
+   `録音 3-2.wav` はサイクル録音（#166）で周ごとに切り出したテイク。 */
+const REC_SRC = /^録音 \d+(-\d+)?\.(webm|ogg|m4a|wav)$/;
 
 /** エラー文言の分岐用。音声の取り込みか、動画からの音声取り出しか。 */
 function isVideoFile(f: File): boolean {
@@ -186,6 +197,18 @@ export class Engine {
   /** 録り始めのオーディオ時計。仮クリップの経過はこれとの差で測る（#63）。 */
   private recT0 = 0;
   /**
+   * 録音が回り始めたオーディオ時計（#166）。録音の中の位置（＝デコードした
+   * バッファの中の秒）は、これとの差で測る。`recT0` と違い、周が変わっても動かない。
+   */
+  private recBase = 0;
+  /** 録音中の周（#166）。ループで折り返すたびに増える。普段は1つだけ。 */
+  private recPasses: RecPass[] = [];
+  /**
+   * いま何周目か。`recPasses` は上限を超えると古い周を捨てるので、その長さでは
+   * 数えられない（仮クリップの作り直しとログは、捨てた後も周ごとに進めたい）。
+   */
+  private recPassNo = 1;
+  /**
    * 録り直しの録音先（#164）。録音中だけ持ち、null なら新しいトラックを作る。
    * 録音中、このトラックの前のテイクは鳴らさない（`play()` が飛ばす）。
    */
@@ -244,6 +267,13 @@ export class Engine {
   private webmBusy = false;
   private mp3Busy = false;
   private message = "音声ファイルを読み込むと計測が始まります。";
+  /**
+   * 直前に消したトラック（#159）。Track をノードごと取っておき、戻すときは
+   * 配線だけ組み直す。`message` は削除の通知文で、ログがまだそれを出している
+   * 間だけ取り消せる——「元に戻す」ボタンも Ctrl+Z / Cmd+Z も同じ条件（別の文に
+   * 変わった後だと、何を戻すのか分からない）。替わった時点で `say()` が空にする。
+   */
+  private trash: { track: Track; index: number; stretchGen: number; message: string } | null = null;
   private telemetry: Telemetry = {
     sampleRate: "—",
     latency: "—",
@@ -336,6 +366,7 @@ export class Engine {
       stretchId: this.stretchId,
       telemetry: this.telemetry,
       message: this.message,
+      restorable: this.trash ? this.trash.track.name : null,
       hasRender: this.lastRender !== null,
       auditioning: this.auditionSrc !== null,
       fxComparison: this.listeningPlan === null ? this.compare : null,
@@ -343,7 +374,7 @@ export class Engine {
       exporting: this.exporting,
       recording: this.rec !== null,
       openingMic: this.openingMic,
-      recTakeId: this.take ? this.recCount : null,
+      recTakeId: this.take ? `${this.recCount}-${this.recPassNo}` : null,
       recTrackId: this.take ? this.recLane : null,
       recInto: (this.rec ? this.recTarget : this.retakeTarget())?.name ?? null,
       midiRecording: this.midiIn !== null,
@@ -354,6 +385,10 @@ export class Engine {
   }
 
   private say(m: string): void {
+    /* 削除の通知が別の文に替わったら、取り消しの申し出も終わり（#159）。
+       ボタンだけ消えて Ctrl+Z が何分も後に効くと、汎用のアンドゥと思って押した
+       ときに前に消したトラックが急に戻ってくる。取っておいた Track もここで放す。 */
+    if (this.trash && m !== this.trash.message) this.trash = null;
     this.message = m;
     this.emit();
   }
@@ -749,9 +784,70 @@ export class Engine {
     this.touched();
   }
 
+  /**
+   * ユーザー操作での削除（✕ / 右クリックの「削除」/ Delete キー）。消したトラックは
+   * 直前の1件だけ取っておき、ログの「元に戻す」か Ctrl+Z / Cmd+Z で戻せる（#159）。
+   * 確認ダイアログにしなかったのは、毎回出ると操作の流れが止まるため。
+   */
   remove(id: string): void {
     const t = this.find(id);
     if (!t) return;
+    const index = this.tracks.indexOf(t);
+    /* ストレッチの世代は detach で消えるので先に控える（戻すときに進める）。 */
+    const stretchGen = this.stretchGen.get(id) ?? 0;
+    this.detach(t);
+    /* 2回目の削除は1件目を置き換える。汎用の多段アンドゥはこの範囲外（#159）。 */
+    const message = `${t.name} を削除しました。`;
+    this.trash = { track: t, index, stretchGen, message };
+    this.message = message;
+    this.touched();
+  }
+
+  /**
+   * 直前に消したトラックを、元の位置（番号）へ元の設定のまま戻す（#159）。
+   * Track をまるごと取ってあるので、音量・パン・ソロ / ミュート・バス・トリム・
+   * フェード・FX・ストレッチ・パターン・テイクはそのまま。外した配線だけ
+   * 組み直す。戻せたら true。
+   */
+  restoreRemoved(): boolean {
+    const s = this.trash;
+    if (!s) return false;
+    this.trash = null;
+    const t = s.track;
+    /* 起こらないはずだが、同じ id が居るなら二重に並べない。 */
+    if (this.find(t.id)) return false;
+    /* detach で外した常設ノードを push() / toggleComp() と同じ形に繋ぎ直す。
+       ノードのパラメータ（EQ・コンプの値）はノード側に残っている。 */
+    t.gain.connect(t.fxLow);
+    t.fxLow.connect(t.fxMid);
+    t.fxMid.connect(t.fxHigh);
+    if (t.fx.comp.on) {
+      t.fxHigh.connect(t.fxComp);
+      t.fxComp.connect(t.pan);
+    } else {
+      t.fxHigh.connect(t.pan);
+    }
+    this.routeTrack(t);
+    /* 消している間に返ってきたストレッチの結果は捨てられている。まだ計算中の
+       ものが戻したあとに返っても被せないよう、世代を進めておく。 */
+    this.stretchGen.set(t.id, s.stretchGen + 1);
+    this.tracks.splice(Math.min(s.index, this.tracks.length), 0, t);
+    this.selectedId = t.id;
+    this.followSelection();
+    this.balance();
+    this.refreshTelemetry();
+    /* 再生中なら、戻したトラックもその場から鳴らす（読み込み・複製と同じ）。
+       録音中は録音が終わるまで見送る（rebuildUnlessRecording 参照）。 */
+    this.rebuildUnlessRecording();
+    this.message = `${t.name} を元に戻しました。`;
+    /* 音に効く変更なので touched() で締める＝自動保存（#80）にも乗る。 */
+    this.touched();
+    return true;
+  }
+
+  /** トラックをミックスから外す。取り消し用には取っておかない（呼び出し側の責任）。 */
+  private detach(t: Track): void {
+    const id = t.id;
     if (this.selectedId === id) this.selectedId = null;
     if (this.fxId === id) this.fxId = null;
     if (this.drumsId === id) this.drumsId = null;
@@ -775,7 +871,6 @@ export class Engine {
     if (!this.tracks.length) this.halt();
     this.refreshTelemetry();
     this.balance();
-    this.touched();
   }
 
   private find(id: string): Track | undefined {
@@ -846,44 +941,55 @@ export class Engine {
       return false;
     }
     if (generation !== this.projectGeneration || !this.tracks.includes(t)) return false;
-    return this.attachTake(t, {
-      srcName: file.name,
-      srcBytes: file,
-      buf: raw,
-      rawBuf: raw,
-      offset: t.offset,
-      trimStart: 0,
-      trimEnd: raw.duration,
-      fadeIn: 0,
-      fadeOut: 0,
-      decodeMs: ms,
-      peaks: null,
-    });
+    return this.attachTake(t, [
+      {
+        srcName: file.name,
+        srcBytes: file,
+        buf: raw,
+        rawBuf: raw,
+        offset: t.offset,
+        trimStart: 0,
+        trimEnd: raw.duration,
+        fadeIn: 0,
+        fadeOut: 0,
+        decodeMs: ms,
+        peaks: null,
+      },
+    ]);
   }
 
   /**
-   * デコード済みの音をテイクとして載せる。`take` は等倍（`buf === rawBuf`）で
-   * 渡すこと。トラックにストレッチが掛かっていれば、載せる前に同じ設定を掛ける
-   * ——掛けずに載せると、切り替えた瞬間だけ元の速さ・高さで鳴る。
+   * デコード済みの音をテイクとして載せる。まとめて何テイクでも足せて（サイクル
+   * 録音・#166）、そのうち `use` 番目を使う。どれも等倍（`buf === rawBuf`）で
+   * 渡すこと。トラックにストレッチが掛かっていれば、使うテイクには載せる前に
+   * 同じ設定を掛ける——掛けずに載せると、切り替えた瞬間だけ元の速さ・高さで鳴る。
+   * 使わないテイクは等倍のまま退避し、次に使うときに掛かる。
    */
-  private async attachTake(t: Track, take: Take, onAttach?: () => void): Promise<boolean> {
+  private async attachTake(t: Track, takes: Take[], use = 0, onAttach?: () => void): Promise<boolean> {
     /* デコードを待つ間にストレッチが走り出していたら載せない。その結果は
        「計算を始めたときに使っていたテイク」のものなので、ここで使うテイクを
        入れ替えると、新しいテイクの上に別のテイクの音が載る。 */
     if (this.takeBusy(t)) return false;
+    const chosen = takes[use];
+    if (!chosen) return false;
     try {
-      if (!(await this.stretchTake(t, take))) return false;
+      if (!(await this.stretchTake(t, chosen))) return false;
     } catch (err) {
       this.say(`${t.name} のテイクを足せませんでした（${err instanceof Error ? err.message : String(err)}）`);
       return false;
     }
     if (!this.tracks.includes(t) || !this.takesAllowed(t)) return false;
-    this.decodeTotal += take.decodeMs;
+    this.decodeTotal += takes.reduce((n, k) => n + k.decodeMs, 0);
     onAttach?.();
-    addTake<Take>(t, take, TAKE_KEYS);
+    const base = t.takes.length;
+    for (const k of takes) addTake<Take>(t, k, TAKE_KEYS);
+    /* 足した順に並べたうえで、使うテイクへ戻す（最後に足したものなら何もしない）。 */
+    swapTake<Take>(t, base + use, TAKE_KEYS);
     this.takeChanged(
       t,
-      `${t.name} — テイク ${t.takeIndex + 1} を足しました（${(take.trimEnd - take.trimStart).toFixed(2)}s）。`,
+      takes.length > 1
+        ? `${t.name} — テイク ${base + 1}〜${base + takes.length} を足しました（使うのはテイク ${t.takeIndex + 1}）。`
+        : `${t.name} — テイク ${t.takeIndex + 1} を足しました（${(chosen.trimEnd - chosen.trimStart).toFixed(2)}s）。`,
     );
     return true;
   }
@@ -1078,7 +1184,9 @@ export class Engine {
     this.halt(true);
     this.seekAt = 0;
     this.loop = null;
-    while (this.tracks.length) this.remove(this.tracks[0].id);
+    while (this.tracks.length) this.detach(this.tracks[0]);
+    /* 前のプロジェクトのトラックを新しいプロジェクトへ戻せてしまわないように（#159）。 */
+    this.trash = null;
     this.nextHue = 0;
     for (const b of BUS_IDS) {
       this.busVol[b] = 1;
@@ -1179,7 +1287,9 @@ export class Engine {
     this.halt(true);
     this.seekAt = 0;
     this.loop = null;
-    while (this.tracks.length) this.remove(this.tracks[0].id);
+    while (this.tracks.length) this.detach(this.tracks[0]);
+    /* 読み込んだプロジェクトへ、前のプロジェクトのトラックを戻せないように（#159）。 */
+    this.trash = null;
     for (const { m, blob, buf, ms, drums, roll, stretch, stretched, parked } of prepared) {
       this.decodeTotal += ms + parked.reduce((n, k) => n + (k?.decodeMs ?? 0), 0);
       const t = this.push(m.name, m.srcName, blob, buf, ms);
@@ -1313,9 +1423,16 @@ export class Engine {
     if (t?.drums) this.schedulePatternChanges(t, this.pendingDrumChanges, () => t.drums, update, p => this.renderDrumsInto(t, p));
   }
 
-  private queuePatternEdit(t: Track, edit: () => Promise<void>): Promise<void> {
+  /**
+   * `onTurn` は順番が来たら、トラックが消えていても必ず呼ぶ。まとめ待ちの
+   * 変更（`schedulePatternChanges`）の片付けはここで行う——`edit()` の中だけで
+   * 片付けると、消している間に順番が来た分が残り、「元に戻す」（#159）で同じ
+   * Track が戻ったあとの編集がそこへ足されるだけでレンダーされなくなる。
+   */
+  private queuePatternEdit(t: Track, edit: () => Promise<void>, onTurn?: () => void): Promise<void> {
     const previous = this.patternEdits.get(t) ?? Promise.resolve();
     const next = previous.then(async () => {
+      onTurn?.();
       if (this.tracks.includes(t)) await edit();
     }).catch((err: unknown) => {
       if (this.tracks.includes(t)) this.say(`${t.name} の編集に失敗しました（${err instanceof Error ? err.message : String(err)}）`);
@@ -1338,11 +1455,16 @@ export class Engine {
     // スライダー操作や連打は次のレンダー1回にまとめる。
     const changes = [update];
     batches.set(t, changes);
-    void this.queuePatternEdit(t, async () => {
-      if (batches.get(t) === changes) batches.delete(t);
-      const base = current();
-      if (base !== null) await render(changes.reduce<P>((p, change) => change(p), base));
-    });
+    void this.queuePatternEdit(
+      t,
+      async () => {
+        const base = current();
+        if (base !== null) await render(changes.reduce<P>((p, change) => change(p), base));
+      },
+      () => {
+        if (batches.get(t) === changes) batches.delete(t);
+      },
+    );
   }
 
   private putPatternAudio(t: Track, raw: AudioBuffer, buf: AudioBuffer): void {
@@ -1496,6 +1618,7 @@ export class Engine {
     if (this.rec) this.discardMic(this.rec);
     this.rec = null;
     this.take = null;
+    this.recPasses = [];
     this.recTarget = null;
     this.recLane = null;
     this.landing = null;
@@ -1576,6 +1699,9 @@ export class Engine {
     this.take = emptyTake(at, at - now);
     /* 仮クリップの経過は、lead を過ぎた所（＝クリップの頭）から数える。 */
     this.recT0 = t0 + this.take.lead;
+    this.recBase = t0;
+    this.recPasses = [{ at, from: this.take.lead, to: null }];
+    this.recPassNo = 1;
     this.recTick();
     this.say(
       this.recTarget
@@ -1640,6 +1766,93 @@ export class Engine {
     else this.rebuildIfPlaying();
   }
 
+  /* ── サイクル録音（#166） ──────────────────────────────────────────── */
+
+  /**
+   * ループの折り返しで、録音を1周として区切る。録音そのものは止めない
+   * （`MediaRecorder` を周ごとに作り直すと、境目で音が欠ける）。区切りの時刻だけ
+   * 覚えておき、止めたあとにデコードしたバッファをそこで分ける。
+   *
+   * 時刻はオーディオ時計で取る（#147 と同じ考え方）。次の周の頭は「折り返しを
+   * 検出した時刻」ではなく「音が鳴り出す時刻（`startedAt`）」——その間の予約ぶんを
+   * 次の周に含めると、周を重ねるほどテイクが聴いていた音より遅れていく。
+   */
+  private markRecPass(wrapAt: number): void {
+    if (!this.rec || !this.take || !this.playing) return;
+    pushPass(this.recPasses, wrapAt - this.recBase, {
+      at: this.seekAt,
+      from: this.startedAt - this.recBase,
+      to: null,
+    });
+    /* 仮クリップも区間の頭から描き直す。前の周を伸ばし続けると、聴いている
+       伴奏と違う場所に録れているように見える。経過は鳴り出す時刻から数える。 */
+    this.recPassNo++;
+    this.take = emptyTake(this.seekAt);
+    this.recT0 = this.startedAt;
+    /* 区切られていることが録っている最中に分かるようにする。 */
+    const into = this.recTarget ? `${this.recTarget.name} に録り直し中` : "録音中";
+    this.say(`${into} … ${this.recPassNo} 周目。止めると、1周ごとに1テイクになります。`);
+  }
+
+  /**
+   * 周ごとに切り出して、それぞれを1テイクにする。切り出しは PCM のコピーで、
+   * 元ファイルも周ごとの WAV にする——録音の webm は途中で切れず、全テイクに
+   * 同じ webm を持たせると、保存も復元後のメモリもテイクの数だけ膨らむ。
+   */
+  private cutPasses(buf: AudioBuffer, name: string, spans: ReturnType<typeof passSpans>, ms: number): Take[] {
+    const ctx = this.audio();
+    return spans.map((span, i) => {
+      const cut = slicePhrase(ctx, buf, span.from, span.to - span.from);
+      return {
+        srcName: `${name}-${i + 1}.wav`,
+        srcBytes: encodeWav(cut),
+        buf: cut,
+        rawBuf: cut,
+        offset: span.offset,
+        trimStart: 0,
+        trimEnd: cut.duration,
+        fadeIn: 0,
+        fadeOut: 0,
+        /* デコードは録音全体で1回。先頭のテイクに載せて、合計を合わせる。 */
+        decodeMs: i === 0 ? ms : 0,
+        peaks: null,
+      };
+    });
+  }
+
+  /**
+   * 周に分かれなかった録音（＝これまでどおりの録音）を、1テイクにする。元ファイルは
+   * 録音の webm そのままで、頭の余分（`lead`）は非破壊のトリムで切る（#147）。
+   */
+  private wholeTake(
+    blob: Blob,
+    buf: AudioBuffer,
+    name: string,
+    passes: RecPass[],
+    spans: ReturnType<typeof passSpans>,
+    ms: number,
+  ): Take {
+    /* 保存（#18）用に、エンコード済みの録音チャンクを元ファイルとして持たせる。 */
+    const ext = blob.type.includes("ogg") ? "ogg" : blob.type.includes("mp4") ? "m4a" : "webm";
+    /* 短すぎて周が1つも残らなかったときも、長さ 0 のクリップにはしない
+       （`takeSpan` が最短の実効長を残す）。 */
+    const whole = takeSpan(emptyTake(passes[0]?.at ?? 0, passes[0]?.from ?? 0), buf.duration, MIN_CLIP);
+    const span = spans[0] ?? { offset: whole.offset, from: whole.trimStart, to: buf.duration };
+    return {
+      srcName: `${name}.${ext}`,
+      srcBytes: blob,
+      buf,
+      rawBuf: buf,
+      offset: span.offset,
+      trimStart: span.from,
+      trimEnd: span.to,
+      fadeIn: 0,
+      fadeOut: 0,
+      decodeMs: ms,
+      peaks: null,
+    };
+  }
+
   /** 停止後の後始末とトラック化。着地するまでの約束を `landing` に置く（#164）。 */
   private async finishRecording(): Promise<void> {
     const landing = this.landRecording().catch(() => null);
@@ -1659,6 +1872,8 @@ export class Engine {
     if (!rec || !take) return null;
     const generation = this.projectGeneration;
     const name = `録音 ${this.recCount}`;
+    /* 次の録音が始まると書き換わるので、ここで写しを取る。 */
+    const passes = this.recPasses.map((p) => ({ ...p }));
     let target = this.recTarget;
     const awaited = this.recAwait;
     this.rec = null;
@@ -1693,55 +1908,52 @@ export class Engine {
         if (generation !== this.projectGeneration) return null;
         target = landed;
       }
-      /* 保存（#18）用に、エンコード済みの録音チャンクを元ファイルとして持たせる。 */
-      const ext = blob.type.includes("ogg") ? "ogg" : blob.type.includes("mp4") ? "m4a" : "webm";
-      /* 録り始めた位置に置く（#64）。既定の 0 のままだと、曲の途中に重ねた
-         録音が毎回 0秒 へ落ちる。 */
-      const span = takeSpan(take, buf.duration, MIN_CLIP);
       /* 仮クリップ（#63）は本物を置く直前まで残す。デコード中に消すと、
          どこに録れたのかが一瞬だけ画面から失われる。 */
       const dropProvisional = () => {
         if (this.take === take) this.take = null;
       };
-      const where = `${(buf.duration - span.trimStart).toFixed(2)}s / ${buf.numberOfChannels}ch / ${buf.sampleRate}Hz / ` +
-        `位置 ${take.at.toFixed(2)}s / デコード ${ms.toFixed(0)}ms`;
+      /* 録り始めた位置に置く（#64）。既定の 0 のままだと、曲の途中に重ねた
+         録音が毎回 0秒 へ落ちる。ループを回しながら録っていれば、折り返しごとに
+         1周＝1テイクへ分ける（#166）。 */
+      const spans = passSpans(passes, buf.duration, MIN_CLIP);
+      const takes = spans.length > 1 ? this.cutPasses(buf, name, spans, ms) : [this.wholeTake(blob, buf, name, passes, spans, ms)];
+      const use = spans.length > 1 ? chosenPass(spans) : 0;
+      const first = takes[0];
+      const where =
+        `${buf.numberOfChannels}ch / ${buf.sampleRate}Hz / 位置 ${takes[use].offset.toFixed(2)}s / デコード ${ms.toFixed(0)}ms`;
+      /** ログの書き出し。`retake` は録り直し（既にあるトラックへ足した）かどうか。 */
+      const landed = (t: Track, retake: boolean) =>
+        takes.length > 1
+          ? `${t.name} — ${takes.length} 周を ${takes.length} テイクに分けました（使うのはテイク ${t.takeIndex + 1}）/ ${where}`
+          : `${t.name} — ${retake ? `テイク ${t.takeIndex + 1} / ` : ""}${(first.trimEnd - first.trimStart).toFixed(2)}s / ${where}`;
 
       /* 録り直し: 録音先に新しいテイクとして載せる。録音中に録音先が消された・
          ストレッチの計算が走っている、などで載せられなければ、録った音を
          捨てずに新しいトラックへ回す。 */
       if (target && this.tracks.includes(target) && this.retakeable(target)) {
         const into = target;
-        const ok = await this.attachTake(
-          into,
-          {
-            srcName: `${name}.${ext}`,
-            srcBytes: blob,
-            buf,
-            rawBuf: buf,
-            offset: span.offset,
-            trimStart: span.trimStart,
-            trimEnd: buf.duration,
-            fadeIn: 0,
-            fadeOut: 0,
-            decodeMs: ms,
-            peaks: null,
-          },
-          dropProvisional,
-        );
+        const ok = await this.attachTake(into, takes, use, dropProvisional);
         if (generation !== this.projectGeneration) return null;
         if (ok) {
           this.selectAfterRecording(into);
-          this.say(`${into.name} — テイク ${into.takeIndex + 1} / ${where}`);
+          this.say(landed(into, true));
           return into;
         }
       }
 
+      /* 録り直しに回して載せられなかったテイクには、録音先のストレッチが掛かって
+         いることがある。新しいトラックは等倍なので、掛かったぶんは戻す。 */
+      for (const k of takes) if (k.buf !== k.rawBuf) fitBuffer(k, k.rawBuf, true);
       this.decodeTotal += ms;
       dropProvisional();
-      const t = this.push(name, `${name}.${ext}`, blob, buf, ms);
+      const t = this.push(name, first.srcName, first.srcBytes, first.buf, ms);
       /* 組み直しの前に入れること。 */
-      t.offset = span.offset;
-      t.trimStart = span.trimStart;
+      t.offset = first.offset;
+      t.trimStart = first.trimStart;
+      t.trimEnd = first.trimEnd;
+      for (const k of takes.slice(1)) addTake<Take>(t, k, TAKE_KEYS);
+      swapTake<Take>(t, use, TAKE_KEYS);
       /* デコード中に再生が始まっていたら、録音トラックもその場から鳴らす（#50）。
          ● での停止は再生も止める（#147）が、デバイス切断などで録音だけが
          止まったときや、デコード中に再生し直したときはここで拾う。
@@ -1750,7 +1962,7 @@ export class Engine {
       this.rebuildUnlessRecording();
       this.refreshTelemetry();
       this.selectAfterRecording(t);
-      this.say(`${name} — ${where}`);
+      this.say(landed(t, false));
       /* 録音もトラックが増える＝音に効く変更。自動保存（#80）に乗せる。 */
       this.touched();
       return t;
@@ -2446,7 +2658,11 @@ export class Engine {
 
   now(): number {
     if (!this.playing || !this.ctx) return this.seekAt;
-    return Math.min(this.total(), this.seekAt + (this.ctx.currentTime - this.startedAt));
+    /* play() は音を少し先（startedAt）に予約するので、鳴り出すまでの間は
+       currentTime - startedAt が負になる。そのまま返すとプレイヘッドが seekAt より
+       手前（ズーム最大で十数 px 左、0 秒からなら表示範囲の外）に描かれ、追従（#154）
+       が見ている位置もぶれる。鳴り出すまでは seekAt に留める。 */
+    return Math.min(this.total(), this.seekAt + Math.max(0, this.ctx.currentTime - this.startedAt));
   }
 
   isPlaying(): boolean {
@@ -2613,9 +2829,12 @@ export class Engine {
     this.emitFrame();
     if (dur > 0 && t >= end - 0.001) {
       if (this.looping) {
+        /* 折り返しを検出した時刻。再生はここから予約ぶん止まる。 */
+        const wrapAt = this.ctx?.currentTime ?? 0;
         this.seekAt = loopStart(this.loop);
         this.halt(true);
         this.play();
+        this.markRecPass(wrapAt);
         return;
       }
       this.halt(false, true);

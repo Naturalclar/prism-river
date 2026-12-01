@@ -50,6 +50,77 @@ export function takeSpan(
   return { offset: take.at, trimStart: Math.max(0, Math.min(take.lead, duration - minClip)) };
 }
 
+/**
+ * サイクル録音（#166）の1周。ループ再生しながら録ると、録音は1本のまま回り続け、
+ * 再生だけが区間の終わりで頭へ折り返す。その折り返しごとに1周として区切る。
+ *
+ * `from` / `to` は**録音の頭からの秒**（＝デコードしたバッファの中の位置）。
+ * 折り返しでは再生が予約ぶん（数十ms）止まるので、前の周の `to` と次の周の
+ * `from` の間にはその隙間がある——どちらの周にも入れない（何も聴こえていない間の音）。
+ */
+export type RecPass = {
+  /** タイムライン上の開始位置（秒）。1周目は録り始めた位置、2周目以降は区間の頭。 */
+  at: number;
+  /** この周の音が始まる位置。1周目は `RecTake.lead` と同じ意味。 */
+  from: number;
+  /** 折り返した位置。まだ回っている（＝最後の）周は null。 */
+  to: number | null;
+};
+
+/** 止めた時点で録りかけだった周を残す最短の長さ（秒）。これより短ければ捨てる。 */
+export const MIN_PASS = 1;
+
+/** 残す周の上限。短い区間を回し続けたときに、テイクが際限なく増えないように。 */
+export const MAX_PASSES = 32;
+
+/** 1周を足す。上限を超えたら古い周から捨てる（聴き比べたいのは新しいほう）。 */
+export function pushPass(passes: RecPass[], closedAt: number, next: RecPass): void {
+  const last = passes[passes.length - 1];
+  if (last) last.to = closedAt;
+  passes.push(next);
+  while (passes.length > MAX_PASSES) passes.shift();
+}
+
+export type PassSpan = {
+  /** タイムライン上の位置（秒）。 */
+  offset: number;
+  /** バッファ内の範囲（秒）。 */
+  from: number;
+  to: number;
+  /** 折り返しまで録り切った周か。止めたときに回っていた周は false。 */
+  complete: boolean;
+};
+
+/**
+ * 録り終えたバッファ（長さ `duration` 秒）を、周ごとの範囲に分ける。
+ *
+ * - 範囲はバッファに収める。短すぎて音が残らない周（`minClip` 未満）は出さない
+ * - 止めたときに録りかけだった最後の周は、`MIN_PASS` より短ければ捨てる。
+ *   ただし他に周が無ければ残す（録ったものを空にしない）
+ * - 1周しか無いときの結果は `takeSpan()` と同じ位置になる
+ */
+export function passSpans(passes: RecPass[], duration: number, minClip: number): PassSpan[] {
+  const spans: PassSpan[] = [];
+  for (const p of passes) {
+    const to = Math.min(p.to ?? duration, duration);
+    const from = Math.max(0, Math.min(p.from, to - minClip));
+    if (to - from < minClip) continue;
+    spans.push({ offset: p.at, from, to, complete: p.to !== null });
+  }
+  const last = spans[spans.length - 1];
+  if (spans.length > 1 && last && !last.complete && last.to - last.from < MIN_PASS) spans.pop();
+  return spans;
+}
+
+/**
+ * 使うテイクにする周（`passSpans()` の結果の番号）。最後まで録り切った周のうち
+ * いちばん新しいもの。録り切った周が無ければ最後の周。
+ */
+export function chosenPass(spans: PassSpan[]): number {
+  for (let i = spans.length - 1; i >= 0; i--) if (spans[i].complete) return i;
+  return spans.length - 1;
+}
+
 function grown(src: Float32Array, need: number): Float32Array {
   let n = Math.max(1, src.length);
   while (n <= need) n *= 2;

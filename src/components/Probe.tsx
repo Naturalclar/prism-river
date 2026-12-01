@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef } from "react";
 import type { Snapshot } from "../audio/engine";
+import { engine } from "../audio/instance";
 
 type Cell = { id: string; label: string; value: string; ok?: boolean };
 
@@ -45,6 +46,17 @@ export function Probe({ snap }: { snap: Snapshot }) {
           role="status" は暗黙で aria-live="polite"。 */}
       <div className="log" role="status" data-testid="log" ref={log}>
         {snap.message}
+        {/* 削除の通知にだけ添える取り消し（#159）。Ctrl+Z / Cmd+Z でも同じ。 */}
+        {snap.restorable !== null && (
+          <button
+            className="log-undo"
+            title="Ctrl+Z / ⌘Z"
+            aria-label={`${snap.restorable} の削除を元に戻す`}
+            onClick={() => engine.restoreRemoved()}
+          >
+            元に戻す
+          </button>
+        )}
       </div>
     </footer>
   );
