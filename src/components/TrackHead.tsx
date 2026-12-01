@@ -30,10 +30,25 @@ export function TrackHead({
         engine.select(t.selected ? null : t.id);
       }}
     >
-      <div className="head-row">
+      {/* 名前は 1 行を幅いっぱいに使う（#161）。S / M / FX / 移調 と同じ行に置くと、
+          移調ラベルが伸びるたびに名前が削られ「ドラム 1」でも切れていた。
+          削除の ✕ だけはこの行の右端に残す——トグル群から離すと押し間違いも減る。 */}
+      <div className="head-row head-title">
         <div className="head-name" title={t.name}>
           {t.name}
         </div>
+        <button
+          className="tog"
+          title="削除"
+          aria-label={`${t.name} を削除`}
+          style={{ borderColor: "transparent" }}
+          onClick={() => engine.remove(t.id)}
+        >
+          ✕
+        </button>
+      </div>
+
+      <div className="head-row head-tools">
         <button
           className="tog"
           aria-pressed={t.solo}
@@ -95,15 +110,6 @@ export function TrackHead({
             R
           </button>
         )}
-        <button
-          className="tog"
-          title="削除"
-          aria-label={`${t.name} を削除`}
-          style={{ borderColor: "transparent" }}
-          onClick={() => engine.remove(t.id)}
-        >
-          ✕
-        </button>
       </div>
 
       {/* グループバスの割り当て。もう一度押すと外れて Master 直結に戻る。 */}

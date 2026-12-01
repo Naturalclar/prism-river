@@ -525,3 +525,59 @@ test("新規プロジェクトに前の録音のデコード結果を保存し�
   await expect(page.getByRole("button", { name: "新規プロジェクト", exact: true })).toBeDisabled();
   await expect(page.getByTestId("track-head")).toHaveCount(0);
 });
+
+/* #173: 録音中の編集で再生を組み直すと、再生だけが予約ぶん（約 60ms）止まり、
+   回り続けている録音が聴いている音からずれる。編集は受け付けるが、音への反映は
+   録音が終わるまで見送る。 */
+test("録音中にクリップを動かしても再生を組み直さず、録音が終わってから反映する", async ({ page }) => {
+  await load(page, [makeTone("backing.wav", 440, 30)]);
+  await page.getByRole("button", { name: "マイクから録音", exact: true }).click();
+  await expect(page.getByTestId("rec-clip")).toBeVisible();
+  await expect(page.getByRole("button", { name: "一時停止", exact: true })).toBeVisible();
+
+  /* ここから先に張られた音源を数える。 */
+  await page.evaluate(() => {
+    const start = AudioBufferSourceNode.prototype.start;
+    document.documentElement.dataset.sourceStarts = "0";
+    AudioBufferSourceNode.prototype.start = function (...args) {
+      const el = document.documentElement;
+      el.dataset.sourceStarts = String(Number(el.dataset.sourceStarts) + 1);
+      return start.apply(this, args);
+    };
+  });
+
+  /* 伴奏のクリップを 70px（1秒）右へ。2回動かす（回数ぶん積み上がる不具合だった）。 */
+  const clip = page.getByTestId("clip").first();
+  for (const dx of [70, 70]) {
+    // 1回ずつ確定させたいので、順に待つ。
+    // oxlint-disable-next-line no-await-in-loop
+    const box = await clip.boundingBox();
+    if (!box) throw new Error("clip not found");
+    // oxlint-disable-next-line no-await-in-loop
+    await page.mouse.move(box.x + 300, box.y + 60);
+    // oxlint-disable-next-line no-await-in-loop
+    await page.mouse.down();
+    // oxlint-disable-next-line no-await-in-loop
+    await page.mouse.move(box.x + 300 + dx, box.y + 60, { steps: 4 });
+    // oxlint-disable-next-line no-await-in-loop
+    await page.mouse.up();
+  }
+  /* 編集そのものは受け付けて、画面には出る。 */
+  await expect(clip).toHaveCSS("left", "140px");
+  /* 再生は張り直されていない（録音と再生の位置関係が動いていない）。 */
+  await expect(page.locator("html")).toHaveAttribute("data-source-starts", "0");
+  await expect(page.getByRole("button", { name: "一時停止", exact: true })).toBeVisible();
+
+  await page.getByRole("button", { name: "録音を停止", exact: true }).click();
+  await expect(page.getByTestId("track-head")).toHaveCount(2, { timeout: 10_000 });
+  /* 録ったクリップは録り始めた 0秒 に置かれる。動かした伴奏は 2秒 に保存される。 */
+  await expect.poll(async () => (await savedProject(page))?.tracks.length).toBe(2);
+  const saved = await savedProject(page);
+  expect(saved?.tracks[0].offset).toBe(2);
+  expect(saved?.tracks[1].offset).toBe(0);
+
+  /* 次に再生したときは、動かした位置で鳴る（2本とも張られる）。 */
+  await page.getByRole("button", { name: "停止", exact: true }).click();
+  await page.getByRole("button", { name: "再生", exact: true }).click();
+  await expect(page.locator("html")).toHaveAttribute("data-source-starts", "2");
+});

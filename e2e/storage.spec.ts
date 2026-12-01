@@ -145,7 +145,8 @@ test("トラックを全部消しても保存データは残り、前回を復�
   await load(page, [makeTone("keepme.wav", 440)]);
   await waitAutoSaved(page);
 
-  await page.getByTestId("track-head").first().click();
+  /* ヘッダの中央はバス行のボタンに当たる（#161）ので、名前を押して選ぶ。 */
+  await page.getByTestId("track-head").first().locator(".head-name").click();
   await page.keyboard.press("Delete");
   await expect(page.getByTestId("track-head")).toHaveCount(0);
 
