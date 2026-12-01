@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { type RefObject, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { engine } from "../audio/instance";
 import type { Snapshot } from "../audio/engine";
 import { Clip } from "./Clip";
@@ -6,9 +6,39 @@ import { Needle } from "./Needle";
 import { RecClip } from "./RecClip";
 import { Ruler } from "./Ruler";
 
-export function Reel({ snap }: { snap: Snapshot }) {
+export function Reel({ snap, rack }: { snap: Snapshot; rack: RefObject<HTMLDivElement | null> }) {
   const reel = useRef<HTMLDivElement>(null);
   const [viewW, setViewW] = useState(800);
+
+  /* 左のヘッダ列（.rack-list）の縦位置をレーンに揃える（#149）。ヘッダ列は
+     overflow:hidden で自分ではスクロールしないので、放っておくとレーンだけが
+     縦に動き、見ている波形と別のトラックの S / M / 音量を押せてしまう。
+     スクロール量の持ち主は .reel に一本化し、ヘッダ列はそれを写すだけにする。
+     毎スクロールの再レンダーを避けるため、scrollTop は DOM に直書きする。 */
+  useEffect(() => {
+    const el = reel.current;
+    const list = rack.current;
+    if (!el || !list) return;
+    /* ヘッダ列の上のホイールは .reel に流す。overflow:hidden の要素は
+       ホイールでは動かないので、流さないと左列の上では何も起きない。 */
+    const onWheel = (e: WheelEvent) => {
+      const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? el.clientHeight : 1;
+      el.scrollBy({ left: e.deltaX * unit, top: e.deltaY * unit });
+    };
+    /* Tab でヘッダ内の入力にフォーカスが移ると、ブラウザが .rack-list 自体を
+       スクロールさせることがある。そのときは逆向きに .reel を合わせる
+       （値が揃えば scroll は止まるので往復は収束する）。 */
+    const onListScroll = () => {
+      if (el.scrollTop !== list.scrollTop) el.scrollTop = list.scrollTop;
+    };
+    list.addEventListener("wheel", onWheel, { passive: true });
+    list.addEventListener("scroll", onListScroll);
+    list.scrollTop = el.scrollTop;
+    return () => {
+      list.removeEventListener("wheel", onWheel);
+      list.removeEventListener("scroll", onListScroll);
+    };
+  }, [rack]);
 
   useLayoutEffect(() => {
     const el = reel.current;
@@ -36,7 +66,11 @@ export function Reel({ snap }: { snap: Snapshot }) {
       className="reel"
       ref={reel}
       data-testid="reel"
-      onScroll={() => engine.emitFrame()}
+      onScroll={() => {
+        const list = rack.current;
+        if (list && list.scrollTop !== reel.current?.scrollTop) list.scrollTop = reel.current?.scrollTop ?? 0;
+        engine.emitFrame();
+      }}
       onPointerDown={(e) => {
         /* クリップとルーラー以外＝空き地のクリックで選択を解除する。 */
         const el = e.target as Element;
