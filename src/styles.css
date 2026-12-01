@@ -58,7 +58,9 @@ button{font:inherit; color:inherit; background:none; border:none; cursor:pointer
   font-family:"IBM Plex Sans Condensed",sans-serif; font-weight:700;
   font-size:19px; letter-spacing:.02em; margin:0;
 }
-.brand small{color:var(--text-faint); font-size:11px; line-height:1.35; letter-spacing:.13em; text-transform:uppercase}
+/* 上段・下段の小さい見出しは 11px（#155）にしても行の高さを旧来（10.5px / 9.5px ×1.5）のままにする。
+   上段と下段の高さが変わるとトラック列の高さが端数になり、一番下のレーンが欠ける。 */
+.brand small{color:var(--text-faint); font-size:11px; line-height:15.75px; letter-spacing:.13em; text-transform:uppercase}
 
 .keys{display:flex; gap:6px}
 .key{
@@ -85,7 +87,7 @@ button{font:inherit; color:inherit; background:none; border:none; cursor:pointer
 .clock i{font-style:normal; color:var(--text-faint); font-size:15px}
 
 .pot{display:flex; align-items:center; gap:8px}
-.pot label{font-size:11px; line-height:1.35; letter-spacing:.1em; text-transform:uppercase; color:var(--text-faint)}
+.pot label{font-size:11px; line-height:15.75px; letter-spacing:.1em; text-transform:uppercase; color:var(--text-faint)}
 input[type=range]{
   -webkit-appearance:none; appearance:none; height:4px; border-radius:2px;
   background:var(--line-strong); cursor:pointer;
@@ -198,7 +200,7 @@ input[type=range]::-moz-range-thumb{
 /* Deck のバスフェーダー */
 .pot.buses{gap:6px}
 .buspot{display:flex; align-items:center; gap:4px}
-.buspot span{font-size:11px; font-weight:600}
+.buspot span{font-size:11px; line-height:15px; font-weight:600}
 
 .head-pot{display:flex; align-items:center; gap:6px; line-height:1.35}
 /* 11px（#155）にしても行の高さは 15px のまま。FX パネルが伸びてトラックヘッドを余計に隠さないように。
@@ -431,8 +433,8 @@ input[type=range]::-moz-range-thumb{
   display:flex; gap:0; align-items:stretch; overflow-x:auto;
 }
 .cell{padding:7px 14px; border-right:1px solid var(--line); white-space:nowrap}
-/* 11px（#155）にしたぶん字間を詰め、セルの幅と高さを元に近く保つ。 */
-.cell dt{font-size:11px; line-height:1.3; letter-spacing:.06em; text-transform:uppercase; color:var(--text-faint); margin:0}
+/* 11px（#155）にしたぶん字間を詰めてセルの幅の伸びを抑える。行の高さは旧来（9.5px×1.5）のまま。 */
+.cell dt{font-size:11px; line-height:14.25px; letter-spacing:.06em; text-transform:uppercase; color:var(--text-faint); margin:0}
 .cell dd{
   margin:1px 0 0; font-family:"IBM Plex Mono",monospace; font-size:12.5px;
   font-variant-numeric:tabular-nums;
