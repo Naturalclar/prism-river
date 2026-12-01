@@ -25,8 +25,8 @@ export function StretchPanel({ snap }: { snap: Snapshot }) {
 
   return (
     <div className="fxpanel stretchpanel" data-testid="stretchpanel">
-      <div className="fx-top">
-        <b style={{ "--tc": t.color } as CSSProperties}>{t.name}</b>
+      <div className="fx-top panel-head">
+        <b style={{ "--tc": t.color } as CSSProperties} title={t.name}>{t.name}</b>
         <span>移調・テンポ</span>
         <button
           className="tog"

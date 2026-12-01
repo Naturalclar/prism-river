@@ -24,8 +24,8 @@ export function DrumPanel({ snap }: { snap: Snapshot }) {
 
   return (
     <div className="drumpanel" data-testid="drumpanel">
-      <div className="fx-top">
-        <b style={{ "--tc": t.color } as CSSProperties}>{t.name}</b>
+      <div className="fx-top panel-head">
+        <b style={{ "--tc": t.color } as CSSProperties} title={t.name}>{t.name}</b>
         <span>Drums</span>
         <button
           className="tog"

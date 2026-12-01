@@ -1,4 +1,3 @@
-import { useLayoutEffect, useRef } from "react";
 import type { Snapshot } from "../audio/engine";
 import { engine } from "../audio/instance";
 
@@ -11,12 +10,11 @@ type Cell = { id: string; label: string; value: string; ok?: boolean };
  * ログはテレメトリの右隣に置いていたが、10セルで約1040px を占めるため
  * 1024px 以下では丸ごと画面外に出て、広い画面でも `…` で切れていた（#150）。
  * 失敗の通知はここにしか出ないので、テレメトリの下に専用の行を設けて折り返す。
- * 最下行にするのは、開いたパネルの位置を旧来（テレメトリに少し重なる高さ）から
- * 上げないため。上に置くと、パネルがその分トラックを余計に覆う。
+ * 編集パネルはこの上のドック（#152）に並ぶので、ログの高さを測って位置を合わせる
+ * 必要はもう無い（以前は `--log-h` を書き出し、浮かせたパネルの下端に使っていた）。
  */
 export function Probe({ snap }: { snap: Snapshot }) {
   const t = snap.telemetry;
-  const log = useLogHeight();
   const cells: Cell[] = [
     { id: "sr", label: "Sample rate", value: t.sampleRate },
     { id: "lat", label: "Output latency", value: t.latency },
@@ -44,7 +42,7 @@ export function Probe({ snap }: { snap: Snapshot }) {
       </dl>
       {/* 失敗の通知もここに出るので、スクリーンリーダーにも読ませる（#150）。
           role="status" は暗黙で aria-live="polite"。 */}
-      <div className="log" role="status" data-testid="log" ref={log}>
+      <div className="log" role="status" data-testid="log">
         {/* 削除の通知にだけ添える取り消し（#159）。Ctrl+Z / Cmd+Z でも同じ。
             裏の処理の通知が後から来ても取り消しは続くので、削除の通知を残して
             ボタンが何を戻すのかを示す（#192）。文より前に置く: ログは3行で止めて
@@ -71,27 +69,4 @@ export function Probe({ snap }: { snap: Snapshot }) {
       </div>
     </footer>
   );
-}
-
-/**
- * ログの行の高さを `--log-h` に書き出す。FX・ドラム・ロールの各パネルは
- * ログの行のすぐ上に fixed で浮かせているが、ログが折り返すと高さが
- * 変わるので、固定値（旧 56px）だとログに被さって読めなくなる（#150）。
- */
-function useLogHeight() {
-  const ref = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    const root = document.documentElement;
-    const put = () => root.style.setProperty("--log-h", `${el.offsetHeight}px`);
-    put();
-    const ro = new ResizeObserver(put);
-    ro.observe(el);
-    return () => {
-      ro.disconnect();
-      root.style.removeProperty("--log-h");
-    };
-  }, []);
-  return ref;
 }

@@ -8,10 +8,7 @@ import {
 } from "react";
 import { engine } from "./audio/instance";
 import { Deck } from "./components/Deck";
-import { DrumPanel } from "./components/DrumPanel";
-import { RollPanel } from "./components/RollPanel";
-import { StretchPanel } from "./components/StretchPanel";
-import { FxPanel } from "./components/FxPanel";
+import { Dock } from "./components/Dock";
 import { Probe } from "./components/Probe";
 import { ContextMenu, type MenuAt } from "./components/ContextMenu";
 import { Reel } from "./components/Reel";
@@ -364,12 +361,8 @@ export default function App() {
         <div className="catch">ドロップして読み込む</div>
       </div>
 
-      <FxPanel snap={snap} />
-      <DrumPanel snap={snap} />
-      <div className={snap.rollId && snap.stretchId ? "pitch-editors paired" : "pitch-editors"}>
-        <RollPanel snap={snap} />
-        <StretchPanel snap={snap} />
-      </div>
+      {/* 編集パネルのドック（#152）。開閉は Engine のスナップショットが持つ。 */}
+      <Dock snap={snap} />
       {menu && (
         <ContextMenu at={menu} track={snap.tracks.find((t) => t.id === menu.id)} onClose={() => setMenu(null)} />
       )}

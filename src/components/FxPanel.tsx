@@ -35,8 +35,8 @@ export function FxPanel({ snap }: { snap: Snapshot }) {
 
   return (
     <div className="fxpanel" data-testid="fxpanel">
-      <div className="fx-top">
-        <b style={{ "--tc": t.color } as CSSProperties}>{t.name}</b>
+      <div className="fx-top panel-head">
+        <b style={{ "--tc": t.color } as CSSProperties} title={t.name}>{t.name}</b>
         <span>EQ / Comp / Room</span>
         <button
           className="tog"
@@ -66,61 +66,69 @@ export function FxPanel({ snap }: { snap: Snapshot }) {
 
       <PitchPanel key={`${t.id}:${snap.loop?.start}:${snap.loop?.end}`} id={t.id} available={!!snap.loop} />
 
-      {BANDS.map(([band, label]) => (
-        <div className="head-pot" key={band}>
-          <span>{label}</span>
-          <input
-            type="range"
-            min={-12}
-            max={12}
-            step={0.5}
-            value={t.fx.eq[band]}
-            data-testid={`fx-${band}`}
-            aria-label={`${t.name} の EQ ${label}`}
-            onChange={(e) => engine.setEq(t.id, band, e.currentTarget.valueAsNumber)}
-          />
-          <em>{t.fx.eq[band]} dB</em>
-        </div>
-      ))}
+      {/* EQ と Room／コンプの2列（#152）。ドックで横幅が取れるときは2列に並べて
+          パネルを低く保つ（スライダーの行を当たり判定どおり 24px にしても伸びすぎない）。
+          狭いときは .fx-cols が1列に戻る（styles.css のコンテナクエリ）。 */}
+      <div className="fx-cols">
+        <div className="fx-col">
+          {BANDS.map(([band, label]) => (
+            <div className="head-pot" key={band}>
+              <span>{label}</span>
+              <input
+                type="range"
+                min={-12}
+                max={12}
+                step={0.5}
+                value={t.fx.eq[band]}
+                data-testid={`fx-${band}`}
+                aria-label={`${t.name} の EQ ${label}`}
+                onChange={(e) => engine.setEq(t.id, band, e.currentTarget.valueAsNumber)}
+              />
+              <em>{t.fx.eq[band]} dB</em>
+            </div>
+          ))}
 
-      <div className="fx-top">
-        <button
-          className="tog"
-          aria-pressed={t.fx.comp.on}
-          data-testid="fx-comp"
-          aria-label={`${t.name} のコンプ`}
-          onClick={() => engine.toggleComp(t.id)}
-        >
-          C
-        </button>
-        <span>Compressor</span>
+          <label className="head-pot">
+            <span>Room</span>
+            <input type="range" min={0} max={1} step={0.01} value={t.fx.room}
+              aria-label={`${t.name} のルームリバーブ`} data-testid="fx-room"
+              onChange={(e) => engine.setRoom(t.id, e.currentTarget.valueAsNumber)} />
+            <em>{Math.round(t.fx.room * 100)}%</em>
+          </label>
+        </div>
+        <div className="fx-col">
+          <div className="fx-top">
+            <button
+              className="tog"
+              aria-pressed={t.fx.comp.on}
+              data-testid="fx-comp"
+              aria-label={`${t.name} のコンプ`}
+              onClick={() => engine.toggleComp(t.id)}
+            >
+              C
+            </button>
+            <span>Compressor</span>
+          </div>
+
+          {COMP.map((c) => (
+            <div className="head-pot" key={c.key}>
+              <span>{c.label}</span>
+              <input
+                type="range"
+                min={c.min}
+                max={c.max}
+                step={c.step}
+                value={t.fx.comp[c.key]}
+                disabled={!t.fx.comp.on}
+                data-testid={`fx-${c.key}`}
+                aria-label={`${t.name} のコンプ ${c.label}`}
+                onChange={(e) => engine.setComp(t.id, c.key, e.currentTarget.valueAsNumber)}
+              />
+              <em>{c.show(t.fx.comp[c.key])}</em>
+            </div>
+          ))}
+        </div>
       </div>
-
-      <label className="head-pot">
-        <span>Room</span>
-        <input type="range" min={0} max={1} step={0.01} value={t.fx.room}
-          aria-label={`${t.name} のルームリバーブ`} data-testid="fx-room"
-          onChange={(e) => engine.setRoom(t.id, e.currentTarget.valueAsNumber)} />
-        <em>{Math.round(t.fx.room * 100)}%</em>
-      </label>
-
-      {COMP.map((c) => (
-        <div className="head-pot" key={c.key}>
-          <span>{c.label}</span>
-          <input
-            type="range"
-            min={c.min}
-            max={c.max}
-            step={c.step}
-            value={t.fx.comp[c.key]}
-            disabled={!t.fx.comp.on}
-            data-testid={`fx-${c.key}`}
-            aria-label={`${t.name} のコンプ ${c.label}`}
-            onChange={(e) => engine.setComp(t.id, c.key, e.currentTarget.valueAsNumber)}
-          />
-          <em>{c.show(t.fx.comp[c.key])}</em>
-        </div>
-      ))}
     </div>
   );
 }

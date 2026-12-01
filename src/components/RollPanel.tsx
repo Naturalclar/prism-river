@@ -34,8 +34,8 @@ export function RollPanel({ snap }: { snap: Snapshot }) {
 
   return (
     <div className="rollpanel" data-testid="rollpanel">
-      <div className="fx-top">
-        <b style={{ "--tc": t.color } as CSSProperties}>{t.name}</b>
+      <div className="fx-top panel-head">
+        <b style={{ "--tc": t.color } as CSSProperties} title={t.name}>{t.name}</b>
         <span>Piano roll</span>
         <button
           className="tog"
