@@ -13,6 +13,7 @@ const JUMP_SEC = 0.1;
 export function Reel({ snap, rack }: { snap: Snapshot; rack: RefObject<HTMLDivElement | null> }) {
   const reel = useRef<HTMLDivElement>(null);
   const [viewW, setViewW] = useState(800);
+  const [viewH, setViewH] = useState(0);
 
   /* 左のヘッダ列（.rack-list）の縦位置をレーンに揃える（#149）。ヘッダ列は
      overflow:hidden で自分ではスクロールしないので、放っておくとレーンだけが
@@ -47,9 +48,15 @@ export function Reel({ snap, rack }: { snap: Snapshot; rack: RefObject<HTMLDivEl
   useLayoutEffect(() => {
     const el = reel.current;
     if (!el) return;
-    const ro = new ResizeObserver(() => setViewW(el.clientWidth));
+    /* 高さはプレイヘッドの長さに使う（#183）。横スクロールバーが出入りしても
+       clientHeight が変わり、content-box の変化として ResizeObserver に届く。 */
+    const measure = () => {
+      setViewW(el.clientWidth);
+      setViewH(el.clientHeight);
+    };
+    const ro = new ResizeObserver(measure);
     ro.observe(el);
-    setViewW(el.clientWidth);
+    measure();
     return () => ro.disconnect();
   }, []);
 
@@ -200,6 +207,11 @@ export function Reel({ snap, rack }: { snap: Snapshot; rack: RefObject<HTMLDivEl
         if (!el.closest(".clip") && !el.closest(".ruler")) engine.select(null);
       }}
     >
+      {/* プレイヘッドは縦スクロールしても表示範囲に貼り付ける（#183）。sticky; top:0 は
+          本来の位置が上へ流れたときにだけ留まるので、コンテンツの先頭（ルーラーより
+          前）に置く。高さ0なのでルーラーやレーンの位置は動かない。 */}
+      <Needle pxPerSec={snap.pxPerSec} visible={snap.tracks.length > 0} height={viewH} />
+
       <Ruler width={width} pxPerSec={snap.pxPerSec} loop={snap.loop} />
 
       <div className="lanes" style={{ width }}>
@@ -234,8 +246,6 @@ export function Reel({ snap, rack }: { snap: Snapshot; rack: RefObject<HTMLDivEl
           </div>
         )}
       </div>
-
-      <Needle pxPerSec={snap.pxPerSec} visible={snap.tracks.length > 0} />
 
       {/* 1本も無いところから録り始めたときは、案内より仮クリップを見せる（#63）。 */}
       {snap.tracks.length === 0 && snap.recTakeId === null && (
