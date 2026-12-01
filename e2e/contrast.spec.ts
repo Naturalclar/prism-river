@@ -85,7 +85,7 @@ function contrast(color: string, layers: string[]) {
 }
 
 /** 各要素の文字色・大きさと、不透明な背景に当たるまでの祖先の背景色を集める。 */
-function collect(page: Page) {
+function collect(page: Page, sels: string[] = TARGETS) {
   return page.evaluate((targets) => {
     const rows: { sel: string; text: string; fontPx: number; color: string; layers: string[] }[] = [];
     for (const sel of targets) {
@@ -105,7 +105,7 @@ function collect(page: Page) {
       }
     }
     return rows;
-  }, TARGETS);
+  }, sels);
 }
 
 for (const scheme of ["dark", "light"] as const) {
@@ -158,6 +158,39 @@ for (const scheme of ["dark", "light"] as const) {
       expect(px, `ルーラーの font: ${c.font}`).toBeGreaterThanOrEqual(MIN_FONT_PX);
       expect(contrast(c.fill, [panel]), `ルーラーの色 ${c.fill} on ${panel}`).toBeGreaterThanOrEqual(MIN_CONTRAST);
     }
+  });
+}
+
+/* 裏の処理の通知の前に残す削除の通知と「元に戻す」（#192）。ログの文（--text-dim）と
+   見分けが付くこと（色が違う）と、#155 と同じ 4.5:1・11px の基準。削除の通知は
+   書き出しの最中に消したときにだけ出るので、上のテストとは別に組む。 */
+for (const scheme of ["dark", "light"] as const) {
+  test(`取り消しに添える削除の通知が、ログの文と見分けられ 4.5:1 以上で読める（${scheme}・#192）`, async ({ page }) => {
+    await page.emulateMedia({ colorScheme: scheme });
+    await load(page, [makeTone("noteA.wav", 440, 2), makeTone("noteB.wav", 550, 2)]);
+    const exp = await page.getByRole("button", { name: "ミックスを書き出す", exact: true }).elementHandle();
+    const del = await page.getByRole("button", { name: "noteB を削除", exact: true }).elementHandle();
+    if (!exp || !del) throw new Error("button not found");
+    /* 書き出しのレンダーが返る前に消す（同じタスクで続けて押す）。 */
+    await page.evaluate(([x, y]) => {
+      (x as HTMLElement).click();
+      (y as HTMLElement).click();
+    }, [exp, del] as const);
+    await expect(page.getByTestId("log")).toContainText("書き出しました");
+    await expect(page.getByTestId("log-undo-note")).toBeVisible();
+
+    const sels = [".log-undo-note", ".log-undo"];
+    const rows = await collect(page, sels);
+    for (const sel of sels) expect(rows.some((r) => r.sel === sel), `${sel} が見つからない`).toBe(true);
+    for (const r of rows) {
+      expect(contrast(r.color, r.layers), `${r.sel} のコントラスト`).toBeGreaterThanOrEqual(MIN_CONTRAST);
+      expect(r.fontPx, `${r.sel} の文字の大きさ`).toBeGreaterThanOrEqual(MIN_FONT_PX);
+    }
+    const [note, message] = await page.evaluate(() => [
+      getComputedStyle(document.querySelector(".log-undo-note") as Element).color,
+      getComputedStyle(document.querySelector(".log") as Element).color,
+    ]);
+    expect(note, "削除の通知の色がログの文と同じ").not.toBe(message);
   });
 }
 
