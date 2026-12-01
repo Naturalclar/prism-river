@@ -211,7 +211,7 @@ export default function App() {
         autoFailed.current = true;
         engine.notify(
           `自動保存できませんでした: ${err instanceof Error ? err.message : String(err)}。` +
-            "「プロジェクトを保存」で手動保存を試すか、不要なトラックを減らしてください。",
+            "「プロジェクトを保存（この端末）」で手動保存を試すか、不要なトラックを減らしてください。",
           /* 編集の後に裏で走る保存の失敗。削除の取り消しは終えない（#192）。 */
           "background",
         );
@@ -233,7 +233,7 @@ export default function App() {
     engine.notify(
       next
         ? "自動保存を ON にしました。編集するたび、この端末のブラウザ内に保存します。"
-        : "自動保存を OFF にしました。以後は「プロジェクトを保存」を押したときだけ保存します。",
+        : "自動保存を OFF にしました。以後は「プロジェクトを保存（この端末）」を押したときだけ保存します。",
     );
   };
 

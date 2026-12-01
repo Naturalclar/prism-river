@@ -1,5 +1,5 @@
 import { createServer } from "vite";
-import { expect, load, makeTone, savedProject, setRange, test } from "./helpers";
+import { expect, load, makeTone, menu, savedProject, setRange, test } from "./helpers";
 
 // React's mount effect replay is only enabled by the development build.
 test("StrictModeの起動時に保存済みトラックを一度だけ復元する", async ({ page }) => {
@@ -31,7 +31,7 @@ test("StrictModeの起動時に保存済みトラックを一度だけ復元す�
     await page.evaluate(() => sessionStorage.setItem("fail-next-restore", "1"));
     await page.reload();
     await expect(page.getByTestId("log")).toContainText("復元に失敗しました");
-    await page.getByRole("button", { name: "前回を復元" }).click();
+    await menu(page, "プロジェクト", "前回を復元");
     await expect(page.getByTestId("log")).toContainText("前回のプロジェクトを復元しました");
     await expect(page.getByTestId("track-head")).toHaveCount(1);
     await expect(page.locator("html")).toHaveAttribute("data-restore-decodes", "2");

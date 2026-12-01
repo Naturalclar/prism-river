@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { expect, makeTone, savedProject, test, wavWindowHz, type Page } from "./helpers";
+import { expect, makeTone, menu, savedProject, test, wavWindowHz, type Page } from "./helpers";
 import { putBytes, putCopy } from "./fixture";
 import { threeTakes, track } from "./take-fixture";
 import { unpackProject } from "../src/lib/projectfile";
@@ -13,7 +13,7 @@ import { PROJECT_VERSION } from "../src/lib/store";
 
 async function exportWav(page: Page): Promise<string> {
   const download = page.waitForEvent("download");
-  await page.getByRole("button", { name: "ミックスを書き出す", exact: true }).click();
+  await menu(page, "書き出し", "WAV で書き出す");
   await expect(page.getByTestId("log")).toContainText("書き出しました", { timeout: 30_000 });
   const p = await (await download).path();
   if (!p) throw new Error("download path unavailable");
@@ -22,7 +22,7 @@ async function exportWav(page: Page): Promise<string> {
 
 async function exportPrism(page: Page, name: string): Promise<string> {
   const download = page.waitForEvent("download");
-  await page.getByRole("button", { name: "プロジェクトを書き出す", exact: true }).click();
+  await menu(page, "プロジェクト", "ファイルに書き出す（.prism）");
   const tmp = await (await download).path();
   if (!tmp) throw new Error("download path unavailable");
   await expect(page.getByTestId("log")).toContainText("プロジェクトを書き出しました");

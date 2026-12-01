@@ -1,7 +1,7 @@
 import { encodeWavBytes } from "../src/lib/wav";
 import { readFileSync } from "node:fs";
 import type { Page } from "@playwright/test";
-import { captureSpeakers, capturedSamples, expect, load, makeTone, savedProject, setRange, test } from "./helpers";
+import { captureSpeakers, capturedSamples, closeMenu, expect, load, makeTone, menu, openMenu, savedProject, setRange, test } from "./helpers";
 
 /** ループする範囲の指定（#88）。ルーラーの横ドラッグで区間を決める。 */
 
@@ -121,7 +121,7 @@ test("保存 → リロード → 復元でループ範囲が戻る", async ({ p
   await load(page, [makeTone("keeploop.wav", 440, 6)]);
   await dragRuler(page, 1, 3);
 
-  await page.getByRole("button", { name: "プロジェクトを保存", exact: true }).click();
+  await menu(page, "プロジェクト", "プロジェクトを保存（この端末）");
   await expect(page.getByTestId("log")).toContainText("プロジェクトを保存しました");
 
   await page.reload();
@@ -138,8 +138,11 @@ test("保存 → リロード → 復元でループ範囲が戻る", async ({ p
 
 test("選択WAVは全体WAVの同じPCM区間と一致する", async ({ page }) => {
   await load(page, [makeTone("bed.wav", 150, 4), makeTone("voice.wav", 330, 2)]);
-  const selected = page.getByRole("button", { name: /選択範囲をWAV/ });
-  await expect(selected).toHaveCount(0);
+  /* ループ範囲が無いうちは、項目はあるが押せない（#160）。 */
+  const selected = page.getByRole("menuitem", { name: /選択範囲を WAV/ });
+  await openMenu(page, "書き出し");
+  await expect(selected).toBeDisabled();
+  await closeMenu(page);
   const clip = await page.getByTestId("clip").nth(1).boundingBox();
   if (!clip) throw new Error("missing second clip");
   const x = clip.x + 35, y = clip.y + clip.height / 2;
@@ -150,11 +153,13 @@ test("選択WAVは全体WAVの同じPCM区間と一致する", async ({ page }) 
   await page.getByRole("button", { name: /のエフェクト$/ }).first().click();
   await setRange(page, "[data-testid=fx-low]", -9);
   await dragRuler(page, 1, 3);
+  await openMenu(page, "書き出し");
   await expect(selected).toContainText("1.00–3.00");
   const all = page.waitForEvent("download");
-  await page.getByRole("button", { name: "ミックスを書き出す", exact: true }).click();
+  await menu(page, "書き出し", "WAV で書き出す");
   const full = readFileSync((await (await all).path())!);
   const download = page.waitForEvent("download");
+  await openMenu(page, "書き出し");
   await selected.click();
   const result = await download;
   expect(result.suggestedFilename()).toBe("prism-river-selection.wav");
@@ -163,7 +168,8 @@ test("選択WAVは全体WAVの同じPCM区間と一致する", async ({ page }) 
   expect(cut.readUInt32LE(40)).toBe(2 * bytesPerSecond);
   expect(cut.subarray(44).equals(full.subarray(44 + bytesPerSecond, 44 + 3 * bytesPerSecond))).toBe(true);
   await page.getByTestId("loop-clear").click();
-  await expect(selected).toHaveCount(0);
+  await openMenu(page, "書き出し");
+  await expect(selected).toBeDisabled();
 });
 
 test("FX比較は同時刻に始まる2音を同音量で切り替え、保存するPCMを変えない", async ({ page }) => {
@@ -179,7 +185,7 @@ test("FX比較は同時刻に始まる2音を同音量で切り替え、保存�
   await dragRuler(page, 1, 3);
   const downloadMix = async () => {
     const dl = page.waitForEvent("download");
-    await page.getByRole("button", { name: "ミックスを書き出す", exact: true }).click();
+    await menu(page, "書き出し", "WAV で書き出す");
     return readFileSync((await (await dl).path())!);
   };
   const before = await downloadMix();
@@ -201,7 +207,7 @@ test("FX比較は同時刻に始まる2音を同音量で切り替え、保存�
   await page.getByRole("button", { name: "比較を停止" }).click();
   expect((await downloadMix()).equals(before)).toBe(true);
   // Compare the captured audition against the WAV sample level, with Master well below unity.
-  await page.getByRole("button", { name: "レンダーを試聴" }).click();
+  await menu(page, "書き出し", "レンダーを試聴");
   const preview = await rms();
   let energy = 0;
   for (let i = 0; i < 4096; i++) {

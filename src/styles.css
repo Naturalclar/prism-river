@@ -121,6 +121,9 @@ input[type=range]::-moz-range-thumb{
   border:2px solid var(--panel); cursor:pointer;
 }
 
+#mVol{width:88px}
+#zoom{width:76px}
+.buspot input{width:48px}
 /* 当たり判定の拡張（#158）。見た目の大きさは保ったまま、透明な ::before を
    --hit 四方（WCAG 2.2 の 2.5.8 は 24px）まで外へ広げる。% は自身の箱の幅・高さ
    なので calc(50% - --hit/2) で中心を揃え、元から大きい辺は min() で縮めない。
@@ -153,6 +156,63 @@ input[type=range]::-moz-range-thumb{
 /* 押下状態を持つ .ghost（A/B 比較・自動保存など）は、選択中の側を .tog と同じ
    アクセント塗りで示す。枠だけでは「いまどちらを聴いているか」が見分けられない（#153）。 */
 .ghost[aria-pressed="true"]{background:var(--accent); border-color:var(--accent); color:var(--accent-ink)}
+
+/* Deck を1段に収める（#160）。ボタンをメニューにまとめても、ロゴの副題と
+   トランスポート・スライダーの幅だけで 1280 幅を超えるので、幅に応じて詰める。
+   1860 未満では副題を外し、1680 未満では間隔・キー・時計を一回り小さくする
+   （1440 未満ではさらに少し。フェーダーは下で幅ごとに決める）。ロゴ（アプリ名）は 1366 以上なら詰めた状態で並べても収まるので残し、
+   1365 以下でだけ見た目から外す（見出しはスクリーンリーダー向けに残す。タブの
+   タイトルにも名前は出ている）。 */
+@media (max-width:1859px){
+  .brand small{display:none}
+}
+@media (max-width:1679px){
+  .deck{gap:10px; padding:10px 12px}
+  .key{width:34px}
+  .clock{font-size:20px; padding:3px 8px; min-width:0}
+  .clock i{font-size:13px}
+  .meter{width:40px}
+  .acts .ghost{padding:7px 10px}
+}
+/* フェーダーは本当に足りない幅でだけ短くする。短いほどつまみ（13px）の動かせる幅が
+   減り、1px あたりの変化が大きくなってマウスで合わせにくい（バス 48px で 35px 動く）。
+   1500 以上は元の長さ、1440〜1499 は一回り、1260〜1439 だけさらに短くする。
+   1260 未満はどのみち折り返すので、縮めても段数は減らない。元の長さに戻す。 */
+@media (max-width:1499px){
+  #mVol{width:72px}
+  #zoom{width:64px}
+  .buspot input{width:40px}
+}
+@media (min-width:1260px) and (max-width:1439px){
+  #mVol{width:60px}
+  #zoom{width:52px}
+  /* バス名の前の丸（#156）の 9px×3 ぶんも、ここで取り返す。 */
+  .buspot input{width:32px}
+}
+@media (max-width:1259px){
+  #mVol{width:88px}
+  #zoom{width:76px}
+  .buspot input{width:48px}
+}
+/* 1366〜1439（よくあるノート PC の幅）でロゴを並べると余りが 2px ほどしかなく、
+   書き出し中にボタンの文言が1文字伸びただけで折り返す。間隔とロゴを少しだけ詰める。 */
+@media (max-width:1439px){
+  .deck{gap:8px}
+  .acts{gap:6px}
+  .brand h1{font-size:17px}
+}
+@media (max-width:1365px){
+  .brand{
+    position:absolute; width:1px; height:1px; overflow:hidden;
+    clip:rect(0 0 0 0); clip-path:inset(50%); white-space:nowrap;
+  }
+}
+/* 折り返した段どうしの間隔。スライダーは当たり判定のために上下へ 5px ずつはみ出す
+   （#204）ので、10px 未満だと上下の段のスライダーの判定が食い合う（1439px 以下の
+   gap:8px のまま）。上の gap より後に置く。 */
+@media (max-width:1259px){
+  .deck{row-gap:10px}
+}
 
 /* ── workspace ───────────────────────────────────────────────────────── */
 /* 最低の高さ＝ルーラー 30px ＋レーン 1 本（LANE_H＝110px）＋横スクロールバーの余裕。
@@ -541,6 +601,15 @@ input[type=range]::-moz-range-thumb{
 .ctxmenu button.danger:hover{background:var(--danger); color:var(--danger-ink)}
 .ctx-sep{height:1px; background:var(--line); margin:3px 0}
 
+/* Deck のプルダウン（#160）。見た目は右クリックメニューと同じ .ctxmenu を使う。 */
+.deck-menu-btn{white-space:nowrap}
+.deck-menu-btn .caret{margin-left:6px; font-size:11px; color:var(--text-faint)}
+.deck-menu-btn[aria-expanded="true"]{border-color:var(--accent)}
+.deck-menu{min-width:220px}
+.deck-menu button{white-space:nowrap}
+.deck-menu button:disabled{opacity:.38; cursor:not-allowed}
+.deck-menu button:disabled:hover{background:none; color:inherit}
+
 /* テイク（#165）。クリップ左下の表示と、そこから開く一覧。
    当たり判定は 24px 以上にする（#158）。文字はトラック色ではなく本文色——
    トラック色はライトテーマで読めない（#156）。 */
@@ -618,14 +687,18 @@ input[type=range]::-moz-range-thumb{
 /* テレメトリの右隣だと幅が足りず画面外に出ていた（#150）。1行を占有し、長い文は折り返す。 */
 .log{
   padding:5px 14px; border-top:1px solid var(--line); font-family:"IBM Plex Mono",monospace;
-  font-size:11.5px; line-height:1.5; color:var(--text-dim); white-space:normal; overflow-wrap:anywhere;
+  font-size:11.5px; color:var(--text-dim); white-space:normal; overflow-wrap:anywhere;
+  /* 行の高さは整数 px にする。1.5em（17.25px）だとログの高さに端数が出て、残りを使う
+     .reel の高さも端数になり、一番下までスクロールしても最後の行が 0.25px 欠ける。
+     以前は Deck の高さの端数（192.75px）が偶然打ち消していた（#160 で Deck が 59px に）。 */
+  line-height:18px;
   /* 対応外ファイルを全部並べる文などは長さに上限がない。3行で止めて残りはスクロールで読む。 */
-  min-height:calc(1.5em + 10px); max-height:calc(3 * 1.5em + 10px); overflow-y:auto;
+  min-height:calc(18px + 10px); max-height:calc(3 * 18px + 10px); overflow-y:auto;
 }
 /* 狭い幅では短い文も2行になりがち。行数が変わるたびにタイムラインとパネルが
    上下しないよう、2行ぶんを常に確保する。 */
 @media (max-width:680px){
-  .log{min-height:calc(2 * 1.5em + 10px)}
+  .log{min-height:calc(2 * 18px + 10px)}
 }
 /* 削除通知の「元に戻す」（#159）。ログの行の高さを押し広げない大きさにする。 */
 .log-undo{

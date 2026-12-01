@@ -1,4 +1,4 @@
-import { canvasPixelSum, expect, load, makeTone, savedProject, test, type Page } from "./helpers";
+import { canvasPixelSum, closeMenu, expect, load, makeTone, menu, menuItem, savedProject, test, type Page } from "./helpers";
 
 /** マイク録音（フェイクデバイス・権限拒否）。 */
 
@@ -20,7 +20,7 @@ test("マイク録音を停止するとトラックが1本増える", async ({ p
 
   /* 録音したトラックもそのまま書き出しに乗る。 */
   const download = page.waitForEvent("download");
-  await page.getByRole("button", { name: "ミックスを書き出す", exact: true }).click();
+  await menu(page, "書き出し", "WAV で書き出す");
   await expect(page.getByTestId("log")).toContainText("書き出しました", { timeout: 15_000 });
   expect((await download).suggestedFilename()).toBe("prism-river-mix.wav");
 });
@@ -157,18 +157,18 @@ test("マイクの許可待ちの間に停止を押すと、録音も再生も�
 
 /* #147: 試聴は再生を止めて鳴る。その状態で録音を止めたとき、試聴の音だけが
    残らない。停止後のデコードを保留して、トラックが増える前の状態を見る
-   （トラックが増えるとレンダー結果ごと捨てられ、試聴ボタン自体が消える）。 */
+   （トラックが増えるとレンダー結果ごと捨てられ、試聴の項目が無効になる）。 */
 test("録音を止めると、鳴っていたレンダーの試聴も止まる", async ({ page }) => {
   await load(page, [makeTone("base.wav", 440, 30)]);
   const download = page.waitForEvent("download");
-  await page.getByRole("button", { name: "ミックスを書き出す", exact: true }).click();
+  await menu(page, "書き出し", "WAV で書き出す");
   await download;
-  await expect(page.getByRole("button", { name: "レンダーを試聴" })).toBeVisible({ timeout: 15_000 });
+  await expect(await menuItem(page, "書き出し", "レンダーを試聴")).toBeEnabled({ timeout: 15_000 });
 
   await page.getByRole("button", { name: "マイクから録音", exact: true }).click();
   await expect(page.getByTestId("log")).toContainText("録音中");
-  await page.getByRole("button", { name: "レンダーを試聴" }).click();
-  await expect(page.getByRole("button", { name: "試聴を止める" })).toBeVisible();
+  await menu(page, "書き出し", "レンダーを試聴");
+  await expect(await menuItem(page, "書き出し", "試聴を止める")).toBeVisible();
   await expect(page.getByRole("button", { name: "録音を停止", exact: true })).toBeVisible();
   await page.waitForTimeout(500);
 
@@ -182,8 +182,9 @@ test("録音を止めると、鳴っていたレンダーの試聴も止まる",
     };
   });
   await page.getByRole("button", { name: "録音を停止", exact: true }).click();
-  await expect(page.getByRole("button", { name: "レンダーを試聴" })).toBeVisible();
-  await expect(page.getByRole("button", { name: "試聴を止める" })).toHaveCount(0);
+  await expect(await menuItem(page, "書き出し", "レンダーを試聴")).toBeEnabled();
+  await expect(page.getByRole("menuitem", { name: "試聴を止める" })).toHaveCount(0);
+  await closeMenu(page);
 
   /* 合図は、デコードが保留に入ってから送る。停止からデコードまでは非同期
      （停止イベント → Blob の読み出し）なので、先に送ると誰も受け取らず、
@@ -515,14 +516,14 @@ test("新規プロジェクトに前の録音のデコード結果を保存し�
   await page.getByRole("button", { name: "録音を停止", exact: true }).click();
   await expect(page.locator("html")).toHaveAttribute("data-old-recording", "held");
   page.once("dialog", dialog => dialog.accept());
-  await page.getByRole("button", { name: "新規プロジェクト", exact: true }).click();
+  await menu(page, "プロジェクト", "新規プロジェクト");
   await expect(page.getByTestId("log")).toContainText("新規プロジェクトを始めました");
   await page.evaluate(() => window.dispatchEvent(new Event("finish-old")));
   await page.waitForTimeout(1600);
   await expect(page.getByTestId("track-head")).toHaveCount(0);
   await expect(page.getByTestId("rec-clip")).toHaveCount(0);
   await page.reload();
-  await expect(page.getByRole("button", { name: "新規プロジェクト", exact: true })).toBeDisabled();
+  await expect(await menuItem(page, "プロジェクト", "新規プロジェクト")).toBeDisabled();
   await expect(page.getByTestId("track-head")).toHaveCount(0);
 });
 

@@ -1,4 +1,4 @@
-import { expect, load, makeTone, test, type Page } from "./helpers";
+import { expect, load, makeTone, menu, test, type Page } from "./helpers";
 
 /**
  * 編集パネルのドック（#152）。FX / ドラム / ピアノロール / 移調・テンポのパネルは
@@ -145,12 +145,12 @@ for (const [width, height] of [
     expect(await name.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
 
     /* B) そのまま打ち込みを追加 → ロールが開く。続けてドラム、移調・テンポも。 */
-    await page.getByRole("button", { name: "打ち込みを追加", exact: true }).click();
+    await menu(page, "追加", "打ち込みを追加");
     await expect(page.getByTestId("rollpanel")).toBeVisible();
     expect.soft(await unreachableHeadControls(page), "B: 届かないヘッダの操作部品").toEqual([]);
     await expectPanelsUsable(page, ["fxpanel", "rollpanel"]);
 
-    await page.getByRole("button", { name: "ドラムを追加", exact: true }).click();
+    await menu(page, "追加", "ドラムを追加");
     await expect(page.getByTestId("drumpanel")).toBeVisible();
     await expect(page.getByTestId("track-head")).toHaveCount(6);
     /* 追加したドラムが選ばれ、FX はドラムのトラックに付いていく（#79）。 */
@@ -199,7 +199,7 @@ test("390px で FX を開いたトラック自身の FX ボタンでパネルを
 
 test("390px でドラムのパネルが画面内に収まる（#152）", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.getByRole("button", { name: "ドラムを追加", exact: true }).click();
+  await menu(page, "追加", "ドラムを追加");
   const panel = page.getByTestId("drumpanel");
   await expect(panel).toBeVisible();
   expect(await panelState(page, "drumpanel")).toEqual({ heading: true, close: true, onScreen: true });

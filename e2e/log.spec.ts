@@ -1,4 +1,4 @@
-import { expect, load, makeTone, test, type Page } from "./helpers";
+import { expect, load, makeTone, menu, test, type Page } from "./helpers";
 
 /**
  * 下段のログ（#150）。操作結果も失敗もここにしか出ないので、どの幅でも
@@ -13,7 +13,7 @@ for (const width of [390, 1024, 1440]) {
       makeTone("logB.wav", 330, 1),
       makeTone("logC.wav", 220, 1),
     ]);
-    await page.getByRole("button", { name: "打ち込みを追加", exact: true }).click();
+    await menu(page, "追加", "打ち込みを追加");
 
     const log = page.getByTestId("log");
     await expect(log).toContainText("格子を押すと音が置けます。");

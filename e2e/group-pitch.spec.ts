@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { expect, load, makeTone, savedProject, test, type Page } from "./helpers";
+import { expect, load, makeTone, menu, savedProject, test, type Page } from "./helpers";
 
 const button = (page: Page, name: string) => page.getByRole("button", { name, exact: true });
 async function project(page: Page) {
@@ -9,7 +9,7 @@ async function project(page: Page) {
 }
 async function exportMix(page: Page) {
   const download = page.waitForEvent("download");
-  await button(page, "ミックスを書き出す").click();
+  await menu(page, "書き出し", "WAV で書き出す");
   const path = await (await download).path();
   if (!path) throw new Error("WAV not downloaded");
   return readFileSync(path);

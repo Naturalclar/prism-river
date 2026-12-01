@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
-import { expect, load, makeTone, savedProject, setRange, test } from "./helpers";
+import { expect, load, makeTone, menu, savedProject, setRange, test } from "./helpers";
 
 test("ブラウザAPIから2案を試聴し、採用・Undo・旧案の拒否を確認する", async ({ page }) => {
   await load(page, [makeTone("vocal.wav", 330, 3), makeTone("backing.wav", 550, 3)]);
@@ -59,7 +59,7 @@ test("ブラウザAPIから2案を試聴し、採用・Undo・旧案の拒否を
   expect(applied.tracks[1]).toEqual(original.tracks[1]);
   await expect.poll(async () => (await savedProject(page))?.tracks[0].fx.room).toBe(0.35);
   const download = page.waitForEvent("download");
-  await page.getByRole("button", { name: /選択範囲をWAV/ }).click();
+  await menu(page, "書き出し", /選択範囲を WAV/);
   const file = await (await download).path();
   expect(createHash("sha256").update(readFileSync(file!)).digest("hex")).toBe(plans.digest);
   await page.evaluate(() => window.prismRiver.undo());

@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { encodeWavBytes } from "../src/lib/wav";
-import { captureSpeakers, capturedSamples, expect, load, makeTone, savedProject, setRange, test, wavWindowPeak } from "./helpers";
+import { captureSpeakers, capturedSamples, expect, load, makeTone, menu, savedProject, setRange, test, wavWindowPeak } from "./helpers";
 
 /** トラックエフェクト（EQ / コンプ）。 */
 
@@ -10,7 +10,7 @@ test("EQ の低シェルフが書き出しに効く", async ({ page }) => {
   await load(page, [makeTone("eq.wav", 150, 2)]);
 
   const d1 = page.waitForEvent("download");
-  await page.getByRole("button", { name: "ミックスを書き出す", exact: true }).click();
+  await menu(page, "書き出し", "WAV で書き出す");
   const plain = await (await d1).path();
   if (!plain) throw new Error("download path unavailable");
 
@@ -20,7 +20,7 @@ test("EQ の低シェルフが書き出しに効く", async ({ page }) => {
   await expect(page.getByTestId("fxpanel")).toContainText("-12 dB");
 
   const d2 = page.waitForEvent("download");
-  await page.getByRole("button", { name: "ミックスを書き出す", exact: true }).click();
+  await menu(page, "書き出し", "WAV で書き出す");
   const cut = await (await d2).path();
   if (!cut) throw new Error("download path unavailable");
 
@@ -64,7 +64,7 @@ test("roomの末尾、バス、再読み込み後のPCMが一致する", async (
   await fx.click();
   const mix = async () => {
     const download = page.waitForEvent("download");
-    await page.getByRole("button", { name: "ミックスを書き出す", exact: true }).click();
+    await menu(page, "書き出し", "WAV で書き出す");
     return (await (await download).path())!;
   };
   expect(wavWindowPeak(await mix(), 1, 1.1)).toBe(0);

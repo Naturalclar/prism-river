@@ -2,6 +2,7 @@ import { useRef, type CSSProperties } from "react";
 import { engine } from "../audio/instance";
 import { BUS_IDS, BUS_INFO, type Snapshot } from "../audio/engine";
 import { Clock } from "./Clock";
+import { DeckMenu } from "./DeckMenu";
 import { Meters } from "./Meters";
 
 const PLAY = "M3 2l11 6-11 6z";
@@ -133,7 +134,6 @@ export function Deck({
           max={1.4}
           step={0.01}
           value={snap.masterVol}
-          style={{ width: 88 }}
           onChange={(e) => engine.setMaster(e.currentTarget.valueAsNumber)}
         />
         <Meters />
@@ -152,7 +152,6 @@ export function Deck({
               max={1.4}
               step={0.01}
               value={snap.busVol[b]}
-              style={{ width: 48 }}
               aria-label={`${BUS_INFO[b].label}バス（${BUS_INFO[b].sister}）の音量`}
               onChange={(e) => engine.setBusVol(b, e.currentTarget.valueAsNumber)}
             />
@@ -169,124 +168,157 @@ export function Deck({
           max={400}
           step={1}
           value={snap.pxPerSec}
-          style={{ width: 76 }}
           onChange={(e) => engine.setPxPerSec(e.currentTarget.valueAsNumber)}
         />
       </div>
 
       <div className="spacer" />
 
+      {/* 追加 / 書き出し / プロジェクト の3つにまとめて1段に収める（#160）。
+          E2E が文言で項目を探すので、項目の文言は元のボタンに揃えてある。 */}
       <div className="acts">
-        <button
-          className="ghost"
-          title="音声ファイルのほか、音声つき動画（mp4 / mov / webm 等）や MIDI（.mid）、書き出したプロジェクト（.prism）も取り込める"
-          onClick={() => picker.current?.click()}
-        >
-          音声を追加
-        </button>
-        <button
-          className="ghost"
-          title="アプリ内でドラムパターンを作ってトラックにする"
-          onClick={() => void engine.addDrums()}
-        >
-          ドラムを追加
-        </button>
-        <button
-          className="ghost"
-          title="ピアノロールでノートを打ち込んでトラックにする"
-          onClick={() => void engine.addRoll()}
-        >
-          打ち込みを追加
-        </button>
-        <button
-          className="ghost"
-          disabled={idle || snap.exporting}
-          onClick={() => void engine.bounce()}
-        >
-          ミックスを書き出す
-        </button>
-        {snap.loop && (
-          <button className="ghost" disabled={idle || snap.exporting}
-            onClick={() => void engine.bounce("selection")}>
-            選択範囲をWAVで書き出す（{snap.loop.start.toFixed(2)}–{snap.loop.end.toFixed(2)} 秒）
+        <DeckMenu label="追加" testId="menu-add">
+          <button
+            role="menuitem"
+            tabIndex={-1}
+            title="音声ファイルのほか、音声つき動画（mp4 / mov / webm 等）や MIDI（.mid）、書き出したプロジェクト（.prism）も取り込める"
+            onClick={() => picker.current?.click()}
+          >
+            音声を追加
           </button>
-        )}
-        <button
-          className="ghost"
-          disabled={idle || snap.exporting}
-          title="実時間で再生しながら録るので、ミックスの長さぶん時間がかかる"
-          onClick={() => void engine.bounceWebm()}
+          <button
+            role="menuitem"
+            tabIndex={-1}
+            title="アプリ内でドラムパターンを作ってトラックにする"
+            onClick={() => void engine.addDrums()}
+          >
+            ドラムを追加
+          </button>
+          <button
+            role="menuitem"
+            tabIndex={-1}
+            title="ピアノロールでノートを打ち込んでトラックにする"
+            onClick={() => void engine.addRoll()}
+          >
+            打ち込みを追加
+          </button>
+        </DeckMenu>
+        {/* 書き出し中・試聴中は閉じたボタンにも出す。どの形式かは項目側の文言
+            （「webm 書き出し中 …」等）で分かる。ボタンの文言を「書き出し」と1文字しか
+            違えないのは、幅が変わると書き出しのたびに Deck が折り返すから（#160）。 */}
+        <DeckMenu
+          label={snap.webmBusy || snap.mp3Busy ? "書き出し中" : snap.auditioning ? "試聴中" : "書き出し"}
+          testId="menu-export"
         >
-          {snap.webmBusy ? "webm 書き出し中 …" : "webm で書き出す"}
-        </button>
-        <button
-          className="ghost"
-          disabled={idle || snap.exporting}
-          title="WASM（LAME）でオフラインエンコードする。実時間はかからない"
-          onClick={() => void engine.bounceMp3()}
-        >
-          {snap.mp3Busy ? "MP3 書き出し中 …" : "MP3 で書き出す"}
-        </button>
-        {snap.hasRender && (
-          <button className="ghost" onClick={() => engine.audition()}>
+          {/* 形式を名前に出す。以前の「ミックスを書き出す」だけ WAV と分からなかった。 */}
+          <button role="menuitem" tabIndex={-1} disabled={idle || snap.exporting} onClick={() => void engine.bounce()}>
+            WAV で書き出す
+          </button>
+          {/* ループ範囲が無いときも項目は残して無効にする。出たり消えたりすると
+              他の項目の位置が動く（#160）。 */}
+          <button
+            role="menuitem"
+            tabIndex={-1}
+            disabled={idle || snap.exporting || !snap.loop}
+            title={snap.loop ? undefined : "ループ範囲を選ぶと書き出せる"}
+            onClick={() => void engine.bounce("selection")}
+          >
+            選択範囲を WAV で書き出す
+            {snap.loop && `（${snap.loop.start.toFixed(2)}–${snap.loop.end.toFixed(2)} 秒）`}
+          </button>
+          <button
+            role="menuitem"
+            tabIndex={-1}
+            disabled={idle || snap.exporting}
+            title="実時間で再生しながら録るので、ミックスの長さぶん時間がかかる"
+            onClick={() => void engine.bounceWebm()}
+          >
+            {snap.webmBusy ? "webm 書き出し中 …" : "webm で書き出す"}
+          </button>
+          <button
+            role="menuitem"
+            tabIndex={-1}
+            disabled={idle || snap.exporting}
+            title="WASM（LAME）でオフラインエンコードする。実時間はかからない"
+            onClick={() => void engine.bounceMp3()}
+          >
+            {snap.mp3Busy ? "MP3 書き出し中 …" : "MP3 で書き出す"}
+          </button>
+          {/* 試聴も書き出した結果を聴く操作なのでここに置く。書き出すまでは無効のまま
+              残し、書き出した瞬間にボタンが増えて Deck が折り返すのを避ける（#160）。
+              試聴は再生 / 停止でも止まる。 */}
+          <div className="ctx-sep" role="separator" />
+          <button role="menuitem" tabIndex={-1} disabled={!snap.hasRender} onClick={() => engine.audition()}>
             {snap.auditioning ? "試聴を止める" : "レンダーを試聴"}
           </button>
-        )}
-        <button
-          className="ghost"
-          disabled={(idle && savedAt === null) || storeBusy}
-          title="トラックを全部消してまっさらから始める。端末内の保存データも消える"
-          onClick={onNew}
-        >
-          新規プロジェクト
-        </button>
-        <button
-          className="ghost"
-          disabled={storeBusy}
-          title="書き出したプロジェクト（.prism）を開く。今のトラックは置き換わる"
-          onClick={() => projectPicker.current?.click()}
-        >
-          プロジェクトを読み込む
-        </button>
-        <button
-          className="ghost"
-          disabled={idle || storeBusy}
-          title="トラック構成と音声をこの端末のブラウザ内に保存する"
-          onClick={onSave}
-        >
-          プロジェクトを保存
-        </button>
-        <button
-          className="ghost"
-          disabled={idle || snap.exporting}
-          title="トラック構成と音声を1ファイル（.prism・無圧縮 ZIP）に書き出す。別の端末で開いたりバックアップに使える"
-          onClick={() => void engine.exportProjectFile()}
-        >
-          プロジェクトを書き出す
-        </button>
-        <button
-          className="ghost"
-          aria-pressed={auto}
-          data-testid="autosave"
-          title={
-            auto
-              ? "編集するたびこの端末のブラウザ内に保存する。リロードしても続きから開く"
-              : "自動保存は切ってある。保存は「プロジェクトを保存」を押したときだけ"
-          }
-          onClick={onToggleAuto}
-        >
-          自動保存 {auto ? "ON" : "OFF"}
-        </button>
-        {savedAt !== null && idle && (
-          <button className="ghost" disabled={storeBusy} onClick={onRestore}>
-            前回を復元
+        </DeckMenu>
+        {/* .prism の書き出し中も、閉じたボタンで分かるようにする（#160）。 */}
+        <DeckMenu label={snap.projectBusy ? "書き出し中" : "プロジェクト"} testId="menu-project">
+          <button
+            role="menuitem"
+            tabIndex={-1}
+            disabled={storeBusy}
+            title="書き出したプロジェクト（.prism）を開く。今のトラックは置き換わる"
+            onClick={() => projectPicker.current?.click()}
+          >
+            プロジェクトを読み込む
           </button>
-        )}
-        {savedAt !== null && (
-          <button className="ghost" disabled={storeBusy} onClick={onDiscard}>
-            保存データを消す
+          {/* 「保存」（端末内）と「書き出す」（ファイル）の違いを title を読まずに分かるように（#160）。 */}
+          <button
+            role="menuitem"
+            tabIndex={-1}
+            disabled={idle || storeBusy}
+            title="トラック構成と音声をこの端末のブラウザ内に保存する"
+            onClick={onSave}
+          >
+            プロジェクトを保存（この端末）
           </button>
-        )}
+          <button
+            role="menuitem"
+            tabIndex={-1}
+            disabled={idle || snap.exporting || snap.projectBusy}
+            title="トラック構成と音声を1ファイル（.prism・無圧縮 ZIP）に書き出す。別の端末で開いたりバックアップに使える"
+            onClick={() => void engine.exportProjectFile()}
+          >
+            {snap.projectBusy ? "ファイルに書き出し中 …" : "ファイルに書き出す（.prism）"}
+          </button>
+          <button
+            role="menuitemcheckbox"
+            tabIndex={-1}
+            aria-checked={auto}
+            data-testid="autosave"
+            title={
+              auto
+                ? "編集するたびこの端末のブラウザ内に保存する。リロードしても続きから開く"
+                : "自動保存は切ってある。保存は「プロジェクトを保存（この端末）」を押したときだけ"
+            }
+            onClick={onToggleAuto}
+          >
+            自動保存 {auto ? "ON" : "OFF"}
+          </button>
+          {savedAt !== null && idle && (
+            <button role="menuitem" tabIndex={-1} disabled={storeBusy} onClick={onRestore}>
+              前回を復元
+            </button>
+          )}
+          {/* 今のトラックや保存データを消す2つは、区切り線の下に離す（#160）。 */}
+          <div className="ctx-sep" role="separator" />
+          <button
+            role="menuitem"
+            tabIndex={-1}
+            className="danger"
+            disabled={(idle && savedAt === null) || storeBusy}
+            title="トラックを全部消してまっさらから始める。端末内の保存データも消える"
+            onClick={onNew}
+          >
+            新規プロジェクト
+          </button>
+          {savedAt !== null && (
+            <button role="menuitem" tabIndex={-1} className="danger" disabled={storeBusy} onClick={onDiscard}>
+              保存データを消す
+            </button>
+          )}
+        </DeckMenu>
       </div>
 
       <input

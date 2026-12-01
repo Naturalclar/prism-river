@@ -1,4 +1,4 @@
-import { expect, load, makeTone, test, type Page } from "./helpers";
+import { closeMenu, expect, load, makeTone, menu, openMenu, test, type Page } from "./helpers";
 
 /**
  * 補助テキストの読みやすさ（#155）。ラベルや数値（VOL / PAN の値、EQ の dB、BPM、
@@ -108,57 +108,66 @@ function collect(page: Page, sels: string[] = TARGETS) {
   }, sels);
 }
 
+/* 1920 はロゴの副題（.brand small、1860px 以上でだけ出る）を含めて見る。1280 は Deck を
+   詰める CSS（#160）の側を通すために見る。そこでは副題は出ないので対象から外す。 */
+const WIDTHS = [
+  { width: 1920, height: 900, skip: [] as string[] },
+  { width: 1280, height: 720, skip: [".brand small"] },
+];
 for (const scheme of ["dark", "light"] as const) {
-  test(`補助テキストが 4.5:1 以上・11px 以上で読める（${scheme}・#155）`, async ({ page }) => {
-    /* ルーラーは canvas に描くので、fillText の瞬間の font と fillStyle を拾う。 */
-    await page.addInitScript(() => {
-      const w = window as unknown as RulerLog;
-      w.rulerText = [];
-      const orig = CanvasRenderingContext2D.prototype.fillText;
-      CanvasRenderingContext2D.prototype.fillText = function (...args) {
-        if (this.canvas.closest?.(".ruler")) w.rulerText.push({ font: this.font, fill: String(this.fillStyle) });
-        return orig.apply(this, args);
-      };
+  for (const vp of WIDTHS) {
+    test(`補助テキストが 4.5:1 以上・11px 以上で読める（${scheme}・${vp.width}・#155）`, async ({ page }) => {
+      /* ルーラーは canvas に描くので、fillText の瞬間の font と fillStyle を拾う。 */
+      await page.addInitScript(() => {
+        const w = window as unknown as RulerLog;
+        w.rulerText = [];
+        const orig = CanvasRenderingContext2D.prototype.fillText;
+        CanvasRenderingContext2D.prototype.fillText = function (...args) {
+          if (this.canvas.closest?.(".ruler")) w.rulerText.push({ font: this.font, fill: String(this.fillStyle) });
+          return orig.apply(this, args);
+        };
+      });
+      await page.emulateMedia({ colorScheme: scheme });
+      await page.setViewportSize({ width: vp.width, height: vp.height });
+      await page.goto("/");
+
+      await load(page, [makeTone("a.wav", 150, 2), makeTone("b.wav", 300, 2)]);
+      await menu(page, "追加", "ドラムを追加");
+      await expect(page.getByTestId("drumpanel")).toBeVisible();
+      await menu(page, "追加", "打ち込みを追加");
+      await expect(page.locator(".rollpanel")).toBeVisible();
+      /* パネル同士が重なるので、ボタンはクリック位置ではなく要素に直接押す。 */
+      const press = (name: string) =>
+        page.getByRole("button", { name, exact: true }).evaluate((b) => (b as HTMLElement).click());
+      await press("b の移調・テンポ");
+      await expect(page.getByTestId("stretchpanel")).toBeVisible();
+      /* 最後に a の FX を開いて a を選択中にする（選択中ヘッダの背景が一番厳しい）。 */
+      await press("a のエフェクト");
+      await expect(page.getByTestId("fxpanel")).toBeVisible();
+      await expect(page.getByTestId("track-head").first()).toHaveClass(/selected/);
+
+      const rows = await collect(page);
+      for (const sel of TARGETS.filter((t) => !vp.skip.includes(t)))
+        expect(rows.some((r) => r.sel === sel), `${sel} が見つからない`).toBe(true);
+      const bad: string[] = [];
+      for (const r of rows) {
+        const ratio = contrast(r.color, r.layers);
+        if (ratio < MIN_CONTRAST || r.fontPx < MIN_FONT_PX)
+          bad.push(`${r.sel} 「${r.text}」 ${r.fontPx}px ${ratio.toFixed(2)}:1`);
+      }
+      expect([...new Set(bad)], "コントラスト 4.5 未満または 11px 未満の文字").toEqual([]);
+
+      /* ルーラーの目盛り: 塗り色と --panel のコントラスト、フォントの大きさ。 */
+      const calls = () => page.evaluate(() => (window as unknown as RulerLog).rulerText);
+      await expect.poll(async () => (await calls()).length).toBeGreaterThan(0);
+      const panel = await page.evaluate(() => getComputedStyle(document.body).getPropertyValue("--panel").trim());
+      for (const c of await calls()) {
+        const px = Number(c.font.match(/([\d.]+)px/)?.[1] ?? 0);
+        expect(px, `ルーラーの font: ${c.font}`).toBeGreaterThanOrEqual(MIN_FONT_PX);
+        expect(contrast(c.fill, [panel]), `ルーラーの色 ${c.fill} on ${panel}`).toBeGreaterThanOrEqual(MIN_CONTRAST);
+      }
     });
-    await page.emulateMedia({ colorScheme: scheme });
-    await page.setViewportSize({ width: 1440, height: 900 });
-    await page.goto("/");
-
-    await load(page, [makeTone("a.wav", 150, 2), makeTone("b.wav", 300, 2)]);
-    await page.getByRole("button", { name: "ドラムを追加", exact: true }).click();
-    await expect(page.getByTestId("drumpanel")).toBeVisible();
-    await page.getByRole("button", { name: "打ち込みを追加", exact: true }).click();
-    await expect(page.locator(".rollpanel")).toBeVisible();
-    /* パネル同士が重なるので、ボタンはクリック位置ではなく要素に直接押す。 */
-    const press = (name: string) =>
-      page.getByRole("button", { name, exact: true }).evaluate((b) => (b as HTMLElement).click());
-    await press("b の移調・テンポ");
-    await expect(page.getByTestId("stretchpanel")).toBeVisible();
-    /* 最後に a の FX を開いて a を選択中にする（選択中ヘッダの背景が一番厳しい）。 */
-    await press("a のエフェクト");
-    await expect(page.getByTestId("fxpanel")).toBeVisible();
-    await expect(page.getByTestId("track-head").first()).toHaveClass(/selected/);
-
-    const rows = await collect(page);
-    for (const sel of TARGETS) expect(rows.some((r) => r.sel === sel), `${sel} が見つからない`).toBe(true);
-    const bad: string[] = [];
-    for (const r of rows) {
-      const ratio = contrast(r.color, r.layers);
-      if (ratio < MIN_CONTRAST || r.fontPx < MIN_FONT_PX)
-        bad.push(`${r.sel} 「${r.text}」 ${r.fontPx}px ${ratio.toFixed(2)}:1`);
-    }
-    expect([...new Set(bad)], "コントラスト 4.5 未満または 11px 未満の文字").toEqual([]);
-
-    /* ルーラーの目盛り: 塗り色と --panel のコントラスト、フォントの大きさ。 */
-    const calls = () => page.evaluate(() => (window as unknown as RulerLog).rulerText);
-    await expect.poll(async () => (await calls()).length).toBeGreaterThan(0);
-    const panel = await page.evaluate(() => getComputedStyle(document.body).getPropertyValue("--panel").trim());
-    for (const c of await calls()) {
-      const px = Number(c.font.match(/([\d.]+)px/)?.[1] ?? 0);
-      expect(px, `ルーラーの font: ${c.font}`).toBeGreaterThanOrEqual(MIN_FONT_PX);
-      expect(contrast(c.fill, [panel]), `ルーラーの色 ${c.fill} on ${panel}`).toBeGreaterThanOrEqual(MIN_CONTRAST);
-    }
-  });
+  }
 }
 
 /* 裏の処理の通知の前に残す削除の通知と「元に戻す」（#192）。ログの文（--text-dim）と
@@ -168,7 +177,9 @@ for (const scheme of ["dark", "light"] as const) {
   test(`取り消しに添える削除の通知が、ログの文と見分けられ 4.5:1 以上で読める（${scheme}・#192）`, async ({ page }) => {
     await page.emulateMedia({ colorScheme: scheme });
     await load(page, [makeTone("noteA.wav", 440, 2), makeTone("noteB.wav", 550, 2)]);
-    const exp = await page.getByRole("button", { name: "ミックスを書き出す", exact: true }).elementHandle();
+    /* 書き出しはメニューの項目（#160）。開いておき、項目と削除を同じタスクで押す。 */
+    await openMenu(page, "書き出し");
+    const exp = await page.getByRole("menuitem", { name: "WAV で書き出す", exact: true }).elementHandle();
     const del = await page.getByRole("button", { name: "noteB を削除", exact: true }).elementHandle();
     if (!exp || !del) throw new Error("button not found");
     /* 書き出しのレンダーが返る前に消す（同じタスクで続けて押す）。 */
@@ -357,14 +368,15 @@ for (const scheme of ["dark", "light"] as const) {
     await check("M", '.head .tog.x[aria-pressed="true"]');
     await check("バス", '.bus-seg[aria-pressed="true"]');
 
-    /* 自動保存（.ghost の押下）。OFF なら ON にする。 */
-    const auto = page.getByTestId("autosave");
-    if ((await auto.getAttribute("aria-pressed")) !== "true") await auto.click();
-    await expect(auto).toHaveAttribute("aria-pressed", "true");
-    await check("自動保存", '[data-testid=autosave][aria-pressed="true"]');
+    /* 自動保存はプロジェクトメニューの項目（menuitemcheckbox）になり、塗りボタンでは
+       なくなった（#160）。代わりに、同じメニューの危険な項目に乗せたときの塗りを測る。 */
+    await openMenu(page, "プロジェクト");
+    await page.getByRole("menuitem", { name: "新規プロジェクト" }).hover();
+    await check("Deck メニューの新規プロジェクト（hover）", ".deck-menu button.danger:hover");
+    await closeMenu(page);
 
     /* ピアノロールの長さ・音色の選択。 */
-    await press("打ち込みを追加");
+    await menu(page, "追加", "打ち込みを追加");
     await expect(page.locator(".rollpanel")).toBeVisible();
     await check("ロールの長さ・音色", ".roll-lens .tog.on");
 
@@ -409,9 +421,9 @@ for (const scheme of ["dark", "light"] as const) {
 
     /* クリップの右クリックメニューの「削除」に乗せたとき（--danger の塗り）。 */
     await page.getByTestId("clip").first().click({ button: "right" });
-    const menu = page.getByTestId("ctxmenu");
-    await expect(menu).toBeVisible();
-    await menu.getByRole("menuitem", { name: "削除" }).hover();
+    const ctx = page.getByTestId("ctxmenu");
+    await expect(ctx).toBeVisible();
+    await ctx.getByRole("menuitem", { name: "削除" }).hover();
     await check("メニューの削除（hover）", ".ctxmenu button.danger:hover");
 
     expect(seen.size).toBe(12);

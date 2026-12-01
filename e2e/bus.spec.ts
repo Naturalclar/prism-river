@@ -1,4 +1,4 @@
-import { expect, load, makeTone, setRange, test, wavWindowPeak } from "./helpers";
+import { expect, load, makeTone, menu, setRange, test, wavWindowPeak } from "./helpers";
 
 /** グループバス（弦 / 管 / 鍵盤 の3系統サブミックス）。 */
 
@@ -28,7 +28,7 @@ test("トラックをバスに割り当てるとバス音量が書き出しに�
   await setRange(page, "#busvol-strings", 0);
 
   const download = page.waitForEvent("download");
-  await page.getByRole("button", { name: "ミックスを書き出す", exact: true }).click();
+  await menu(page, "書き出し", "WAV で書き出す");
   const file = await (await download).path();
   if (!file) throw new Error("download path unavailable");
 

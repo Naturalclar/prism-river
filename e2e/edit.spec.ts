@@ -1,4 +1,4 @@
-import { expect, load, makeTone, setRange, test, wavWindowPeak } from "./helpers";
+import { expect, load, makeTone, menu, setRange, test, wavWindowPeak } from "./helpers";
 
 /** クリップの編集操作: 選択と削除・移動を除くドラッグ系（トリム・フェード）。 */
 
@@ -56,7 +56,7 @@ test("クリップの左右端ドラッグでトリムできる", async ({ page 
 
   /* トリム後も再生と書き出しが通る。 */
   const download = page.waitForEvent("download");
-  await page.getByRole("button", { name: "ミックスを書き出す", exact: true }).click();
+  await menu(page, "書き出し", "WAV で書き出す");
   await expect(page.getByTestId("log")).toContainText("書き出しました", { timeout: 15_000 });
   expect((await download).suggestedFilename()).toBe("prism-river-mix.wav");
 });
@@ -76,7 +76,7 @@ test("フェードアウトが書き出しに効く", async ({ page }) => {
   await expect(page.getByTestId("log")).toContainText("アウト 2.00s");
 
   const download = page.waitForEvent("download");
-  await page.getByRole("button", { name: "ミックスを書き出す", exact: true }).click();
+  await menu(page, "書き出し", "WAV で書き出す");
   const file = await (await download).path();
   if (!file) throw new Error("download path unavailable");
 
@@ -459,7 +459,7 @@ test("選択したトラックを Ctrl+D で複製できる", async ({ page }) =
 
 /* パターンはディープコピー: 複製側の格子を編集しても元は変わらない。 */
 test("ドラムトラックの複製は元と独立して編集できる", async ({ page }) => {
-  await page.getByRole("button", { name: "ドラムを追加", exact: true }).click();
+  await menu(page, "追加", "ドラムを追加");
   await expect(page.getByTestId("drumpanel")).toBeVisible();
   const title = page.getByTestId("drumpanel").locator(".fx-top b");
 

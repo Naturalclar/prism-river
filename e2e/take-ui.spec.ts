@@ -1,4 +1,4 @@
-import { expect, peakMeter, savedProject, test, wavWindowHz, type Page } from "./helpers";
+import { expect, menu, peakMeter, savedProject, test, wavWindowHz, type Page } from "./helpers";
 import { shortTakes, threeTakes } from "./take-fixture";
 
 /**
@@ -17,7 +17,7 @@ async function open(page: Page, name: string) {
 
 async function exportHz(page: Page): Promise<number> {
   const download = page.waitForEvent("download");
-  await page.getByRole("button", { name: "ミックスを書き出す", exact: true }).click();
+  await menu(page, "書き出し", "WAV で書き出す");
   await expect(page.getByTestId("log")).toContainText("書き出しました", { timeout: 30_000 });
   const p = await (await download).path();
   if (!p) throw new Error("download path unavailable");
@@ -173,10 +173,10 @@ test("「使っているテイク以外をすべて削除」で1つになると�
 test("右クリックメニューからもテイクを切り替えられる", async ({ page }) => {
   await open(page, "ui-ctx.prism");
   await page.getByTestId("track-head").first().click({ button: "right", position: { x: 6, y: 6 } });
-  const menu = page.getByTestId("ctxmenu");
-  await expect(menu).toBeVisible();
-  await menu.getByTestId("take-pick-3").click();
-  await expect(menu).toHaveCount(0);
+  const ctx = page.getByTestId("ctxmenu");
+  await expect(ctx).toBeVisible();
+  await ctx.getByTestId("take-pick-3").click();
+  await expect(ctx).toHaveCount(0);
   await expect(badge(page)).toHaveText(/テイク 3 \/ 3/);
   /* テイクが1つのトラックのメニューには出ない。 */
   await page.getByTestId("track-head").nth(1).click({ button: "right", position: { x: 6, y: 6 } });

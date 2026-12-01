@@ -1,4 +1,4 @@
-import { expect, load, test, wavWindowPeak } from "./helpers";
+import { expect, load, menu, test, wavWindowPeak } from "./helpers";
 import { makeMidi, makeUnsupportedMidi } from "./fixture";
 
 /**
@@ -21,7 +21,7 @@ test("MIDI を読み込むとトラックになり、書き出した音にノー
   await expect(page.locator(".clock i")).toHaveText("/ 00:03.00");
 
   const download = page.waitForEvent("download");
-  await page.getByRole("button", { name: "ミックスを書き出す", exact: true }).click();
+  await menu(page, "書き出し", "WAV で書き出す");
   await expect(page.getByTestId("log")).toContainText("書き出しました", { timeout: 20_000 });
   const path = await (await download).path();
   if (!path) throw new Error("download path unavailable");
@@ -69,7 +69,7 @@ test("ドラムだけの MIDI もトラックになり、実際に鳴る", async
   await expect(page.getByTestId("track-head")).toHaveCount(1);
 
   const download = page.waitForEvent("download");
-  await page.getByRole("button", { name: "ミックスを書き出す", exact: true }).click();
+  await menu(page, "書き出し", "WAV で書き出す");
   await expect(page.getByTestId("log")).toContainText("書き出しました", { timeout: 20_000 });
   const path = await (await download).path();
   if (!path) throw new Error("download path unavailable");
@@ -108,7 +108,7 @@ test("保存 → リロード → 復元で MIDI 由来トラックが戻る", a
   await page.setInputFiles("[data-testid=picker]", file);
   await expect(page.getByTestId("track-head")).toHaveCount(2);
 
-  await page.getByRole("button", { name: "プロジェクトを保存", exact: true }).click();
+  await menu(page, "プロジェクト", "プロジェクトを保存（この端末）");
   await expect(page.getByTestId("log")).toContainText("プロジェクトを保存しました");
 
   await page.reload();
@@ -120,7 +120,7 @@ test("保存 → リロード → 復元で MIDI 由来トラックが戻る", a
 
   /* 復元後も書き出しが通り、音が入っている。 */
   const download = page.waitForEvent("download");
-  await page.getByRole("button", { name: "ミックスを書き出す", exact: true }).click();
+  await menu(page, "書き出し", "WAV で書き出す");
   await expect(page.getByTestId("log")).toContainText("書き出しました", { timeout: 20_000 });
   const path = await (await download).path();
   if (!path) throw new Error("download path unavailable");

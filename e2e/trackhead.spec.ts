@@ -1,5 +1,5 @@
 import type { Page } from "@playwright/test";
-import { expect, load, makeTone, test } from "./helpers";
+import { expect, load, makeTone, menu, test } from "./helpers";
 
 /**
  * トラックヘッダの並び（#161）。名前を 1 行に分けたので、長めの名前でも
@@ -63,9 +63,9 @@ for (const scheme of ["dark", "light"] as const) {
       await page.setViewportSize({ width: 1440, height: 900 });
       await load(page, [makeTone("vocal_take_03_final.wav", 220, 1)]);
       /* 追加直後に開く格子・ロールは画面下を覆うので、閉じてからヘッダを触る。 */
-      await page.getByRole("button", { name: "ドラムを追加" }).click();
+      await menu(page, "追加", "ドラムを追加");
       await page.getByRole("button", { name: "ドラムを閉じる" }).click();
-      await page.getByRole("button", { name: "打ち込みを追加" }).click();
+      await menu(page, "追加", "打ち込みを追加");
       await page.getByRole("button", { name: "ピアノロールを閉じる" }).click();
       await expect(page.getByTestId("track-head")).toHaveCount(3);
 

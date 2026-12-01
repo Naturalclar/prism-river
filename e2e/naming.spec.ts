@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "./helpers";
+import { expect, menu, test, type Page } from "./helpers";
 
 /**
  * アプリが付ける連番の名前（#181）。番号は今あるトラックから数えるので、
@@ -41,13 +41,13 @@ test("リロード後に録音しても、既にある「録音 1」と同じ名
 });
 
 test("リロード後にドラムと打ち込みを足しても、番号が続きになる", async ({ page }) => {
-  await page.getByRole("button", { name: "ドラムを追加", exact: true }).click();
-  await page.getByRole("button", { name: "打ち込みを追加", exact: true }).click();
+  await menu(page, "追加", "ドラムを追加");
+  await menu(page, "追加", "打ち込みを追加");
   await expect(page.getByTestId("track-head")).toHaveCount(2);
   await reloadAndRestore(page);
 
-  await page.getByRole("button", { name: "ドラムを追加", exact: true }).click();
-  await page.getByRole("button", { name: "打ち込みを追加", exact: true }).click();
+  await menu(page, "追加", "ドラムを追加");
+  await menu(page, "追加", "打ち込みを追加");
   await expect(page.getByTestId("track-head")).toHaveCount(4);
   await expect(page.getByTestId("track-head").nth(2)).toContainText("ドラム 2");
   await expect(page.getByTestId("track-head").nth(3)).toContainText("打ち込み 2");
@@ -60,7 +60,7 @@ test("新規プロジェクトでは 1 から数え直す", async ({ page }) => 
   await expect(page.getByTestId("track-head").nth(1)).toContainText("録音 2");
 
   page.once("dialog", (d) => void d.accept());
-  await page.getByRole("button", { name: "新規プロジェクト", exact: true }).click();
+  await menu(page, "プロジェクト", "新規プロジェクト");
   await expect(page.getByTestId("log")).toContainText("新規プロジェクトを始めました");
   await record(page);
   await expect(page.getByTestId("track-head")).toHaveCount(1);
