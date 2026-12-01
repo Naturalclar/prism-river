@@ -240,8 +240,11 @@ for (const scheme of ["dark", "light"] as const) {
 /* 11px にしたことで、長いトラック名のときに新しく折り返さないこと（#155 のレビュー）。
    FX パネルの見出しの注記が3行に折れてパネルが伸びる／クリップ名が2行に折れて波形に載る、の2件。 */
 const LONG = "Lead Vocal - Final Take (comped) v3";
-/** main（11px 化の前）で同じ名前のときの FX パネルの高さ。これより伸ばさない。 */
-const FX_PANEL_MAX_H = 315;
+/* 以前はここで「FX パネルの高さ ≤ 315px（11px 化の前の main の値）」を見ていた。パネルが
+   タイムラインの上に浮いていて、伸びた分だけトラック列を覆ったため。ドック（#152）に
+   並べてからはパネルがタイムラインに重ならず、高さはドックの上限（40dvh）で頭打ちになる
+   ——390×844 では上限いっぱいの 321px になり、315px の上限は意味を失った。代わりに
+   「タイムライン（.stage）に重ならない」「ドックの上限を超えない」を見る。 */
 
 for (const [w, h] of [
   [1440, 900],
@@ -270,7 +273,14 @@ for (const [w, h] of [
     const short = boxes.find((b) => b.what === "クリップ名「b」");
     expect.soft(short?.w ?? Infinity, "短い名前のチップの幅").toBeLessThan(40);
     for (const b of boxes) expect.soft(b.h, `${b.what} が1行（${b.lh}px）を超える`).toBeLessThanOrEqual(b.lh + 1);
-    expect.soft((await panel.boundingBox())?.height ?? Infinity, "FX パネルの高さ").toBeLessThanOrEqual(FX_PANEL_MAX_H);
+    const fit = await panel.evaluate((el) => ({
+      top: el.getBoundingClientRect().top,
+      h: el.getBoundingClientRect().height,
+      stageBottom: document.querySelector(".stage")!.getBoundingClientRect().bottom,
+      cap: window.innerHeight * 0.4,
+    }));
+    expect.soft(fit.top, "FX パネルがタイムラインに重ならない").toBeGreaterThanOrEqual(fit.stageBottom);
+    expect.soft(fit.h, "FX パネルの高さがドックの上限以内").toBeLessThanOrEqual(fit.cap);
   });
 }
 
