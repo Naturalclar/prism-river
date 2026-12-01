@@ -171,6 +171,69 @@ test("左上のハンドルを掴むとフェードインが変わり、トリ�
   expect(moved.x + moved.width / 2 - clip.x).toBeLessThan(40);
 });
 
+/** クリップ名（.tag）の先頭1文字の矩形。 */
+async function firstCharBox(page: import("@playwright/test").Page) {
+  return page.getByTestId("clip").locator(".tag").evaluate((el) => {
+    const r = document.createRange();
+    const text = el.firstChild;
+    if (!text) throw new Error("tag has no text");
+    r.setStart(text, 0);
+    r.setEnd(text, 1);
+    const b = r.getBoundingClientRect();
+    return { x: b.x, y: b.y, width: b.width, height: b.height };
+  });
+}
+
+type Rect = { x: number; y: number; width: number; height: number };
+const intersects = (a: Rect, b: Rect) =>
+  a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
+
+/* #157 レビュー: 帯の中のフェードの丸がクリップ名の先頭や途中を隠さない。 */
+test("フェードのハンドルはクリップ名の先頭文字に重ならない", async ({ page }) => {
+  await load(page, [makeTone("vocal-take.wav", 440, 2)]);
+  const check = async () => {
+    const ch = await firstCharBox(page);
+    expect(ch.width).toBeGreaterThan(0);
+    for (const [id, h] of await boxes(page, ["fade-l", "fade-r"])) expect(intersects(ch, h), id).toBe(false);
+  };
+  await check();
+
+  /* フェードイン 0.5s（35px）を付けても重ならない。 */
+  const h = await page.getByTestId("fade-l").boundingBox();
+  if (!h) throw new Error("fade-l not found");
+  await page.mouse.move(h.x + h.width / 2, h.y + h.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(h.x + h.width / 2 + 35, h.y + h.height / 2, { steps: 5 });
+  await page.mouse.up();
+  await expect(page.getByTestId("log")).toContainText("イン 0.50s");
+  await check();
+});
+
+/* #157 レビュー: フェードインが終端まで来ても（フェードアウト 0）、上端の帯の右端を
+   掴めばフェードインを縮められる。以前は fade-r が上に重なって掴めなかった。 */
+test("フェードインを全長まで伸ばしても、右端の帯を掴んで縮められる", async ({ page }) => {
+  await load(page, [makeTone("full.wav", 440, 2)]);
+  const clip = await page.getByTestId("clip").boundingBox();
+  const h = await page.getByTestId("fade-l").boundingBox();
+  if (!clip || !h) throw new Error("clip not found");
+  const y = h.y + h.height / 2;
+
+  await page.mouse.move(h.x + h.width / 2, y);
+  await page.mouse.down();
+  await page.mouse.move(h.x + h.width / 2 + 200, y, { steps: 6 });
+  await page.mouse.up();
+  await expect(page.getByTestId("log")).toContainText("full のフェード: イン 2.00s / アウト 0.00s");
+
+  /* 右端近くの帯を掴んで 70px（1 秒）左へ → フェードインが 1.00s に縮む。 */
+  const x = clip.x + clip.width - 4;
+  expect(await hitAt(page, x, y)).toBe("fade-l");
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x - 70, y, { steps: 5 });
+  await page.mouse.up();
+  await expect(page.getByTestId("log")).toContainText("full のフェード: イン 1.00s / アウト 0.00s");
+});
+
 test("最小ズームの数 px のクリップでも、移動・トリム・フェードの領域が残る", async ({ page }) => {
   /* 1 秒 × 最小ズーム 8px/s ＝ 幅 8px（枠線 1px ずつを除いた中身は 6px）。 */
   await load(page, [makeTone("tiny.wav", 440, 1)]);

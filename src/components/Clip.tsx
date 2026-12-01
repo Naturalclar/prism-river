@@ -9,6 +9,9 @@ const WAVE_H = LANE_H - CLIP_PAD * 2 - 2;
 /** move＝移動、start / end＝左右端のトリム、fadeIn / fadeOut＝上端のフェード。 */
 type DragMode = "move" | "start" | "end" | "fadeIn" | "fadeOut";
 
+/** 左右のフェードのハンドルが重なったら、長い方（必ず縮められる側）を上にする（#157）。 */
+const front = (fadeIn: number, fadeOut: number) => (fadeIn >= fadeOut ? "l" : "r");
+
 type Drag = {
   id: number;
   x0: number;
@@ -101,6 +104,7 @@ export function Clip({ t, pxPerSec }: { t: TrackView; pxPerSec: number }) {
       if (r) {
         const px = r.fadeIn * pxPerSec;
         fadeL.current.handle?.style.setProperty("--fx", `${px}px`);
+        b.dataset.front = front(r.fadeIn, r.fadeOut);
         if (fadeL.current.shade) fadeL.current.shade.style.width = `${px}px`;
       }
     } else {
@@ -108,6 +112,7 @@ export function Clip({ t, pxPerSec }: { t: TrackView; pxPerSec: number }) {
       if (r) {
         const px = r.fadeOut * pxPerSec;
         fadeR.current.handle?.style.setProperty("--fx", `${px}px`);
+        b.dataset.front = front(r.fadeIn, r.fadeOut);
         if (fadeR.current.shade) fadeR.current.shade.style.width = `${px}px`;
       }
     }
@@ -138,6 +143,7 @@ export function Clip({ t, pxPerSec }: { t: TrackView; pxPerSec: number }) {
       style={{ "--tc": t.color, left: t.offset * pxPerSec, width: w } as CSSProperties}
       data-testid="clip"
       data-track-id={t.id}
+      data-front={front(fi, fo)}
       onPointerDown={(e) => start(e, "move")}
       onPointerMove={move}
       onPointerUp={up}
