@@ -1,7 +1,7 @@
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, load, makeTone, savedProject, setRange, test, type Page } from "./helpers";
+import { expect, load, makeTone, menu, savedProject, setRange, test, type Page } from "./helpers";
 import { makeGarbage, putCopy } from "./fixture";
 import { buildZip } from "../src/lib/zip";
 
@@ -14,7 +14,7 @@ import { buildZip } from "../src/lib/zip";
 /** 書き出し → ダウンロード → fixture に .prism として置き直す。 */
 async function exportPrism(page: Page, name: string): Promise<string> {
   const download = page.waitForEvent("download");
-  await page.getByRole("button", { name: "プロジェクトを書き出す", exact: true }).click();
+  await menu(page, "プロジェクト", "ファイルに書き出す（.prism）");
   const d = await download;
   expect(d.suggestedFilename()).toBe("prism-river-project.prism");
   const tmp = await d.path();
@@ -25,9 +25,9 @@ async function exportPrism(page: Page, name: string): Promise<string> {
 
 /** 端末内の保存を消してリロードし、まっさらから始める。 */
 async function wipeAndReload(page: Page) {
-  await page.getByRole("button", { name: "プロジェクトを保存", exact: true }).click();
+  await menu(page, "プロジェクト", "プロジェクトを保存（この端末）");
   await expect(page.getByTestId("log")).toContainText("プロジェクトを保存しました");
-  await page.getByRole("button", { name: "保存データを消す", exact: true }).click();
+  await menu(page, "プロジェクト", "保存データを消す");
   await expect(page.getByTestId("log")).toContainText("保存データを削除しました");
   await page.reload();
   await expect(page.getByTestId("track-head")).toHaveCount(0);
@@ -65,14 +65,14 @@ test("書き出した .prism を読み込むとトラックと設定が戻り、
 
   /* 戻したプロジェクトからミックスが書き出せる。 */
   const download = page.waitForEvent("download");
-  await page.getByRole("button", { name: "ミックスを書き出す", exact: true }).click();
+  await menu(page, "書き出し", "WAV で書き出す");
   await expect(page.getByTestId("log")).toContainText("書き出しました", { timeout: 15_000 });
   expect((await download).suggestedFilename()).toBe("prism-river-mix.wav");
 });
 
 /* 生成トラックは元ファイルが無く、パターンの JSON が音の正本。ここが往復すれば方式が正しい。 */
 test("ドラムを含むプロジェクトが格子の中身ごと往復する", async ({ page }) => {
-  await page.getByRole("button", { name: "ドラムを追加", exact: true }).click();
+  await menu(page, "追加", "ドラムを追加");
   await expect(page.getByTestId("drumpanel")).toBeVisible();
   await page.getByTestId("drum-kick-0").click();
   await expect(page.getByTestId("drum-kick-0")).toHaveAttribute("aria-pressed", "false");
@@ -135,7 +135,7 @@ test(".prism の2本目が読めなくても現在のプロジェクトと保存
   const prism = await exportPrism(page, "replace.prism");
   await wipeAndReload(page);
   await load(page, [makeTone("original.wav", 330)]);
-  await page.getByRole("button", { name: "プロジェクトを保存", exact: true }).click();
+  await menu(page, "プロジェクト", "プロジェクトを保存（この端末）");
   await expect(page.getByTestId("log")).toContainText("プロジェクトを保存しました");
   await page.evaluate(() => {
     const decode = AudioContext.prototype.decodeAudioData;

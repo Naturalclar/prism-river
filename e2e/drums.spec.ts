@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { expect, test, wavWindowPeak } from "./helpers";
+import { expect, menu, test, wavWindowPeak } from "./helpers";
 
 /**
  * アプリ内で作るドラムループ（#54）。読み込むファイルが1つも無くても
@@ -14,7 +14,7 @@ async function onlyKickAt(page: import("@playwright/test").Page, step: number) {
 }
 
 test("ドラムを追加するとトラックが1本増え、格子が開く", async ({ page }) => {
-  await page.getByRole("button", { name: "ドラムを追加" }).click();
+  await menu(page, "追加", "ドラムを追加");
 
   await expect(page.getByTestId("track-head")).toHaveCount(1);
   await expect(page.getByTestId("drumpanel")).toBeVisible();
@@ -29,12 +29,12 @@ test("ドラムを追加するとトラックが1本増え、格子が開く", a
 });
 
 test("置いたステップだけが鳴る（書き出した WAV で確認）", async ({ page }) => {
-  await page.getByRole("button", { name: "ドラムを追加" }).click();
+  await menu(page, "追加", "ドラムを追加");
   /* 先頭にキック1発だけ。120BPM なので 1ステップ = 0.125s。 */
   await onlyKickAt(page, 0);
 
   const download = page.waitForEvent("download");
-  await page.getByRole("button", { name: "ミックスを書き出す", exact: true }).click();
+  await menu(page, "書き出し", "WAV で書き出す");
   await expect(page.getByTestId("log")).toContainText("書き出しました", { timeout: 15_000 });
   const file = await (await download).path();
   if (!file) throw new Error("download path unavailable");
@@ -47,14 +47,14 @@ test("置いたステップだけが鳴る（書き出した WAV で確認）", 
 });
 
 test("ステップを動かすと書き出しの中身も変わる", async ({ page }) => {
-  await page.getByRole("button", { name: "ドラムを追加" }).click();
+  await menu(page, "追加", "ドラムを追加");
   await onlyKickAt(page, 0);
   /* 頭を外して 8ステップ目（1拍め裏の裏＝1.0s）へ移す。 */
   await page.getByTestId("drum-kick-0").click();
   await page.getByTestId("drum-kick-8").click();
 
   const download = page.waitForEvent("download");
-  await page.getByRole("button", { name: "ミックスを書き出す", exact: true }).click();
+  await menu(page, "書き出し", "WAV で書き出す");
   await expect(page.getByTestId("log")).toContainText("書き出しました", { timeout: 15_000 });
   const file = await (await download).path();
   if (!file) throw new Error("download path unavailable");
@@ -66,7 +66,7 @@ test("ステップを動かすと書き出しの中身も変わる", async ({ pa
 });
 
 test("BPM を変えるとクリップの長さが変わる", async ({ page }) => {
-  await page.getByRole("button", { name: "ドラムを追加" }).click();
+  await menu(page, "追加", "ドラムを追加");
   await expect(page.locator(".clock i")).toHaveText("/ 00:04.00");
 
   /* 60BPM にすると1小節が倍の 4 秒＝2小節で 8 秒。 */
@@ -79,10 +79,10 @@ test("BPM を変えるとクリップの長さが変わる", async ({ page }) =>
 });
 
 test("保存してリロードするとパターンごと復元される", async ({ page }) => {
-  await page.getByRole("button", { name: "ドラムを追加" }).click();
+  await menu(page, "追加", "ドラムを追加");
   await onlyKickAt(page, 5);
 
-  await page.getByRole("button", { name: "プロジェクトを保存" }).click();
+  await menu(page, "プロジェクト", "プロジェクトを保存（この端末）");
   await expect(page.getByTestId("log")).toContainText("保存しました", { timeout: 15_000 });
 
   await page.reload();
@@ -97,8 +97,8 @@ test("保存してリロードするとパターンごと復元される", async
 });
 
 test("ドラムが2本あるとき、選択を変えると格子もそのトラックに切り替わる（#76）", async ({ page }) => {
-  await page.getByRole("button", { name: "ドラムを追加" }).click();
-  await page.getByRole("button", { name: "ドラムを追加" }).click();
+  await menu(page, "追加", "ドラムを追加");
+  await menu(page, "追加", "ドラムを追加");
   await expect(page.getByTestId("track-head")).toHaveCount(2);
   const heads = page.getByTestId("track-head");
   const title = page.getByTestId("drumpanel").locator(".fx-top b");
@@ -129,7 +129,7 @@ test("ドラムが2本あるとき、選択を変えると格子もそのトラ�
 });
 
 test("個別TS後のドラムは最新の格子を使い、再編集と復元でも発音位置を保つ", async ({ page }) => {
-  await page.getByRole("button", { name: "ドラムを追加" }).click();
+  await menu(page, "追加", "ドラムを追加");
   await page.getByTestId("drum-preset-empty").click();
   await expect(page.getByTestId("drum-kick-0")).toHaveAttribute("aria-pressed", "false");
   await page.getByRole("button", { name: "ドラム 1 の移調・テンポ" }).click();
@@ -138,7 +138,7 @@ test("個別TS後のドラムは最新の格子を使い、再編集と復元で
   await expect(page.locator(".pitch-controls [role=status]")).toContainText("適用中 +1 半音");
   async function wav() {
     const wait = page.waitForEvent("download");
-    await page.getByRole("button", { name: "ミックスを書き出す", exact: true }).click();
+    await menu(page, "書き出し", "WAV で書き出す");
     const path = await (await wait).path();
     if (!path) throw new Error("missing WAV");
     return path;
@@ -153,7 +153,7 @@ test("個別TS後のドラムは最新の格子を使い、再編集と復元で
   expect(wavWindowPeak(edited, 0, 1.5)).toBe(0);
   expect(wavWindowPeak(edited, 2, 2.3)).toBeGreaterThan(2000);
   expect(wavWindowPeak(edited, 6, 6.3)).toBeGreaterThan(2000);
-  await page.getByRole("button", { name: "プロジェクトを保存", exact: true }).click();
+  await menu(page, "プロジェクト", "プロジェクトを保存（この端末）");
   await expect(page.getByTestId("log")).toContainText("保存しました");
   await page.reload();
   await expect(page.getByTestId("track-head")).toHaveCount(1);

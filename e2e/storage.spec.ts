@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { expect, load, makeTone, savedProject, setRange, test, type Page } from "./helpers";
+import { closeMenu, expect, load, makeTone, menu, openMenu, savedProject, setRange, test, type Page } from "./helpers";
 
 /** プロジェクトのローカル保存・復元・削除（#18）と、自動保存・自動復元（#80）。 */
 
@@ -46,7 +46,7 @@ test("プロジェクトを保存してリロード後に復元できる", async
   /* バスの割り当ても保存対象（#13）。 */
   await page.getByTestId("track-head").first().getByTestId("bus-keys").click();
 
-  await page.getByRole("button", { name: "プロジェクトを保存", exact: true }).click();
+  await menu(page, "プロジェクト", "プロジェクトを保存（この端末）");
   await expect(page.getByTestId("log")).toContainText("プロジェクトを保存しました");
 
   /* リロードすると、押さずとも前回の続きから開く（#80）。 */
@@ -74,21 +74,23 @@ test("プロジェクトを保存してリロード後に復元できる", async
     .not.toBe("00:00.00");
   await page.getByRole("button", { name: "一時停止", exact: true }).click();
   const download = page.waitForEvent("download");
-  await page.getByRole("button", { name: "ミックスを書き出す", exact: true }).click();
+  await menu(page, "書き出し", "WAV で書き出す");
   await expect(page.getByTestId("log")).toContainText("書き出しました", { timeout: 15_000 });
   expect((await download).suggestedFilename()).toBe("prism-river-mix.wav");
 });
 
 test("保存データを消すとリロード後は素の初期状態に戻る", async ({ page }) => {
   await load(page, [makeTone("wipe.wav", 440)]);
-  await page.getByRole("button", { name: "プロジェクトを保存", exact: true }).click();
+  await menu(page, "プロジェクト", "プロジェクトを保存（この端末）");
   await expect(page.getByTestId("log")).toContainText("プロジェクトを保存しました");
 
-  await page.getByRole("button", { name: "保存データを消す", exact: true }).click();
+  await menu(page, "プロジェクト", "保存データを消す");
   await expect(page.getByTestId("log")).toContainText("保存データを削除しました");
 
   await page.reload();
-  await expect(page.getByRole("button", { name: "前回を復元" })).toHaveCount(0);
+  await openMenu(page, "プロジェクト");
+  await expect(page.getByRole("menuitem", { name: "前回を復元" })).toHaveCount(0);
+  await closeMenu(page);
   await expect(page.getByText("音声ファイルをここへドロップ")).toBeVisible();
   await expect(page.getByTestId("log")).not.toContainText("前回の続きから開きました");
 });
@@ -109,7 +111,7 @@ test("保存を押さなくても、編集した内容がリロード後に残�
 
 /* 生成トラック（#54 / #55）は元ファイルが手元に無いので、失うと本当に戻せない。 */
 test("打ち込んだドラムも、保存を押さずにリロードして戻る", async ({ page }) => {
-  await page.getByRole("button", { name: "ドラムを追加" }).click();
+  await menu(page, "追加", "ドラムを追加");
   await page.getByTestId("drum-preset-empty").click();
   await page.getByTestId("drum-kick-5").click();
   await expect(page.getByTestId("drum-kick-5")).toHaveAttribute("aria-pressed", "true");
@@ -126,8 +128,11 @@ test("自動保存を切ると、編集はリロード後に残らない", async
   await load(page, [makeTone("off.wav", 440)]);
   await waitAutoSaved(page);
 
+  await openMenu(page, "プロジェクト");
   await page.getByTestId("autosave").click();
-  await expect(page.getByTestId("autosave")).toHaveAttribute("aria-pressed", "false");
+  await openMenu(page, "プロジェクト");
+  await expect(page.getByTestId("autosave")).toHaveAttribute("aria-checked", "false");
+  await closeMenu(page);
   await setRange(page, "[aria-label='off の音量']", 0.5);
   await expect(page.getByTestId("track-head").first()).toContainText("50");
 
@@ -136,7 +141,8 @@ test("自動保存を切ると、編集はリロード後に残らない", async
   await expect(page.getByTestId("track-head")).toHaveCount(1, { timeout: 15_000 });
   await expect(page.getByTestId("track-head").first()).toContainText("85");
   /* 設定自体もリロードをまたいで残る。 */
-  await expect(page.getByTestId("autosave")).toHaveAttribute("aria-pressed", "false");
+  await openMenu(page, "プロジェクト");
+  await expect(page.getByTestId("autosave")).toHaveAttribute("aria-checked", "false");
 });
 
 /* 全部消したことは保存に反映しない。誤って消した作業が保存データごと消えるのを
@@ -155,7 +161,7 @@ test("トラックを全部消しても保存データは残り、前回を復�
   expect(await savedProject(page)).not.toBeNull();
 
   /* 空になっても保存は消えないので、ボタンが出て戻せる。 */
-  await page.getByRole("button", { name: "前回を復元", exact: true }).click();
+  await menu(page, "プロジェクト", "前回を復元");
   await expect(page.getByTestId("track-head")).toHaveCount(1, { timeout: 15_000 });
   await expect(page.getByTestId("track-head").first()).toContainText("keepme");
 });
@@ -188,7 +194,7 @@ test("復元中にリロード・デコード失敗があっても元の保存�
   await load(page, [makeTone("first.wav", 330), makeTone("second.wav", 550)]);
   await page.getByRole("button", { name: "first のエフェクト", exact: true }).click();
   await page.getByTestId("fx-comp").click();
-  await page.getByRole("button", { name: "プロジェクトを保存", exact: true }).click();
+  await menu(page, "プロジェクト", "プロジェクトを保存（この端末）");
   await expect(page.getByTestId("log")).toContainText("プロジェクトを保存しました");
   const saved = () => savedProject(page);
   const original = await saved();
@@ -215,7 +221,7 @@ test("復元中にリロード・デコード失敗があっても元の保存�
   await expect(page.getByTestId("track-head")).toHaveCount(0);
   expect(await saved()).toEqual(original);
 
-  await page.getByRole("button", { name: "前回を復元", exact: true }).click();
+  await menu(page, "プロジェクト", "前回を復元");
   await expect(page.getByTestId("track-head")).toHaveCount(2);
   await expect(page.getByTestId("track-head").nth(1)).toContainText("second");
   await setRange(page, "[aria-label='first の音量']", 0.42);
@@ -226,10 +232,11 @@ test("復元中にリロード・デコード失敗があっても元の保存�
 });
 
 test("保存が途中で失敗しても直前の2本を音声ごと復元できる", async ({ page }) => {
+  await openMenu(page, "プロジェクト");
   await page.getByTestId("autosave").click();
   await load(page, [makeTone("short.wav", 330, 1), makeTone("long.wav", 550, 3)]);
-  const save = page.getByRole("button", { name: "プロジェクトを保存", exact: true });
-  await save.click();
+  const save = () => menu(page, "プロジェクト", "プロジェクトを保存（この端末）");
+  await save();
   await expect(page.getByTestId("log")).toContainText("プロジェクトを保存しました");
   await page.getByRole("button", { name: "short を削除", exact: true }).click();
   await page.evaluate(() => {
@@ -246,25 +253,26 @@ test("保存が途中で失敗しても直前の2本を音声ごと復元でき�
       return request;
     };
   });
-  await save.click();
+  await save();
   await expect(page.getByTestId("log")).toContainText("保存に失敗しました");
   await page.reload();
   await expect(page.getByTestId("track-head")).toHaveText([/short/, /long/]);
   await expect(page.locator(".clock i")).toHaveText("/ 00:03.00");
   await page.getByRole("button", { name: "long を削除", exact: true }).click();
   await expect(page.locator(".clock i")).toHaveText("/ 00:01.00");
-  await save.click();
+  await save();
   await expect(page.getByTestId("log")).toContainText("プロジェクトを保存しました");
   await page.reload();
   await expect(page.getByTestId("track-head")).toHaveText([/short/]);
 });
 
 test("旧形式の保存を復元し、localStorageが満杯でも新形式で保存できる", async ({ page }) => {
+  await openMenu(page, "プロジェクト");
   await page.getByTestId("autosave").click();
   const wav = makeTone("legacy.wav", 440);
   await load(page, [wav]);
-  const save = page.getByRole("button", { name: "プロジェクトを保存", exact: true });
-  await save.click();
+  const save = () => menu(page, "プロジェクト", "プロジェクトを保存（この端末）");
+  await save();
   await expect(page.getByTestId("log")).toContainText("プロジェクトを保存しました");
   const meta = await savedProject(page);
   await page.evaluate(async ({ json, pcm }) => {
@@ -290,7 +298,7 @@ test("旧形式の保存を復元し、localStorageが満杯でも新形式で�
     Storage.prototype.setItem = () => { throw new DOMException("full", "QuotaExceededError"); };
   });
   await setRange(page, "#mVol", 0.42);
-  await save.click();
+  await save();
   await expect(page.getByTestId("log")).toContainText("プロジェクトを保存しました");
   await page.reload();
   await expect(page.getByTestId("track-head")).toHaveText([/legacy/]);
@@ -317,10 +325,11 @@ test("別タブが音声を入れ替えた後の自動保存でも、設定と�
 });
 
 test("空き容量の見積もりが音声より小さくても設定だけ手動保存できる", async ({ page }) => {
+  await openMenu(page, "プロジェクト");
   await page.getByTestId("autosave").click();
   await load(page, [makeTone("quota.wav", 440)]);
-  const save = page.getByRole("button", { name: "プロジェクトを保存", exact: true });
-  await save.click();
+  const save = () => menu(page, "プロジェクト", "プロジェクトを保存（この端末）");
+  await save();
   await expect(page.getByTestId("log")).toContainText("プロジェクトを保存しました");
   await page.evaluate(() => {
     navigator.storage.estimate = async () => ({ usage: 1000000, quota: 1008192 });
@@ -331,7 +340,7 @@ test("空き容量の見積もりが音声より小さくても設定だけ手�
     };
   });
   await setRange(page, "#mVol", 0.42);
-  await save.click();
+  await save();
   await expect.poll(async () => (await savedProject(page))?.masterVol).toBe(0.42);
   await page.reload();
   await expect(page.locator("#mVol")).toHaveValue("0.42");

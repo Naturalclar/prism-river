@@ -95,6 +95,9 @@ input[type=range]::-moz-range-thumb{
   border:2px solid var(--panel); cursor:pointer;
 }
 
+#mVol{width:88px}
+#zoom{width:76px}
+.buspot input{width:48px}
 .meter{display:flex; flex-direction:column; gap:2px; width:60px}
 .meter span{height:5px; border-radius:2px; background:var(--line-strong); overflow:hidden}
 .meter span i{display:block; height:100%; width:0%; background:var(--good); transition:width .05s linear}
@@ -112,6 +115,30 @@ input[type=range]::-moz-range-thumb{
 /* 押下状態を持つ .ghost（A/B 比較・自動保存など）は、選択中の側を .tog と同じ
    アクセント塗りで示す。枠だけでは「いまどちらを聴いているか」が見分けられない（#153）。 */
 .ghost[aria-pressed="true"]{background:var(--accent); border-color:var(--accent); color:var(--accent-ink)}
+
+/* Deck を1段に収める（#160）。ボタンをメニューにまとめても、ロゴの副題と
+   トランスポート・スライダーの幅だけで 1280 幅を超えるので、幅に応じて詰める。
+   1860 未満では副題を外し、1680 未満ではロゴ自体を見た目から外して（見出しは
+   スクリーンリーダー向けに残す）間隔・キー・時計・スライダーを一回り小さくする。
+   タブのタイトルにも名前は出ている。 */
+@media (max-width:1859px){
+  .brand small{display:none}
+}
+@media (max-width:1679px){
+  .deck{gap:10px; padding:10px 12px}
+  .brand{
+    position:absolute; width:1px; height:1px; overflow:hidden;
+    clip:rect(0 0 0 0); clip-path:inset(50%); white-space:nowrap;
+  }
+  .key{width:34px}
+  .clock{font-size:20px; padding:3px 8px; min-width:0}
+  .clock i{font-size:13px}
+  .meter{width:44px}
+  #mVol{width:64px}
+  #zoom{width:60px}
+  .buspot input{width:36px}
+  .acts .ghost{padding:7px 10px}
+}
 
 /* ── workspace ───────────────────────────────────────────────────────── */
 .stage{flex:1 1 auto; display:grid; grid-template-columns:214px 1fr; min-height:0; position:relative}
@@ -432,6 +459,15 @@ input[type=range]::-moz-range-thumb{
 .ctxmenu button.danger:hover{background:var(--danger); color:#fff}
 .ctx-sep{height:1px; background:var(--line); margin:3px 0}
 
+/* Deck のプルダウン（#160）。見た目は右クリックメニューと同じ .ctxmenu を使う。 */
+.deck-menu-btn{white-space:nowrap}
+.deck-menu-btn .caret{margin-left:6px; font-size:10px; color:var(--text-faint)}
+.deck-menu-btn[aria-expanded="true"]{border-color:var(--accent)}
+.deck-menu{min-width:220px}
+.deck-menu button{white-space:nowrap}
+.deck-menu button:disabled{opacity:.38; cursor:not-allowed}
+.deck-menu button:disabled:hover{background:none; color:inherit}
+
 /* テイク（#165）。クリップ左下の表示と、そこから開く一覧。
    当たり判定は 24px 以上にする（#158）。文字はトラック色ではなく本文色——
    トラック色はライトテーマで読めない（#156）。 */
@@ -494,12 +530,16 @@ input[type=range]::-moz-range-thumb{
 /* テレメトリの右隣だと幅が足りず画面外に出ていた（#150）。1行を占有し、長い文は折り返す。 */
 .log{
   padding:5px 14px; border-top:1px solid var(--line); font-family:"IBM Plex Mono",monospace;
-  font-size:11.5px; line-height:1.5; color:var(--text-dim); white-space:normal; overflow-wrap:anywhere;
+  font-size:11.5px; color:var(--text-dim); white-space:normal; overflow-wrap:anywhere;
+  /* 行の高さは整数 px にする。1.5em（17.25px）だとログの高さに端数が出て、残りを使う
+     .reel の高さも端数になり、一番下までスクロールしても最後の行が 0.25px 欠ける。
+     以前は Deck の高さの端数（192.75px）が偶然打ち消していた（#160 で Deck が 59px に）。 */
+  line-height:18px;
   /* 対応外ファイルを全部並べる文などは長さに上限がない。3行で止めて残りはスクロールで読む。 */
-  min-height:calc(1.5em + 10px); max-height:calc(3 * 1.5em + 10px); overflow-y:auto;
+  min-height:calc(18px + 10px); max-height:calc(3 * 18px + 10px); overflow-y:auto;
 }
 /* 狭い幅では短い文も2行になりがち。行数が変わるたびにタイムラインとパネルが
    上下しないよう、2行ぶんを常に確保する。 */
 @media (max-width:680px){
-  .log{min-height:calc(2 * 1.5em + 10px)}
+  .log{min-height:calc(2 * 18px + 10px)}
 }

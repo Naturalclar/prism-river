@@ -30,6 +30,39 @@ export async function load(page: Page, files: string[]) {
   await expect(page.getByTestId("track-head")).toHaveCount(files.length);
 }
 
+/**
+ * Deck のメニュー（#160）。追加 / 書き出し / プロジェクト の3つにまとめたので、
+ * 項目を押す・状態を見るときはメニューを開いてから探す。
+ */
+const MENUS = { 追加: "menu-add", 書き出し: "menu-export", プロジェクト: "menu-project" } as const;
+export type DeckMenuName = keyof typeof MENUS;
+
+/** メニューを開いて（開いていればそのまま）、その中身を返す。 */
+export async function openMenu(page: Page, name: DeckMenuName) {
+  const button = page.getByTestId(MENUS[name]);
+  if ((await button.getAttribute("aria-expanded")) !== "true") await button.click();
+  const list = page.locator(`[role=menu][aria-labelledby="${await button.getAttribute("id")}"]`);
+  await expect(list).toBeVisible();
+  return list;
+}
+
+/** メニューを開き、項目を返す。文字列は完全一致、正規表現は部分一致で探す。 */
+export async function menuItem(page: Page, name: DeckMenuName, item: string | RegExp) {
+  const list = await openMenu(page, name);
+  return list.getByRole("menuitem", { name: item, exact: typeof item === "string" });
+}
+
+/** メニューを開いて項目を押す。押せばメニューは閉じる。 */
+export async function menu(page: Page, name: DeckMenuName, item: string | RegExp) {
+  await (await menuItem(page, name, item)).click();
+}
+
+/** Escape でメニューを閉じる（開いたまま次の操作をしないため）。 */
+export async function closeMenu(page: Page) {
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("menu")).toHaveCount(0);
+}
+
 /* range 入力は fill が効かないので、ネイティブの setter で値を入れて input を飛ばす。 */
 export async function setRange(page: Page, selector: string, value: number) {
   await page.locator(selector).evaluate((el, v) => {

@@ -1,4 +1,4 @@
-import { expect, load, makeTone, test } from "./helpers";
+import { expect, load, makeTone, menu, test } from "./helpers";
 import { makeGarbage, makeToneMp3, makeToneOgg, putCopy } from "./fixture";
 
 /**
@@ -16,7 +16,7 @@ test("mp3 / ogg (Vorbis) も読み込める", async ({ page }) => {
 test("自前で書き出した webm（Opus）を読み戻せる", async ({ page }) => {
   await load(page, [makeTone("rt.wav", 440)]);
   const download = page.waitForEvent("download");
-  await page.getByRole("button", { name: "webm で書き出す", exact: true }).click();
+  await menu(page, "書き出し", "webm で書き出す");
   await expect(page.getByTestId("log")).toContainText("webm を書き出しました", { timeout: 30_000 });
   const p = await (await download).path();
   if (!p) throw new Error("download path unavailable");

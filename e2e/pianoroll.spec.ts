@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { expect, test, wavWindowHz, wavWindowPeak } from "./helpers";
+import { expect, menu, test, wavWindowHz, wavWindowPeak } from "./helpers";
 
 /**
  * ピアノロールでの打ち込み（#55）。ドラム（#54）と同じく手ぶらで始められるので、
@@ -15,7 +15,7 @@ async function putC4(page: import("@playwright/test").Page, step: number) {
 
 async function exportMix(page: import("@playwright/test").Page): Promise<string> {
   const download = page.waitForEvent("download");
-  await page.getByRole("button", { name: "ミックスを書き出す", exact: true }).click();
+  await menu(page, "書き出し", "WAV で書き出す");
   await expect(page.getByTestId("log")).toContainText("書き出しました", { timeout: 20_000 });
   const file = await (await download).path();
   if (!file) throw new Error("download path unavailable");
@@ -23,7 +23,7 @@ async function exportMix(page: import("@playwright/test").Page): Promise<string>
 }
 
 test("打ち込みを追加すると空のロールが開く", async ({ page }) => {
-  await page.getByRole("button", { name: "打ち込みを追加" }).click();
+  await menu(page, "追加", "打ち込みを追加");
 
   await expect(page.getByTestId("track-head")).toHaveCount(1);
   await expect(page.getByTestId("rollpanel")).toBeVisible();
@@ -33,7 +33,7 @@ test("打ち込みを追加すると空のロールが開く", async ({ page }) 
 });
 
 test("置いたノートが鳴り、置いていない区間は静か", async ({ page }) => {
-  await page.getByRole("button", { name: "打ち込みを追加" }).click();
+  await menu(page, "追加", "打ち込みを追加");
   /* 120BPM なので 1ステップ = 0.125s。先頭に C4 を1つだけ置く（長さ2＝0.25s）。 */
   await putC4(page, 0);
 
@@ -45,7 +45,7 @@ test("置いたノートが鳴り、置いていない区間は静か", async ({
 });
 
 test("ノートを消すと書き出しからも消える", async ({ page }) => {
-  await page.getByRole("button", { name: "打ち込みを追加" }).click();
+  await menu(page, "追加", "打ち込みを追加");
   await putC4(page, 0);
   await putC4(page, 8);
 
@@ -62,7 +62,7 @@ test("ノートを消すと書き出しからも消える", async ({ page }) => 
 });
 
 test("小節を増やすと格子が横に伸びる（ドラムのような繰り返しではない）", async ({ page }) => {
-  await page.getByRole("button", { name: "打ち込みを追加" }).click();
+  await menu(page, "追加", "打ち込みを追加");
   /* 1小節なので 16 ステップまで。17 個目はまだ無い。 */
   await expect(page.getByTestId("roll-60-15")).toBeVisible();
   await expect(page.getByTestId("roll-60-16")).toHaveCount(0);
@@ -78,10 +78,10 @@ test("小節を増やすと格子が横に伸びる（ドラムのような繰�
 });
 
 test("保存してリロードするとノートごと復元される", async ({ page }) => {
-  await page.getByRole("button", { name: "打ち込みを追加" }).click();
+  await menu(page, "追加", "打ち込みを追加");
   await putC4(page, 5);
 
-  await page.getByRole("button", { name: "プロジェクトを保存" }).click();
+  await menu(page, "プロジェクト", "プロジェクトを保存（この端末）");
   await expect(page.getByTestId("log")).toContainText("保存しました", { timeout: 15_000 });
 
   await page.reload();
@@ -99,8 +99,8 @@ test("打ち込みが2本あるとき、選択を変えるとロールもその�
   /* ロールは画面下に固定で幅いっぱいに出るので、既定の 720px だと2本目のヘッドを覆う。
      ラックのヘッドを押せるよう縦を広げておく。 */
   await page.setViewportSize({ width: 1280, height: 1100 });
-  await page.getByRole("button", { name: "打ち込みを追加" }).click();
-  await page.getByRole("button", { name: "打ち込みを追加" }).click();
+  await menu(page, "追加", "打ち込みを追加");
+  await menu(page, "追加", "打ち込みを追加");
   await expect(page.getByTestId("track-head")).toHaveCount(2);
   const heads = page.getByTestId("track-head");
   const title = page.getByTestId("rollpanel").locator(".fx-top b");
@@ -132,7 +132,7 @@ test("打ち込みが2本あるとき、選択を変えるとロールもその�
    複数文字ラベルが1文字ずつ折り返して縦にはみ出していた。折り返すと
    scrollHeight が1行ぶんを超えるので、機械的に検知できる。 */
 test("音色・長さのボタンはラベルが1行に収まる", async ({ page }) => {
-  await page.getByRole("button", { name: "打ち込みを追加", exact: true }).click();
+  await menu(page, "追加", "打ち込みを追加");
   await expect(page.getByTestId("rollpanel")).toBeVisible();
   const overflowing = await Promise.all(
     ["roll-tone-16", "roll-tone-0", "roll-len-8"].map(async (id) => {
@@ -149,7 +149,7 @@ test("音色・長さのボタンはラベルが1行に収まる", async ({ page
 
 test("最新のノート列を移調し、再編集・復元後も同じWAVになる", async ({ page }) => {
   await page.setViewportSize({ width: 1450, height: 1000 });
-  await page.getByRole("button", { name: "打ち込みを追加" }).click();
+  await menu(page, "追加", "打ち込みを追加");
   await putC4(page, 0);
   await page.getByRole("button", { name: "ピアノロールを閉じる" }).click();
   await page.getByRole("button", { name: "打ち込み 1 の移調・テンポ" }).click();
@@ -179,7 +179,7 @@ test("最新のノート列を移調し、再編集・復元後も同じWAVに�
     expect(shifted).toBeGreaterThan(490);
     expect(shifted).toBeLessThan(555);
   }
-  await page.getByRole("button", { name: "プロジェクトを保存", exact: true }).click();
+  await menu(page, "プロジェクト", "プロジェクトを保存（この端末）");
   await expect(page.getByTestId("log")).toContainText("保存しました");
   await page.reload();
   await expect(page.getByTestId("track-head")).toHaveCount(1);
@@ -194,7 +194,7 @@ test("最新のノート列を移調し、再編集・復元後も同じWAVに�
 });
 
 test("移調中の編集は順に反映し、再計算失敗後も元の音から編集を続けられる", async ({ page }) => {
-  await page.getByRole("button", { name: "打ち込みを追加" }).click();
+  await menu(page, "追加", "打ち込みを追加");
   await putC4(page, 0);
   await page.getByRole("button", { name: "打ち込み 1 の移調・テンポ" }).click();
   await page.evaluate(() => {
@@ -230,7 +230,7 @@ test("移調中の編集は順に反映し、再計算失敗後も元の音か�
 for (const width of [1450, 390]) {
   test(`TSとピアノロールを同時にクリックできる（${width}px）`, async ({ page }) => {
     await page.setViewportSize({ width, height: 900 });
-    await page.getByRole("button", { name: "打ち込みを追加" }).click();
+    await menu(page, "追加", "打ち込みを追加");
     await page.getByRole("button", { name: "打ち込み 1 の移調・テンポ" }).click();
     await page.getByTestId("stretch-tempo-0.5").click();
     await expect(page.getByTestId("stretch-tempo-val")).toHaveText("0.50x");

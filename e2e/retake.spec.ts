@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { expect, load, makeTone, savedProject, test, type Page } from "./helpers";
+import { expect, load, makeTone, menu, savedProject, test, type Page } from "./helpers";
 import { putCopy } from "./fixture";
 import { unpackProject } from "../src/lib/projectfile";
 
@@ -66,7 +66,7 @@ test("録り直したテイクは、リロードしても2つとも残る", asyn
 
   /* 復元したプロジェクトに、2テイクぶんの音声が入っている。 */
   const download = page.waitForEvent("download");
-  await page.getByRole("button", { name: "プロジェクトを書き出す", exact: true }).click();
+  await menu(page, "プロジェクト", "ファイルに書き出す（.prism）");
   const tmp = await (await download).path();
   if (!tmp) throw new Error("download path unavailable");
   const r = unpackProject(new Uint8Array(readFileSync(putCopy("retake-reloaded.prism", tmp))));
@@ -222,7 +222,7 @@ test("録り直しのデコード中にプロジェクトを切り替えても�
   await stop(page).click();
   await expect(page.locator("html")).toHaveAttribute("data-retake", "held");
   page.once("dialog", (dialog) => dialog.accept());
-  await page.getByRole("button", { name: "新規プロジェクト", exact: true }).click();
+  await menu(page, "プロジェクト", "新規プロジェクト");
   await expect(page.getByTestId("log")).toContainText("新規プロジェクトを始めました");
   await page.evaluate(() => window.dispatchEvent(new Event("finish-retake")));
   await page.waitForTimeout(1600);

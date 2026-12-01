@@ -1,5 +1,5 @@
 import { readFileSync, statSync } from "node:fs";
-import { expect, load, makeTone, setRange, test } from "./helpers";
+import { expect, load, makeTone, menu, menuItem, openMenu, setRange, test } from "./helpers";
 
 /** ミックスの書き出し（WAV / webm）と保存経路の失敗からの復帰。 */
 
@@ -7,7 +7,7 @@ test("ミックスを書き出すとオフラインレンダーの計測値が�
   await load(page, [makeTone("mix1.wav", 440), makeTone("mix2.wav", 550)]);
 
   const download = page.waitForEvent("download");
-  await page.getByRole("button", { name: "ミックスを書き出す", exact: true }).click();
+  await menu(page, "書き出し", "WAV で書き出す");
 
   await expect(page.getByTestId("probe-off")).toContainText("ms", { timeout: 15_000 });
   await expect(page.getByTestId("log")).toContainText("書き出しました");
@@ -28,9 +28,10 @@ test("保存に失敗しても書き出しボタンは無効のままになら�
   await page.goto("/");
   await load(page, [makeTone("stuck.wav", 440)]);
 
-  const bounce = page.getByRole("button", { name: "ミックスを書き出す", exact: true });
+  const bounce = await menuItem(page, "書き出し", "WAV で書き出す");
   await bounce.click();
   await expect(page.getByTestId("probe-off")).toContainText("ms", { timeout: 15_000 });
+  await openMenu(page, "書き出し");
   await expect(bounce).toBeEnabled();
   await expect(page.getByTestId("log")).toContainText("ファイル保存が使えない");
   /* afterEach の「ページ例外ゼロ」も本テストの検証対象:
@@ -42,28 +43,32 @@ test("保存に失敗しても書き出しボタンは無効のままになら�
    （ズーム）では捨てないことも、同じテストで固定しておく。 */
 test("編集するとレンダー結果は捨てられ、表示だけの変更では残る", async ({ page }) => {
   await load(page, [makeTone("stale1.wav", 440), makeTone("stale2.wav", 330)]);
-  const audition = page.getByRole("button", { name: /レンダーを試聴/ });
+  /* 試聴は書き出しメニューの項目。レンダー結果が無いときは無効になる（#160）。 */
+  const audition = page.getByRole("menuitem", { name: /レンダーを試聴/ });
 
   const first = page.waitForEvent("download");
-  await page.getByRole("button", { name: "ミックスを書き出す", exact: true }).click();
-  await expect(audition).toBeVisible({ timeout: 15_000 });
+  await menu(page, "書き出し", "WAV で書き出す");
+  await openMenu(page, "書き出し");
+  await expect(audition).toBeEnabled({ timeout: 15_000 });
   await first;
 
   /* ズームは波形の見え方だけなので、レンダー結果はそのまま使える。 */
   await setRange(page, "#zoom", 200);
-  await expect(audition).toBeVisible();
+  await expect(audition).toBeEnabled();
 
   /* トラックを消すと、その音を含んだレンダーは今のミックスと違う。 */
   await page.getByRole("button", { name: /を削除/ }).first().click();
-  await expect(audition).toHaveCount(0);
+  await openMenu(page, "書き出し");
+  await expect(audition).toBeDisabled();
 
   /* 音量のような「消さない編集」でも同じこと。 */
   const second = page.waitForEvent("download");
-  await page.getByRole("button", { name: "ミックスを書き出す", exact: true }).click();
-  await expect(audition).toBeVisible({ timeout: 15_000 });
+  await menu(page, "書き出し", "WAV で書き出す");
+  await openMenu(page, "書き出し");
+  await expect(audition).toBeEnabled({ timeout: 15_000 });
   await second;
   await setRange(page, "#mVol", 0.4);
-  await expect(audition).toHaveCount(0);
+  await expect(audition).toBeDisabled();
 });
 
 /* webm はオフラインの一括レンダーと違い、実時間で再生しながら録る（仕様）。
@@ -72,7 +77,7 @@ test("webm 書き出しで Opus のファイルが降りてくる", async ({ pag
   await load(page, [makeTone("wm.wav", 440, 2)]);
 
   const download = page.waitForEvent("download");
-  await page.getByRole("button", { name: "webm で書き出す", exact: true }).click();
+  await menu(page, "書き出し", "webm で書き出す");
   await expect(page.getByTestId("log")).toContainText("webm を書き出しました", {
     timeout: 20_000,
   });
@@ -94,14 +99,19 @@ test("webm 書き出しで Opus のファイルが降りてくる", async ({ pag
    ログ行は1つしかないので、後から出た結果が先の結果を消しもする。 */
 test("書き出し中は他の書き出しを始められない", async ({ page }) => {
   await load(page, [makeTone("excl.wav", 440, 3)]);
-  const wav = page.getByRole("button", { name: "ミックスを書き出す", exact: true });
-  const webm = page.getByRole("button", { name: /webm/ });
-  const mp3 = page.getByRole("button", { name: /MP3/ });
+  const wav = page.getByRole("menuitem", { name: "WAV で書き出す", exact: true });
+  const webm = page.getByRole("menuitem", { name: /webm/ });
+  const mp3 = page.getByRole("menuitem", { name: /MP3/ });
 
   const download = page.waitForEvent("download");
+  await openMenu(page, "書き出し");
   await webm.click();
 
-  /* webm は実時間（3秒）なので、その間ずっと他の2つも押せない。 */
+  /* webm は実時間（3秒）なので、その間ずっと他の2つも押せない。
+     閉じたメニューのボタンにも書き出し中と出る（#160）。 */
+  await expect(page.getByTestId("menu-export")).toHaveText(/書き出し中/);
+  await openMenu(page, "書き出し");
+  await expect(webm).toHaveText("webm 書き出し中 …");
   await expect(webm).toBeDisabled();
   await expect(wav).toBeDisabled();
   await expect(mp3).toBeDisabled();
@@ -122,7 +132,7 @@ test("MP3 で書き出すと WASM エンコードの計測値が出る", async (
   await load(page, [makeTone("mp1.wav", 440, 3), makeTone("mp2.wav", 550, 3)]);
 
   const download = page.waitForEvent("download");
-  await page.getByRole("button", { name: "MP3 で書き出す", exact: true }).click();
+  await menu(page, "書き出し", "MP3 で書き出す");
   await expect(page.getByTestId("log")).toContainText("MP3 を書き出しました", { timeout: 20_000 });
 
   const d = await download;
@@ -167,21 +177,24 @@ for (const format of ["WAV", "選択WAV", "MP3", "webm"] as const) {
         return buf;
       };
     });
-    const names = { WAV: "ミックスを書き出す", "選択WAV": /選択範囲をWAV/, MP3: /MP3 で書き出す/, webm: /webm で書き出す/ };
-    const button = page.getByRole("button", { name: names[format] });
+    const names = { WAV: "WAV で書き出す", "選択WAV": /選択範囲を WAV/, MP3: /MP3 で書き出す/, webm: /webm で書き出す/ };
+    const button = page.getByRole("menuitem", { name: names[format], exact: format === "WAV" });
     const first = page.waitForEvent("download");
+    await openMenu(page, "書き出し");
     await button.click();
     await expect(page.locator("html")).toHaveAttribute("data-render-ready", "true");
     await setRange(page, "#mVol", 0);
     await page.evaluate(() => window.dispatchEvent(new Event("release-render")));
     await first;
+    await openMenu(page, "書き出し");
     await expect(button).toBeEnabled();
-    const audition = page.getByRole("button", { name: "レンダーを試聴" });
-    await expect(audition).toHaveCount(0);
+    const audition = page.getByRole("menuitem", { name: "レンダーを試聴" });
+    await expect(audition).toBeDisabled();
     const next = page.waitForEvent("download");
-    await page.getByRole("button", { name: "ミックスを書き出す", exact: true }).click();
+    await menu(page, "書き出し", "WAV で書き出す");
     await next;
-    await expect(audition).toBeVisible();
+    await openMenu(page, "書き出し");
+    await expect(audition).toBeEnabled();
   });
 }
 
@@ -204,11 +217,13 @@ test("WebMの再開待ちから他形式をロックし、再開拒否後はも�
     };
   });
   await load(page, [makeTone("resume.wav", 440, 1)]);
-  const webm = page.getByRole("button", { name: /webm/ });
-  const wav = page.getByRole("button", { name: "ミックスを書き出す", exact: true });
-  const mp3 = page.getByRole("button", { name: /MP3 で書き出す/ });
+  const webm = page.getByRole("menuitem", { name: /webm/ });
+  const wav = page.getByRole("menuitem", { name: "WAV で書き出す", exact: true });
+  const mp3 = page.getByRole("menuitem", { name: /MP3 で書き出す/ });
+  await openMenu(page, "書き出し");
   await webm.click();
   await expect(page.locator("html")).toHaveAttribute("data-resume-pending", "yes");
+  await openMenu(page, "書き出し");
   await expect(wav).toBeDisabled();
   await expect(mp3).toBeDisabled();
   await expect(webm).toBeDisabled();
@@ -217,6 +232,7 @@ test("WebMの再開待ちから他形式をロックし、再開拒否後はも�
   await expect(wav).toBeEnabled();
   await expect(mp3).toBeEnabled();
   const download = page.waitForEvent("download");
+  await openMenu(page, "書き出し");
   await webm.click();
   expect((await download).suggestedFilename()).toBe("prism-river-mix.webm");
 });
