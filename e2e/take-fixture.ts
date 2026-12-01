@@ -56,3 +56,26 @@ export async function threeTakes(name: string): Promise<{ path: string; sources:
   return { path: putBytes(name, new Uint8Array(await file.arrayBuffer())), sources };
 }
 
+
+/**
+ * ごく短いテイクを3つ持つトラック（各 0.3秒＝既定ズームで 21px）。サイクル録音で
+ * 短い区間を回したときの形で、クリップがテイクの表示より狭くなる（#187）。
+ */
+export async function shortTakes(name: string): Promise<string> {
+  const sources = [330, 550, 770].map((hz, i) => readFileSync(makeTone(`short${i + 1}.wav`, hz, 0.3)));
+  const meta: ProjectMeta = {
+    version: PROJECT_VERSION,
+    savedAt: 1756200000000,
+    masterVol: 0.9,
+    pxPerSec: 70,
+    tracks: [
+      track("録音 1", "short2.wav", {
+        offset: 1,
+        trimEnd: 0.3,
+        takes: [{ ...take("short1.wav", 0.3), offset: 1 }, null, { ...take("short3.wav", 0.3), offset: 1 }],
+      }),
+    ],
+  };
+  const file = await packProject(meta, sources.map((b) => new Blob([new Uint8Array(b)])));
+  return putBytes(name, new Uint8Array(await file.arrayBuffer()));
+}
