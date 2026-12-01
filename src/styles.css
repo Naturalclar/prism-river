@@ -209,10 +209,14 @@ input[type=range]::-moz-range-thumb{
 
 /* track header */
 .head.selected{background:var(--accent-soft)}
+/* 高さは LANE_H（110px）固定でレーンと揃える。名前行・ボタン行・バス行・VOL・PAN の
+   5 行を収めるため、余白と行間を詰め、VOL / PAN 行の高さを固定する（#161）。
+   行の高さを文字サイズに任せると、注記の文字を大きくしたときに下の行がはみ出す。 */
 .head{
-  height:110px; border-bottom:1px solid var(--line); padding:8px 10px;
-  display:flex; flex-direction:column; gap:6px; position:relative;
+  height:110px; border-bottom:1px solid var(--line); padding:5px 10px;
+  display:flex; flex-direction:column; gap:3px; position:relative;
 }
+.head > *{flex:none}
 .head::before{content:""; position:absolute; left:0; top:0; bottom:0; width:3px; background:var(--tc)}
 .head-row{display:flex; align-items:center; gap:4px}
 .head-name{
@@ -245,6 +249,8 @@ input[type=range]::-moz-range-thumb{
 .buspot span{font-size:11px; line-height:15px; font-weight:600}
 
 .head-pot{display:flex; align-items:center; gap:6px; line-height:1.35}
+/* トラックヘッダの VOL / PAN 行は高さを固定して 110px に 5 行を収める（#161）。 */
+.head > .head-pot{height:14px}
 /* 11px（#155）にしても行の高さは 15px のまま。FX パネルが伸びてトラックヘッドを余計に隠さないように。
    ラベル幅は 11px の「VOL」「PAN」が収まる幅（それ以前の 15px では元から食み出していた）。 */
 .head-pot span{font-size:11px; letter-spacing:.08em; color:var(--text-faint); width:26px; flex:0 0 auto}
@@ -421,8 +427,10 @@ input[type=range]::-moz-range-thumb{
 @media (max-width:680px){
   /* 狭い画面ではログが2〜3行になり、パネルの下端が上がる（#150）。ロールの上端が
      旧来より上に来てトラックの操作を覆わないよう、上がった分は高さから差し引く。
-     ただし格子が見えなくなるほどは縮めない。 */
-  .pitch-editors .rollpanel{max-height:max(8rem, calc(34dvh + 28px - var(--log-h, 28px))); overflow:auto}
+     ただし格子が見えなくなるほどは縮めない。
+     トラックヘッダのボタン行は名前の下の 2 段目に移った（#161）。1 本目のヘッダの
+     S / M / FX / 移調 を覆わないよう、その 1 段ぶん（約 28px）さらに低くする。 */
+  .pitch-editors .rollpanel{max-height:max(8rem, calc(34dvh - var(--log-h, 28px))); overflow:auto}
   .pitch-editors .roll-grid{min-height:5rem}
   .pitch-editors.paired{grid-template-columns:minmax(0,1fr)}
   .pitch-editors.paired > div{max-height:calc((100dvh - var(--panel-b) - 24px) / 2)}
@@ -502,12 +510,15 @@ input[type=range]::-moz-range-thumb{
    当たり判定は 24px 以上にする（#158）。文字はトラック色ではなく本文色——
    トラック色はライトテーマで読めない（#156）。 */
 .take-badge{
-  position:absolute; left:9px; bottom:3px; height:24px; padding:0 8px;
+  /* レーンの中で、クリップの左下に重ねる（left はクリップの位置に合わせて
+     Clip が書く）。クリップの外に置くので、クリップが短くても切れない（#187）。 */
+  position:absolute; bottom:9px; height:24px; padding:0 8px;
   font-size:11px; font-weight:600; white-space:nowrap; cursor:pointer;
   color:var(--text); background:var(--panel);
   border:1px solid var(--line-strong); border-radius:12px;
-  /* フェードの陰影（.fade-shade・z-index:1）より手前。陰影の下に入ると、
-     フェードを付けた途端に表示ごと薄れて読めなくなる（#185）。 */
+  /* フェードの陰影（z-index:1）より手前（#185）。ルーラー（sticky・z-index:3）
+     よりは奥に置く——縦スクロールでレーンがルーラーの下へ潜ったとき、表示だけが
+     ルーラーの上に残らないように。 */
   z-index:2;
 }
 .take-badge:hover, .take-badge[aria-expanded=true]{border-color:var(--accent)}

@@ -1,5 +1,5 @@
 import { expect, menu, peakMeter, savedProject, test, wavWindowHz, type Page } from "./helpers";
-import { threeTakes } from "./take-fixture";
+import { shortTakes, threeTakes } from "./take-fixture";
 
 /**
  * テイクの切り替え・削除（#165）。テイクが2つ以上あるトラックは、クリップに
@@ -34,7 +34,8 @@ test("テイクが2つ以上あるトラックにだけ、テイク番号が出�
   await open(page, "ui-badge.prism");
   await expect(badge(page)).toHaveCount(1);
   await expect(badge(page)).toHaveText(/テイク 2 \/ 3/);
-  await expect(page.getByTestId("clip").nth(1).getByTestId("take-badge")).toHaveCount(0);
+  await expect(page.getByTestId("lane").first().getByTestId("take-badge")).toHaveCount(1);
+  await expect(page.getByTestId("lane").nth(1).getByTestId("take-badge")).toHaveCount(0);
 });
 
 test("一覧からテイクを選ぶと、波形・長さ・書き出す音がそのテイクのものになる", async ({ page }) => {
@@ -253,6 +254,76 @@ for (const scheme of ["dark", "light"] as const) {
     expect(await inside()).toBe(before);
   });
 }
+
+/* #187: 表示がクリップの中にあると、表示より短いクリップでは切れて見えなかった。 */
+test("クリップが表示より短くても、テイクの表示は切れずに出て、一覧を開ける", async ({ page }) => {
+  await page.setInputFiles("[data-testid=picker]", await shortTakes("ui-short.prism"));
+  await expect(page.getByTestId("track-head")).toHaveCount(1, { timeout: 10_000 });
+  const clip = await page.getByTestId("clip").boundingBox();
+  const b = await badge(page).boundingBox();
+  if (!clip || !b) throw new Error("clip / badge not found");
+  /* クリップは 21px。表示はそれより広い。 */
+  expect(Math.round(clip.width)).toBe(21);
+  expect(b.width).toBeGreaterThan(clip.width);
+
+  /* 表示の右端（クリップの外側）まで描かれ、押せる。切れていれば、そこに居るのは
+     レーンになる。 */
+  const hit = (x: number, y: number) =>
+    page.evaluate(([px, py]) => document.elementFromPoint(px, py)?.closest("[data-testid]")?.getAttribute("data-testid"), [x, y]);
+  expect(await hit(b.x + b.width - 6, b.y + b.height / 2)).toBe("take-badge");
+  expect(await hit(b.x + 6, b.y + b.height / 2)).toBe("take-badge");
+  await expect(badge(page)).toHaveText(/テイク 2 \/ 3/);
+
+  await page.mouse.click(b.x + b.width - 6, b.y + b.height / 2);
+  await expect(page.getByTestId("take-menu")).toBeVisible();
+  await page.getByTestId("take-pick-3").click();
+  await expect(badge(page)).toHaveText(/テイク 3 \/ 3/);
+  /* クリップの外側を押しても、選択の解除やクリップの移動にはならない。 */
+  await expect(page.getByTestId("clip")).toHaveCSS("left", "70px");
+});
+
+test("クリップを動かすと、テイクの表示もドラッグ中から付いて動く", async ({ page }) => {
+  await open(page, "ui-follow.prism");
+  const gap = async () => {
+    const clip = await page.getByTestId("clip").first().boundingBox();
+    const b = await badge(page).boundingBox();
+    if (!clip || !b) throw new Error("clip / badge not found");
+    return Math.round(b.x - clip.x);
+  };
+  const before = await gap();
+  const clip = await page.getByTestId("clip").first().boundingBox();
+  if (!clip) throw new Error("clip not found");
+  await page.mouse.move(clip.x + 150, clip.y + 50);
+  await page.mouse.down();
+  await page.mouse.move(clip.x + 290, clip.y + 50, { steps: 5 });
+  /* 離す前（ドラッグ中）から付いてきている。 */
+  await expect(page.getByTestId("clip").first()).toHaveCSS("left", "140px");
+  expect(await gap()).toBe(before);
+  await page.mouse.up();
+  await expect(page.getByTestId("log")).toContainText("2.00s");
+  expect(await gap()).toBe(before);
+
+  /* 左端のトリムでも、残った波形の左下に付いて動く。 */
+  const moved = await page.getByTestId("clip").first().boundingBox();
+  if (!moved) throw new Error("clip not found");
+  await page.mouse.move(moved.x + 2, moved.y + 60);
+  await page.mouse.down();
+  await page.mouse.move(moved.x + 37, moved.y + 60, { steps: 5 });
+  expect(await gap()).toBe(before);
+  await page.mouse.up();
+  expect(await gap()).toBe(before);
+});
+
+/* 右クリックメニューは、クリップの外へはみ出した表示の上でも同じトラックのものが出る。 */
+test("テイクの表示の上で右クリックしても、そのトラックのメニューが出る", async ({ page }) => {
+  await page.setInputFiles("[data-testid=picker]", await shortTakes("ui-short-ctx.prism"));
+  await expect(page.getByTestId("track-head")).toHaveCount(1, { timeout: 10_000 });
+  const b = await badge(page).boundingBox();
+  if (!b) throw new Error("badge not found");
+  await page.mouse.click(b.x + b.width - 6, b.y + b.height / 2, { button: "right" });
+  await expect(page.getByTestId("ctxmenu")).toBeVisible();
+  await expect(page.getByTestId("ctxmenu").getByTestId("take-pick-1")).toBeVisible();
+});
 
 /* #158: 小さすぎる当たり判定を増やさない。 */
 test("テイクの表示と一覧の項目は 24px 以上の当たり判定を持つ", async ({ page }) => {
