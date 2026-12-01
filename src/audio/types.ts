@@ -117,6 +117,8 @@ export type Track = TakeHost<Take> & {
   fxComp: DynamicsCompressorNode;
   roomSend: ReturnType<typeof connectRoom> | null;
   color: string;
+  /** 使っているテイクが入れ替わるたびに進める（`TrackView.takeRev`）。 */
+  takeRev: number;
 };
 
 /** React に渡す読み取り専用の姿。AudioNode は含めない。 */
@@ -154,6 +156,16 @@ export type TrackView = {
   takeCount: number;
   /** いま使っているテイクの番号（0 始まり）。 */
   takeIndex: number;
+  /**
+   * 全テイクの一覧（#165）。切り替えメニューに出す。`duration` は使ったときの
+   * 実効長（秒）——ストレッチ待ちのテイクも、掛かった後の長さで出す。
+   */
+  takes: { duration: number; offset: number }[];
+  /**
+   * 使っているテイクが入れ替わるたびに進む番号（#165）。同じ長さのテイクへ
+   * 切り替えるとクリップの幅が変わらないので、波形の描き直しはこれで起こす。
+   */
+  takeRev: number;
 };
 
 export type Telemetry = {

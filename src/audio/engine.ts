@@ -32,10 +32,11 @@ import {
   isIdentity,
   normalizeStretch,
   rescaleSeconds,
+  timeRatio,
   type StretchParams,
 } from "../lib/stretch";
 import { BUS_IDS, takeBlobRanges, type BusId, type BusVols, type FxMeta, type ProjectMeta } from "../lib/store";
-import { addTake, dropTake, eachTake, swapTake, takeAfterDrop } from "../lib/takes";
+import { addTake, dropTake, eachTake, keepOnlyActive, swapTake, takeAfterDrop } from "../lib/takes";
 import { clamp } from "../lib/time";
 import { MIN_CLIP, trimEndTo, trimStartTo } from "../lib/trim";
 import { encodeWav } from "../lib/wav";
@@ -314,6 +315,13 @@ export class Engine {
         roll: t.roll ? { ...t.roll, notes: [...t.roll.notes] } : null,
         takeCount: t.takes.length,
         takeIndex: t.takeIndex,
+        takes: eachTake<Take>(t).map((k) => ({
+          /* 退避中でストレッチ待ち（等倍のまま）のテイクは、使えば設定ぶん伸縮する。 */
+          duration:
+            (k.trimEnd - k.trimStart) * (t.stretch && k !== t && k.buf === k.rawBuf ? timeRatio(t.stretch) : 1),
+          offset: k.offset,
+        })),
+        takeRev: t.takeRev,
       })),
       pxPerSec: this.pxPerSec,
       playing: this.playing,
@@ -649,6 +657,7 @@ export class Engine {
       peaks: null,
       takes: [null],
       takeIndex: 0,
+      takeRev: 0,
     };
     gain.gain.value = t.vol;
     this.tracks.push(t);
@@ -790,7 +799,21 @@ export class Engine {
     return true;
   }
 
-  private takeChanged(message: string): void {
+  /**
+   * 利用者の操作でテイクを動かせるか（#165）。録音中は動かさない——再生の
+   * 組み直しは録音が終わるまで見送るので、切り替えても音が変わらず、画面と
+   * 聴こえている音が食い違う。録音が載せるテイク（`attachTake`）はここを通らない。
+   */
+  private takeLocked(t: Track): boolean {
+    if (this.rec) {
+      this.say("録音中はテイクを切り替え・削除できません。録音を止めてから操作してください。");
+      return true;
+    }
+    return this.takeBusy(t);
+  }
+
+  private takeChanged(t: Track, message: string): void {
+    t.takeRev++;
     this.refreshTelemetry();
     this.rebuildUnlessRecording();
     this.say(message);
@@ -859,6 +882,7 @@ export class Engine {
     onAttach?.();
     addTake<Take>(t, take, TAKE_KEYS);
     this.takeChanged(
+      t,
       `${t.name} — テイク ${t.takeIndex + 1} を足しました（${(take.trimEnd - take.trimStart).toFixed(2)}s）。`,
     );
     return true;
@@ -871,7 +895,7 @@ export class Engine {
   async selectTake(id: string, index: number): Promise<boolean> {
     const t = this.find(id);
     const take = t?.takes[index];
-    if (!t || !take || this.takeBusy(t)) return false;
+    if (!t || !take || this.takeLocked(t)) return false;
     try {
       if (!(await this.stretchTake(t, take))) return false;
     } catch (err) {
@@ -880,7 +904,7 @@ export class Engine {
     }
     /* 待っている間に他のテイクが消えて番号がずれていても、同じテイクへ切り替える。 */
     if (!this.tracks.includes(t) || !swapTake<Take>(t, t.takes.indexOf(take), TAKE_KEYS)) return false;
-    this.takeChanged(`${t.name} — テイク ${t.takeIndex + 1} / ${t.takes.length} に切り替えました。`);
+    this.takeChanged(t, `${t.name} — テイク ${t.takeIndex + 1} / ${t.takes.length} に切り替えました。`);
     return true;
   }
 
@@ -890,7 +914,7 @@ export class Engine {
    */
   async removeTake(id: string, index: number): Promise<boolean> {
     const t = this.find(id);
-    if (!t || t.takes.length <= 1 || this.takeBusy(t)) return false;
+    if (!t || t.takes.length <= 1 || this.takeLocked(t)) return false;
     if (!Number.isInteger(index) || index < 0 || index >= t.takes.length) return false;
     if (index === t.takeIndex) {
       /* 切り替え先がストレッチ待ちなら、消す前に掛けておく。 */
@@ -908,9 +932,37 @@ export class Engine {
     }
     if (!dropTake<Take>(t, index, TAKE_KEYS)) return false;
     this.takeChanged(
+      t,
       `${t.name} — テイク ${index + 1} を消しました（残り ${t.takes.length}、使用中はテイク ${t.takeIndex + 1}）。`,
     );
     return true;
+  }
+
+  /**
+   * 使っているテイク以外を全部消す（採用テイクが決まったあとの片付け）。
+   * 鳴っている音は変わらない。元には戻せない。
+   */
+  removeOtherTakes(id: string): boolean {
+    const t = this.find(id);
+    if (!t || t.takes.length <= 1 || this.takeLocked(t)) return false;
+    const dropped = keepOnlyActive<Take>(t);
+    /* 鳴っているテイクは同じなので、再生は組み直さない（途切れさせない）。 */
+    this.refreshTelemetry();
+    this.say(`${t.name} — 使っていないテイク ${dropped} つを消しました。`);
+    this.touched();
+    return true;
+  }
+
+  /**
+   * 選択中のトラックのテイクを前後に送る（キーボード用）。`step` は -1 / +1。
+   * 端では止まる（回り込むと、最後のテイクから不意に最初へ飛ぶ）。
+   */
+  stepTakeOfSelected(step: -1 | 1): void {
+    const t = this.selectedId ? this.find(this.selectedId) : undefined;
+    if (!t || t.takes.length <= 1) return;
+    const next = t.takeIndex + step;
+    if (next < 0 || next >= t.takes.length) return;
+    void this.selectTake(t.id, next);
   }
 
   /** 波形描画用。React には流さず、Clip から直に読む。トリム範囲だけ畳む。 */
