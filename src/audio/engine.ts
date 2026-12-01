@@ -2145,6 +2145,10 @@ export class Engine {
     this.stretchGen.set(id, gen);
 
     if (isIdentity(next)) {
+      /* 進行中の計算（別の比率・テイクの掛け直し）は上で世代を進めたので結果を
+         捨てる。その後始末は世代が合わず走らないため、表示はここで消す——
+         消さないと「計算中」のまま残り、テイクの操作も塞がる（#162）。 */
+      this.stretching.delete(id);
       this.putStretched(t, t.rawBuf, null, true);
       this.say(`${t.name} — 等倍に戻しました。`);
       this.rebuildIfPlaying();
