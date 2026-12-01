@@ -81,7 +81,7 @@ export function Deck({
         </button>
         <button
           className={`key${snap.recording ? " rec" : ""}`}
-          title={snap.recording ? "録音を停止してトラックにする" : "マイクから録音"}
+          title={snap.recording ? "録音と再生を停止してトラックにする" : "マイクから録音（再生も同時に始まる）"}
           aria-label={snap.recording ? "録音を停止" : "マイクから録音"}
           disabled={snap.openingMic}
           aria-pressed={snap.recording}
