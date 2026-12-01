@@ -55,6 +55,8 @@ export default function App() {
   const [savedAt, setSavedAt] = useState<number | null>(null);
   const [storeBusy, setStoreBusy] = useState(false);
   const restoring = useRef(false);
+  /* ヘッダ列。縦スクロールを .reel と揃えるため Reel に渡す（#149）。 */
+  const rackList = useRef<HTMLDivElement>(null);
   const [auto, setAuto] = useState(autoSaveOn);
   const autoTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   /* 自動保存の失敗を伝えるのは一度だけ。毎回出すとログが埋まる。 */
@@ -322,7 +324,7 @@ export default function App() {
       >
         <div className="rack">
           <div className="rack-top">Tracks</div>
-          <div className="rack-list">
+          <div className="rack-list" ref={rackList}>
             {snap.tracks.map((t) => (
               <TrackHead
                 t={t}
@@ -336,7 +338,7 @@ export default function App() {
           </div>
         </div>
 
-        <Reel snap={snap} />
+        <Reel snap={snap} rack={rackList} />
 
         <div className="catch">ドロップして読み込む</div>
       </div>

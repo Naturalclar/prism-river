@@ -125,6 +125,13 @@ input[type=range]::-moz-range-thumb{
   font-size:10px; letter-spacing:.13em; text-transform:uppercase; color:var(--text-faint);
 }
 .rack-list{flex:1 1 auto; overflow:hidden}
+/* .reel と同じ所まで縦に送れるよう、ヘッダ列の末尾に余白を足す（#149）。
+   .reel には録音中の仮レーン（対応するヘッダが無い）と横スクロールバーの
+   ぶんだけ余計な高さがあり、これが無いと一番下でヘッダが届かずにずれる。
+   高さ＝仮レーン 1 本ぶん（LANE_H＝110px・src/audio/types.ts。.lane / .head と同じ値）
+   ＋横スクロールバーの余裕 30px。**LANE_H を変えたらここも変える。**
+   余白が多すぎるぶんには .reel 側で頭打ちになり、scroll 同期で戻るので害は無い。 */
+.rack-list::after{content:""; display:block; height:calc(110px + 30px)}
 
 .reel{overflow:auto; position:relative}
 .ruler{
@@ -228,9 +235,14 @@ input[type=range]::-moz-range-thumb{
 }
 .clip .fade-handle:hover{opacity:1}
 
+/* 浮かせるパネル（FX / ドラム / ロール / TS）の下端。下段の最下行のログ（#150）の
+   すぐ上で、テレメトリには旧来どおり少し重なる。1行のログ（28px）のとき旧来の
+   56px と同じになり、パネルがトラックを覆う範囲を広げない。--log-h は Probe.tsx が書く。 */
+:root{--panel-b:calc(var(--log-h, 28px) + 28px)}
+
 /* fx panel */
 .fxpanel{
-  position:fixed; left:12px; bottom:56px; z-index:20; width:250px;
+  position:fixed; left:12px; bottom:var(--panel-b); z-index:20; width:250px;
   background:var(--panel); border:1px solid var(--line-strong); border-radius:6px;
   box-shadow:var(--shadow); padding:10px 12px;
   display:flex; flex-direction:column; gap:7px;
@@ -251,7 +263,7 @@ input[type=range]::-moz-range-thumb{
 
 .pitch-panel{display:grid; gap:4px; font-size:11px}
 .pitch-panel svg{display:block; width:100%; color:var(--accent)}
-.fxpanel:has(.pitch-panel){max-height:calc(100dvh - 72px); overflow-y:auto}
+.fxpanel:has(.pitch-panel){max-height:calc(100dvh - var(--panel-b) - 16px); overflow-y:auto}
 
 /* タイムストレッチ（#25）。FX パネルと同じ作りで、重ならないよう右端に置く。 */
 .pitch-controls{display:grid; gap:6px}
@@ -259,7 +271,7 @@ input[type=range]::-moz-range-thumb{
 .pitch-stepper strong{font-variant-numeric:tabular-nums}
 .pitch-stepper button{min-width:40px; min-height:32px}
 .pitch-controls .seg-row{display:grid; grid-template-columns:repeat(2,minmax(0,1fr))}
-.stretchpanel{left:auto; right:12px; width:262px; max-height:calc(100dvh - 72px); overflow:auto}
+.stretchpanel{left:auto; right:12px; width:262px; max-height:calc(100dvh - var(--panel-b) - 16px); overflow:auto}
 .group-pitch{display:grid; gap:6px; font-size:12px}
 .group-pitch fieldset{max-height:8rem; overflow:auto; border:1px solid var(--line-strong)}
 .group-pitch fieldset label{display:block; overflow-wrap:anywhere}
@@ -270,7 +282,7 @@ input[type=range]::-moz-range-thumb{
 
 /* ドラムの格子（#54）。FX パネルと同じ見た目で、右隣に並べる。 */
 .drumpanel{
-  position:fixed; left:274px; bottom:56px; z-index:20;
+  position:fixed; left:274px; bottom:var(--panel-b); z-index:20;
   background:var(--panel); border:1px solid var(--line-strong); border-radius:6px;
   box-shadow:var(--shadow); padding:10px 12px;
   display:flex; flex-direction:column; gap:7px;
@@ -301,26 +313,29 @@ input[type=range]::-moz-range-thumb{
 
 /* ピアノロール（#55）。ドラムの格子と同じ見た目で、行が音程になる。 */
 .rollpanel{
-  position:fixed; left:12px; right:12px; bottom:56px; z-index:21;
+  position:fixed; left:12px; right:12px; bottom:var(--panel-b); z-index:21;
   background:var(--panel); border:1px solid var(--line-strong); border-radius:6px;
   box-shadow:var(--shadow); padding:10px 12px;
   display:flex; flex-direction:column; gap:7px;
 }
 /* 同時に開いたロールとTSはスペースを分け、両方をクリックできるようにする。 */
 .pitch-editors.paired{
-  position:fixed; left:12px; right:12px; bottom:56px; z-index:21;
+  position:fixed; left:12px; right:12px; bottom:var(--panel-b); z-index:21;
   display:grid; grid-template-columns:minmax(0,1fr) 262px; align-items:end; gap:8px;
   pointer-events:none;
 }
 .pitch-editors.paired > div{
-  position:static; width:auto; min-width:0; max-height:calc(100dvh - 72px);
+  position:static; width:auto; min-width:0; max-height:calc(100dvh - var(--panel-b) - 16px);
   overflow:auto; pointer-events:auto;
 }
 @media (max-width:680px){
-  .pitch-editors .rollpanel{max-height:34dvh; overflow:auto}
+  /* 狭い画面ではログが2〜3行になり、パネルの下端が上がる（#150）。ロールの上端が
+     旧来より上に来てトラックの操作を覆わないよう、上がった分は高さから差し引く。
+     ただし格子が見えなくなるほどは縮めない。 */
+  .pitch-editors .rollpanel{max-height:max(8rem, calc(34dvh + 28px - var(--log-h, 28px))); overflow:auto}
   .pitch-editors .roll-grid{min-height:5rem}
   .pitch-editors.paired{grid-template-columns:minmax(0,1fr)}
-  .pitch-editors.paired > div{max-height:calc((100dvh - 80px) / 2)}
+  .pitch-editors.paired > div{max-height:calc((100dvh - var(--panel-b) - 24px) / 2)}
 }
 .rollpanel .fx-top{display:flex; align-items:center; gap:8px}
 .rollpanel .fx-top b{font-size:12px; flex:1 1 auto}
@@ -399,8 +414,10 @@ input[type=range]::-moz-range-thumb{
 .stage.armed .catch{display:grid}
 
 /* ── telemetry ───────────────────────────────────────────────────────── */
+/* 下段。テレメトリの下にログの行を置く（#150）。 */
+.foot{flex:0 0 auto; background:var(--panel); min-width:0}
 .probe{
-  flex:0 0 auto; background:var(--panel); border-top:1px solid var(--line);
+  margin:0; border-top:1px solid var(--line);
   display:flex; gap:0; align-items:stretch; overflow-x:auto;
 }
 .cell{padding:7px 14px; border-right:1px solid var(--line); white-space:nowrap}
@@ -411,14 +428,21 @@ input[type=range]::-moz-range-thumb{
 }
 .cell dd.ok{color:var(--good)}
 .cell dd.no{color:var(--danger)}
+/* テレメトリの右隣だと幅が足りず画面外に出ていた（#150）。1行を占有し、長い文は折り返す。 */
 .log{
-  flex:1 1 auto; padding:7px 14px; font-family:"IBM Plex Mono",monospace;
-  font-size:11.5px; color:var(--text-dim); overflow:hidden; text-overflow:ellipsis;
-  white-space:nowrap; align-self:center;
+  padding:5px 14px; border-top:1px solid var(--line); font-family:"IBM Plex Mono",monospace;
+  font-size:11.5px; line-height:1.5; color:var(--text-dim); white-space:normal; overflow-wrap:anywhere;
+  /* 対応外ファイルを全部並べる文などは長さに上限がない。3行で止めて残りはスクロールで読む。 */
+  min-height:calc(1.5em + 10px); max-height:calc(3 * 1.5em + 10px); overflow-y:auto;
 }
-/* 削除通知の「元に戻す」（#159）。ログの1行に収まる大きさにする。 */
+/* 狭い幅では短い文も2行になりがち。行数が変わるたびにタイムラインとパネルが
+   上下しないよう、2行ぶんを常に確保する。 */
+@media (max-width:680px){
+  .log{min-height:calc(2 * 1.5em + 10px)}
+}
+/* 削除通知の「元に戻す」（#159）。ログの行の高さを押し広げない大きさにする。 */
 .log-undo{
-  margin-left:10px; padding:1px 8px; border-radius:4px; border:1px solid var(--line-strong);
+  margin-left:10px; padding:0 8px; border-radius:4px; border:1px solid var(--line-strong); line-height:1.3;
   background:var(--lane-alt); font-size:11px; color:var(--text);
 }
 .log-undo:hover{border-color:var(--accent)}

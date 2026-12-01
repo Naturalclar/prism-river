@@ -1,11 +1,12 @@
-import { decodeMeta, encodeMeta, PROJECT_VERSION, type ProjectMeta } from "./store";
+import { blobSrcNames, decodeMeta, encodeMeta, PROJECT_VERSION, type ProjectMeta } from "./store";
 import { buildZip, readZip, ZipError } from "./zip";
 
 /**
  * プロジェクトを1ファイルに書き出す / 読み込む（#81）。
  *
  * 中身は無圧縮 ZIP: `project.json`（`ProjectMeta` そのまま）＋
- * `audio/<n>.<ext>`（各トラックの元ファイルのバイト列）。端末内の保存
+ * `audio/<n>.<ext>`（元ファイルのバイト列）。音声はテイクの数だけ入り、
+ * 並びは「トラック順、その中でテイク順」（`blobSrcNames`・#163）。端末内の保存
  * （store.ts・IndexedDB）と同じ直列化を、ブラウザの外へ
  * 持ち出せる形にしただけで、サーバーには何も送らない。
  */
@@ -30,9 +31,10 @@ export function audioEntryName(index: number, srcName: string): string {
 
 export async function packProject(meta: ProjectMeta, blobs: Blob[]): Promise<Blob> {
   const entries = [{ name: META_ENTRY, data: new TextEncoder().encode(encodeMeta(meta)) }];
+  const names = blobSrcNames(meta);
   for (let i = 0; i < blobs.length; i++) {
     entries.push({
-      name: audioEntryName(i, meta.tracks[i]?.srcName ?? ""),
+      name: audioEntryName(i, names[i] ?? ""),
       // oxlint-disable-next-line no-await-in-loop
       data: new Uint8Array(await blobs[i].arrayBuffer()),
     });
@@ -77,8 +79,9 @@ export function unpackProject(bytes: Uint8Array<ArrayBuffer>): UnpackResult {
     return { error: "プロジェクトファイルの中身（project.json）が壊れています。" };
   }
   const blobs: Blob[] = [];
-  for (let i = 0; i < meta.tracks.length; i++) {
-    const name = audioEntryName(i, meta.tracks[i].srcName);
+  const names = blobSrcNames(meta);
+  for (let i = 0; i < names.length; i++) {
+    const name = audioEntryName(i, names[i]);
     const e = entries.find((x) => x.name === name);
     if (!e) return { error: `プロジェクトファイルに音声が欠けています（${name}）。` };
     blobs.push(new Blob([e.data]));

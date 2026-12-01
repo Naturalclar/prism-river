@@ -11,8 +11,14 @@
  * `ProjectMeta` + `Blob[]` だけで、ストレージの都合はこのモジュールに閉じる。
  */
 
-/** 保存形式のバージョン。フィールドの追加時に上げる（v2: fx を追加）。 */
-export const PROJECT_VERSION = 2;
+/**
+ * 保存形式のバージョン（v2: fx を追加 / v3: テイクを追加・#163）。
+ *
+ * v3 で上げたのは、**古いアプリに読ませないため**。v2 までのコードは音声を
+ * 「トラック1本につき1つ」と数えるので、テイクを重ねた保存を読むと音声の対応が
+ * ずれ、別のテイクの音が別のトラックに載る。読めずに止まるほうがよい。
+ */
+export const PROJECT_VERSION = 3;
 
 /** トラックエフェクト。engine.ts の TrackFx と構造互換（循環 import を避けて別定義）。 */
 export type FxMeta = {
@@ -36,6 +42,23 @@ export type BusId = "strings" | "winds" | "keys";
 export const BUS_IDS: readonly BusId[] = ["strings", "winds", "keys"];
 
 export type BusVols = Record<BusId, number>;
+
+/**
+ * 使っていないテイク（#163）。音量や FX はトラックに1組なので、ここに持つのは
+ * テイクごとに違うものだけ。
+ *
+ * トリム・フェードは**等倍（ストレッチ前）の秒数**。使っていないテイクには
+ * ストレッチを掛けずに復元し、次に使うときに掛ける——全テイクを起動時に
+ * 掛け直すと、聴かないテイクの数だけ復元が遅くなる。
+ */
+export type TakeMeta = {
+  srcName: string;
+  offset: number;
+  trimStart: number;
+  trimEnd: number;
+  fadeIn: number;
+  fadeOut: number;
+};
 
 export type TrackMeta = {
   id?: string;
@@ -63,7 +86,42 @@ export type TrackMeta = {
    * ストレッチを先にかけてからトリムを入れる。
    */
   stretch?: { tempo: number; semitones: number } | null;
+  /**
+   * 全テイクの枠（#163）。使っているテイクの枠は `null` で、その中身はこの
+   * トラック直下（`srcName` / `offset` / トリム / フェード）にある。同じ値を
+   * 2か所に書かないので、食い違った保存が作れない。
+   * 無印はテイクが1つだけ（録り直していないトラック、v2 までの保存）。
+   */
+  takes?: (TakeMeta | null)[];
 };
+
+/** トラックの全テイクの元ファイル名を、テイクの番号順に。 */
+function takeSrcNames(t: TrackMeta): string[] {
+  return t.takes ? t.takes.map((k) => k?.srcName ?? t.srcName) : [t.srcName];
+}
+
+/**
+ * 音声（Blob）の並びに対応する元ファイル名。並びは「トラック順、その中で
+ * テイク順」。保存する側（`Engine.exportProject`）と読む側（ここと
+ * `projectfile.ts`）が、この1つの関数で同じ順を見る。
+ */
+export function blobSrcNames(meta: ProjectMeta): string[] {
+  return meta.tracks.flatMap(takeSrcNames);
+}
+
+/**
+ * 音声の並びの中で、各トラックのテイクがどこから始まるか。復元側が
+ * `blobs.slice(start, start + count)` で自分のぶんを取るのに使う。
+ */
+export function takeBlobRanges(meta: ProjectMeta): { start: number; count: number }[] {
+  let start = 0;
+  return meta.tracks.map((t) => {
+    const count = takeSrcNames(t).length;
+    const range = { start, count };
+    start += count;
+    return range;
+  });
+}
 
 export type ProjectMeta = {
   version: number;
@@ -127,8 +185,27 @@ function isTrackMetaBase(v: unknown): v is Omit<TrackMeta, "fx"> & { fx?: unknow
     /* MIDI 導入前の保存にも無い。 */
     (t.midiChannel === undefined || num(t.midiChannel)) &&
     /* ストレッチ導入前の保存にも無い。null（＝等倍）も正当な値。 */
-    (t.stretch === undefined || t.stretch === null || isStretchMeta(t.stretch))
+    (t.stretch === undefined || t.stretch === null || isStretchMeta(t.stretch)) &&
+    /* テイク導入前の保存にも無い（#163）。 */
+    (t.takes === undefined || isTakeSlots(t.takes))
   );
+}
+
+function isTakeMeta(v: unknown): v is TakeMeta {
+  if (typeof v !== "object" || v === null) return false;
+  const k = v as Record<string, unknown>;
+  return (
+    str(k.srcName) && num(k.offset) && num(k.trimStart) && num(k.trimEnd) && num(k.fadeIn) && num(k.fadeOut)
+  );
+}
+
+/**
+ * テイクの枠。`null`（＝使っているテイク）がちょうど1つ要る。0 個だと使う
+ * テイクが決まらず、2 個以上だと音声の数が合わなくなる。
+ */
+function isTakeSlots(v: unknown): v is (TakeMeta | null)[] {
+  if (!Array.isArray(v)) return false;
+  return v.filter((k) => k === null).length === 1 && v.every((k) => k === null || isTakeMeta(k));
 }
 
 function isStretchMeta(v: unknown): v is { tempo: number; semitones: number } {
@@ -164,13 +241,15 @@ export function decodeMeta(json: string | null): ProjectMeta | null {
   }
   if (typeof v !== "object" || v === null) return null;
   const m = v as Record<string, unknown>;
-  if (m.version !== 1 && m.version !== PROJECT_VERSION) return null;
+  if (m.version !== 1 && m.version !== 2 && m.version !== PROJECT_VERSION) return null;
   if (!num(m.savedAt) || !num(m.masterVol) || !num(m.pxPerSec)) return null;
   if (m.busVol !== undefined && !isBusVols(m.busVol)) return null;
   /* 区間導入前の保存には無い。null（＝全体ループ）も正当な値。 */
   if (m.loop !== undefined && m.loop !== null && !isLoop(m.loop)) return null;
   if (!Array.isArray(m.tracks) || !m.tracks.every(isTrackMetaBase)) return null;
-  if (m.version === PROJECT_VERSION && !m.tracks.every((t) => isFxMeta(t.fx))) return null;
+  if (m.version !== 1 && !m.tracks.every((t) => isFxMeta(t.fx))) return null;
+  /* テイクは v3 から。それより前の版に付いていたら、その保存は信用しない。 */
+  if (m.version !== PROJECT_VERSION && m.tracks.some((t) => t.takes !== undefined)) return null;
   return {
     version: PROJECT_VERSION,
     savedAt: m.savedAt,
@@ -326,7 +405,9 @@ export async function loadProject(onMeta?: (meta: ProjectMeta) => void): Promise
     const meta = decodeMeta(record.json);
     if (!meta) throw new Error("保存された設定を読み取れません");
     onMeta?.(meta);
-    const blobs = await Promise.all(meta.tracks.map(async (_, i) => {
+    /* 音声はテイクの数だけある（#163）。トラックの本数で数えると、録り直した
+       トラックより後ろの音声が読まれない。 */
+    const blobs = await Promise.all(blobSrcNames(meta).map(async (_, i) => {
       const blob = await read(audio.get(i));
       if (!(blob instanceof Blob)) throw new Error("保存された音声データが見つかりません");
       return blob;
