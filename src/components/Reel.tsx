@@ -60,6 +60,8 @@ export function Reel({ snap, rack }: { snap: Snapshot; rack: RefObject<HTMLDivEl
   }, [snap.pxPerSec]);
 
   const width = Math.max(viewW, Math.ceil(snap.duration * snap.pxPerSec) + 240);
+  /* 録音先が録音中に消されたら、仮クリップは末尾の仮レーンへ戻す。 */
+  const recLane = snap.tracks.some((t) => t.id === snap.recTrackId) ? snap.recTrackId : null;
 
   return (
     <div
@@ -93,12 +95,19 @@ export function Reel({ snap, rack }: { snap: Snapshot; rack: RefObject<HTMLDivEl
           />
         )}
         {snap.tracks.map((t) => (
-          <div className="lane" key={t.id} data-testid="lane">
+          <div
+            className={`lane${recLane === t.id ? " retaking" : ""}`}
+            key={t.id}
+            data-testid="lane"
+          >
             <Clip t={t} pxPerSec={snap.pxPerSec} />
+            {/* 録り直し（#164）は、録音先のレーンに重ねて出す。新しいレーンが
+                増えて見えると、別のトラックに録っているように読めてしまう。 */}
+            {recLane === t.id && <RecClip key={snap.recTakeId} pxPerSec={snap.pxPerSec} />}
           </div>
         ))}
         {/* 録音中の仮レーン（#63）。トラックになったら消えて、本物のレーンに変わる。 */}
-        {snap.recTakeId !== null && (
+        {snap.recTakeId !== null && recLane === null && (
           <div className="lane" data-testid="rec-lane">
             <RecClip key={snap.recTakeId} pxPerSec={snap.pxPerSec} />
           </div>

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { addTake, dropTake, eachTake, swapTake, type TakeHost } from "./takes";
+import { addTake, dropTake, eachTake, keepOnlyActive, swapTake, type TakeHost } from "./takes";
 
 /* 再生も書き出しもホスト直下のフィールドしか読まない。ここで「直下に居るのは
    使っているテイクだけ」を確かめれば、鳴るのも書き出されるのもその1つになる。 */
@@ -116,5 +116,25 @@ describe("eachTake", () => {
     const all = eachTake(h);
     expect(all.map((t) => t.buf)).toEqual(["A", "B"]);
     expect(all[0]).toBe(h);
+  });
+});
+
+describe("keepOnlyActive", () => {
+  it("使っているテイクだけが残り、中身は変わらない", () => {
+    const h = host();
+    addTake(h, { buf: "B", offset: 2 }, KEYS);
+    addTake(h, { buf: "C", offset: 3 }, KEYS);
+    swapTake(h, 1, KEYS);
+    expect(keepOnlyActive(h)).toBe(2);
+    expect(h.buf).toBe("B");
+    expect(h.offset).toBe(2);
+    expect(h.takes).toEqual([null]);
+    expect(h.takeIndex).toBe(0);
+  });
+
+  it("1つしか無ければ何も消さない", () => {
+    const h = host();
+    expect(keepOnlyActive(h)).toBe(0);
+    expect(h.takes).toEqual([null]);
   });
 });
