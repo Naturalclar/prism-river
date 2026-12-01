@@ -440,6 +440,9 @@ input[type=range]::-moz-range-thumb{
   font-size:11px; font-weight:600; white-space:nowrap; cursor:pointer;
   color:var(--text); background:var(--panel);
   border:1px solid var(--line-strong); border-radius:12px;
+  /* フェードの陰影（.fade-shade・z-index:1）より手前。陰影の下に入ると、
+     フェードを付けた途端に表示ごと薄れて読めなくなる（#185）。 */
+  z-index:2;
 }
 .take-badge:hover, .take-badge[aria-expanded=true]{border-color:var(--accent)}
 .take-menu{min-width:190px}
