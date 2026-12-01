@@ -223,6 +223,37 @@ test("一覧はキーボードだけで操作できる", async ({ page }) => {
   await expect(page.getByRole("button", { name: "再生", exact: true })).toBeVisible();
 });
 
+/* #185: テイクの表示がフェードの陰影の下に描かれ、フェードを付けると薄れていた。 */
+for (const scheme of ["dark", "light"] as const) {
+  test(`フェードインを付けても、テイクの表示は薄れない（${scheme}）`, async ({ page }) => {
+    await page.emulateMedia({ colorScheme: scheme });
+    await open(page, `ui-fade-${scheme}.prism`);
+    /* 表示の内側（角丸と縁を避けた真ん中）の見た目を、フェードの前後で比べる。 */
+    const inside = async () => {
+      const b = await badge(page).boundingBox();
+      if (!b) throw new Error("badge not found");
+      const shot = await page.screenshot({
+        clip: { x: b.x + 8, y: b.y + 5, width: b.width - 16, height: b.height - 10 },
+      });
+      return shot.toString("base64");
+    };
+    const before = await inside();
+
+    /* 左上のフェードハンドルを右へ 105px（＝1.5秒）。表示はその陰影の中に入る。 */
+    const clip = await page.getByTestId("clip").first().boundingBox();
+    if (!clip) throw new Error("clip not found");
+    await page.mouse.move(clip.x + 3, clip.y + 5);
+    await page.mouse.down();
+    await page.mouse.move(clip.x + 108, clip.y + 5, { steps: 5 });
+    await page.mouse.up();
+    await expect(page.getByTestId("log")).toContainText("イン 1.50s");
+    /* ポインタが乗ったままだとホバーの縁色に変わるので、外へ逃がす。 */
+    await page.mouse.move(clip.x + 400, clip.y + 200);
+
+    expect(await inside()).toBe(before);
+  });
+}
+
 /* #158: 小さすぎる当たり判定を増やさない。 */
 test("テイクの表示と一覧の項目は 24px 以上の当たり判定を持つ", async ({ page }) => {
   await open(page, "ui-size.prism");
