@@ -49,6 +49,19 @@ function tapEvery(t: Tapper, from: number, gap: number, n: number): number {
   return at;
 }
 
+/** 1 回叩いてから `gaps` の間隔ごとに叩く。タイマーの時計も同じだけ進める。 */
+function tapGaps(t: Tapper, from: number, gaps: number[]): number {
+  let at = from;
+  t.tap(at);
+  for (const gap of gaps) {
+    vi.advanceTimersByTime(gap);
+    at += gap;
+    t.tap(at);
+  }
+  return at;
+}
+const repeat = (gap: number, n: number) => Array.from({ length: n }, () => gap);
+
 describe("Tapper", () => {
   beforeEach(() => void vi.useFakeTimers());
   afterEach(() => void vi.useRealTimers());
@@ -237,19 +250,6 @@ describe("Tapper", () => {
     expect(e.set).toEqual([40, 240]);
     expect(e.notes[1]).toContain("300 BPM");
   });
-
-  /** 1 回叩いてから `gaps` の間隔ごとに叩く。タイマーの時計も同じだけ進める。 */
-  function tapGaps(t: Tapper, from: number, gaps: number[]): number {
-    let at = from;
-    t.tap(at);
-    for (const gap of gaps) {
-      vi.advanceTimersByTime(gap);
-      at += gap;
-      t.tap(at);
-    }
-    return at;
-  }
-  const repeat = (gap: number, n: number) => Array.from({ length: n }, () => gap);
 
   it("間をおいて別の速さを叩き始めたら、新しい速さを 1 回だけ確定する（#235 のレビュー）", () => {
     for (const [first, pause, second, want] of [
