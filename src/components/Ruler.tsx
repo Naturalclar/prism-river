@@ -10,6 +10,7 @@ import {
   sixteenthSec,
   type TimeDisplay,
 } from "../lib/bars";
+import type { TimeSig } from "../lib/grid";
 import { clamp, pickRulerStep, rulerLabel, rulerSubdivisions } from "../lib/time";
 import { Tiles } from "./Tiles";
 
@@ -22,6 +23,7 @@ export function Ruler({
   pxPerSec,
   loop,
   bpm,
+  sig,
   display,
 }: {
   width: number;
@@ -29,6 +31,8 @@ export function Ruler({
   loop: LoopRange | null;
   /** プロジェクトのテンポ。小節表示の目盛りの間隔を決める（#211）。 */
   bpm: number;
+  /** プロジェクトの拍子。小節線と拍の線の位置を決める（#219）。 */
+  sig: TimeSig;
   /** 目盛りを小節・拍で描くか、分・秒で描くか。時計と共通の設定。 */
   display: TimeDisplay;
 }) {
@@ -95,7 +99,7 @@ export function Ruler({
    * 位置は「ステップ番号 × 1 ステップの秒」で毎回出す（足し込むと長尺で誤差が積もる）。
    */
   const paintBars = (g: CanvasRenderingContext2D, x0: number, tw: number, faint: string, line: string) => {
-    const meter = meterOf(bpm);
+    const meter = meterOf(bpm, sig);
     const { major, minor } = pickBarRulerStep(pxPerSec, meter);
     const px = sixteenthSec(meter) * pxPerSec;
     const xAt = (step: number) => Math.round(step * px) + 0.5;
@@ -193,7 +197,7 @@ export function Ruler({
         restore();
       }}
     >
-      <Tiles width={width} height={H} paint={paint} deps={[width, pxPerSec, themeGen, bpm, display]} />
+      <Tiles width={width} height={H} paint={paint} deps={[width, pxPerSec, themeGen, bpm, sig.num, sig.den, display]} />
 
       {/* 帯はドラッグ中も出るので、区間が無いときは display:none で置いておく。 */}
       <div

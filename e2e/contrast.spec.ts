@@ -24,6 +24,7 @@ const TARGETS = [
   ".clock i", // 時計の全長
   ".tempo span", // テンポの単位（BPM・#210）
   ".tap", // タップテンポのボタンの文字（#217）
+  ".timesig", // 拍子（#219）
   ".fxpanel:not(.stretchpanel) .head-pot span", // EQ / コンプ
   ".fxpanel:not(.stretchpanel) .head-pot em", // EQ の dB
   ".fxpanel .fx-top span", // パネルの見出し

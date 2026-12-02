@@ -148,6 +148,25 @@ for (const width of [1440, 390]) {
     expectAtLeast(await measureHits(page.getByTestId("bpm")), 24);
     /* タップテンポ（#217）。見た目は 16px の高さで、判定だけ上下に広げている。 */
     expectAtLeast(await measureHits(page.getByTestId("tap")), 24);
+    /* 拍子（#219）。LCD の下段の 12px の行にあり、判定は下へだけ広げている。テンポの欄
+       （すぐ上）と判定を分け合うので、上の bpm の測定とあわせて両方 24px あることを見る。
+       開いた箱の 2 つの選択欄も測る。桁の多い拍子（12/16）でも同じ。 */
+    expectAtLeast(await measureHits(page.getByTestId("timesig")), 24);
+    await page.getByTestId("timesig").click();
+    const sigSelects = await measureHits(page.getByTestId("timesig-pop").locator("select"));
+    expect(sigSelects).toHaveLength(2);
+    expectAtLeast(sigSelects, 24);
+    await page.getByTestId("timesig-num").selectOption("12");
+    await page.getByTestId("timesig-den").selectOption("16");
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("timesig-pop")).toHaveCount(0);
+    expectAtLeast(await measureHits(page.getByTestId("timesig")), 24);
+    expectAtLeast(await measureHits(page.getByTestId("bpm")), 24);
+    expectAtLeast(await measureHits(page.getByTestId("tap")), 24);
+    await page.getByTestId("timesig").click();
+    await page.getByTestId("timesig-num").selectOption("4");
+    await page.getByTestId("timesig-den").selectOption("4");
+    await page.keyboard.press("Escape");
     /* メトロノームのボタンと、右クリックで開く音量の 3 項目（#213）。 */
     expectAtLeast(await measureHits(page.getByTestId("metronome")), 24);
     await page.getByTestId("metronome").click({ button: "right" });

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { MIN_CLIP, trimEndTo, trimStartTo, type ClipSpan } from "./trim";
+import { MIN_CLIP, keepTrimOnResize, trimEndTo, trimStartTo, type ClipSpan } from "./trim";
 
 const span = (offset: number, trimStart: number, trimEnd: number): ClipSpan => ({
   offset,
@@ -37,5 +37,55 @@ describe("trimStartTo", () => {
 
   it("stops at the minimum clip length", () => {
     expect(trimStartTo(span(0, 0, 1), 99)).toEqual(span(1 - MIN_CLIP, 1 - MIN_CLIP, 1));
+  });
+});
+
+describe("keepTrimOnResize（#219: 拍子の変更で格子が伸びたとき）", () => {
+  const full = { trimStart: 0, trimEnd: 4, fadeIn: 0, fadeOut: 0 };
+
+  it("右端まで使っていたクリップは、新しい右端まで伸びる", () => {
+    expect(keepTrimOnResize(full, 4, 4.5)).toEqual({ trimStart: 0, trimEnd: 4.5, fadeIn: 0, fadeOut: 0 });
+    /* サンプル数への丸めぶんの差は「右端まで」とみなす。 */
+    expect(keepTrimOnResize({ ...full, trimEnd: 4 - 1e-9 }, 4, 4.5).trimEnd).toBe(4.5);
+  });
+
+  it("左のトリムとフェードインは秒のまま（尺の比率を掛けない）", () => {
+    const got = keepTrimOnResize({ trimStart: 0.5, trimEnd: 4, fadeIn: 0.25, fadeOut: 0 }, 4, 4.5);
+    expect(got).toEqual({ trimStart: 0.5, trimEnd: 4.5, fadeIn: 0.25, fadeOut: 0 });
+  });
+
+  it("右端を詰めてあるクリップは、今の終わりのまま", () => {
+    const got = keepTrimOnResize({ trimStart: 0.5, trimEnd: 3, fadeIn: 0, fadeOut: 0 }, 4, 4.5);
+    expect(got.trimEnd).toBe(3);
+  });
+
+  it("フェードアウトがあるクリップは伸ばさない（フェードが無音の上へ移らないように）", () => {
+    const got = keepTrimOnResize({ trimStart: 0, trimEnd: 4, fadeIn: 0, fadeOut: 1 }, 4, 4.5);
+    expect(got).toEqual({ trimStart: 0, trimEnd: 4, fadeIn: 0, fadeOut: 1 });
+  });
+
+  it("テンポも同時に変わったときは、その比率だけ掛ける", () => {
+    /* 120 → 60BPM（秒は 2 倍）。4 秒の右端まで使っていたクリップは新しい右端へ。 */
+    expect(keepTrimOnResize({ trimStart: 0.5, trimEnd: 4, fadeIn: 0.25, fadeOut: 0 }, 4, 9, 2)).toEqual({
+      trimStart: 1,
+      trimEnd: 9,
+      fadeIn: 0.5,
+      fadeOut: 0,
+    });
+    expect(keepTrimOnResize({ trimStart: 0.5, trimEnd: 3, fadeIn: 0, fadeOut: 0.5 }, 4, 9, 2)).toEqual({
+      trimStart: 1,
+      trimEnd: 6,
+      fadeIn: 0,
+      fadeOut: 1,
+    });
+  });
+
+  it("短くなる側でも、新しい尺の外へは出ない", () => {
+    const got = keepTrimOnResize({ trimStart: 1, trimEnd: 3.5, fadeIn: 0.5, fadeOut: 0.5 }, 4, 3);
+    expect(got.trimEnd).toBe(3);
+    expect(got.fadeIn + got.fadeOut).toBeLessThanOrEqual(got.trimEnd - got.trimStart);
+    /* 比率が変な値でも 1 として扱う。 */
+    expect(keepTrimOnResize(full, 4, 4.5, Number.NaN).trimEnd).toBe(4.5);
+    expect(keepTrimOnResize(full, 4, 4.5, 0).trimEnd).toBe(4.5);
   });
 });

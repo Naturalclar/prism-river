@@ -93,25 +93,28 @@ export function gridReachSec(intervalSec: number, thresholdSec: number): number 
 
 /**
  * `at`（秒）から `reachSec` 以内にある格子の時刻を返す（#212）。格子は 0 秒から
- * `intervalSec` おき。見るのは `at` に一番近い線とその両隣だけで、曲全体は数えない。
+ * `unitSec × unitsPerLine` おき。見るのは `at` に一番近い線とその両隣だけで、
+ * 曲全体は数えない。
  *
- * 時刻は「線の番号 × 間隔」で出す（足し込むと長尺で誤差が積もる）。
- * 注意（#219）: `intervalSec` 自体が「16 分の秒 × ステップ数」の積で、いまそれが
- * 小節の頭ちょうど（`secAt` の値）と一致するのは、4/4 ではステップ数が 2 の累乗
- * （1 / 4 / 16 / 32 …）で、掛け算の順序を変えても丸めが変わらないから。3/4 や 6/8 で
- * 12 ステップのような刻みが入ると 1ulp ずれ得るので、そのときは間隔ではなく
- * 「16 分の秒」と「ステップ数」を別々に受け取り、`番号 × ステップ数 × 16 分の秒` で出す。
+ * 拍の格子では `unitSec` に 16 分の秒、`unitsPerLine` に線の間隔のステップ数
+ * （`snapGridSteps`）を渡す。時刻は `(線の番号 × ステップ数) × 16 分の秒` で出す:
+ * - 足し込まない（長尺で誤差が積もる）
+ * - 整数どうしを先に掛ける。ルーラーの線と小節の頭（`lib/bars.ts` の `secAt`）は
+ *   「頭から数えたステップ番号 × 16 分の秒」なので、同じ式にすればビット単位で一致する。
+ *   間隔を先に秒へ直して `番号 × 間隔` とすると、3/4 や 6/8 の 12 ステップ、7/8 の
+ *   14 ステップのように 2 の累乗でない間隔で 1ulp ずれることがある（#219）
  *
  * 間隔や幅が 0 以下・数でないときは空。
  */
-export function gridTargetsNear(at: number, intervalSec: number, reachSec: number): number[] {
-  if (!Number.isFinite(at) || !(intervalSec > 0) || !(reachSec >= 0)) return [];
+export function gridTargetsNear(at: number, unitSec: number, reachSec: number, unitsPerLine = 1): number[] {
+  const interval = unitSec * unitsPerLine;
+  if (!Number.isFinite(at) || !(interval > 0) || !(reachSec >= 0) || !Number.isInteger(unitsPerLine)) return [];
   /* 0 秒より前の線は無い（Math.max は -0 も 0 にする）。 */
-  const k = Math.max(0, Math.round(at / intervalSec));
+  const k = Math.max(0, Math.round(at / interval));
   const out: number[] = [];
   for (const i of [k - 1, k, k + 1]) {
     if (i < 0) continue;
-    const p = i * intervalSec;
+    const p = i * unitsPerLine * unitSec;
     if (Math.abs(at - p) <= reachSec) out.push(p);
   }
   return out;

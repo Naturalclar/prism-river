@@ -106,23 +106,65 @@ button{font:inherit; color:inherit; background:none; border:none; cursor:pointer
 /* タッチでは押したあと hover が残り、数字が色付きのままになるので、マウスでだけ。 */
 @media (hover:hover){ .clock-pos:hover{color:var(--accent)} }
 .clock-side{display:flex; flex-direction:column; align-items:flex-start}
+/* 下段: 拍子（#219・左）と全長（右）。行の高さは全長の 12px のまま（LCD の高さを変えない）。
+   **幅も LCD に足さない**: 列の幅は上段（テンポ・BPM・TAP）だけで決め、この行はその幅に
+   合わせる（`width:0` で列の幅の計算から外し、`min-width:100%` で列いっぱいに広げる）。
+   上段と同じフォントで伸び縮みするので、字幅が違う環境でも余りの割合は変わらない:
+   いちばん長い 5 文字の拍子（12/16）＋ 8 文字の全長でも、上段より 8px 以上短い。
+   100 分を超える全長（9 文字）と 5 文字の拍子が重なったときだけ足りなくなるので、
+   全長の側を列の中で切る（拍子は切らない。全長は時計を時間表示にすれば読める）。 */
+.clock-under{
+  display:flex; align-items:center; justify-content:space-between; gap:4px;
+  height:12px; width:0; min-width:100%; white-space:nowrap;
+  /* LCD の字間（.01em）はこの行では足さない。13 文字で 1px 強の余りになる。 */
+  letter-spacing:0;
+}
+/* 5 文字の拍子（10/16〜16/16）は字間を詰める。字の送りを整数 px に丸める環境（CI の
+   Chromium。6.6px が 7px になる）では、詰めないと拍子と全長がちょうど列の幅になり、
+   余りが無くなる。 */
+.timesig[data-long]{letter-spacing:-.5px}
+.clock-under > i{min-width:0; overflow:hidden}
+.timesig-wrap{display:flex; flex:none}
+/* 拍子のボタン。見た目は 12px の行に収まる文字だけで、当たり判定は透明な ::before で
+   24px 四方（#158）。上はテンポの欄の判定と接するので、**下へだけ**伸ばす（LCD の
+   下の余白へ 9px ほどはみ出す。Deck の中に収まり、下のルーラーには届かない）。 */
+.timesig{
+  position:relative; z-index:1; flex:none; padding:0; border-radius:3px;
+  color:var(--text); font:inherit; font-size:11px; line-height:12px; font-weight:500;
+  white-space:nowrap; text-decoration:underline dotted var(--text-faint); text-underline-offset:2px;
+}
+.timesig::before{content:""; position:absolute; top:0; bottom:-13px; left:min(0px, calc(50% - 12px)); right:min(0px, calc(50% - 12px))}
+@media (hover:hover){ .timesig:not(:disabled):hover{color:var(--accent)} }
+.timesig[aria-expanded="true"]{color:var(--accent)}
+/* 拍子を選ぶ箱。見た目は右クリックメニューと同じ .ctxmenu。 */
+.ctxmenu.timesig-pop{padding:8px 10px; gap:6px; font-family:"IBM Plex Sans","Hiragino Sans","Noto Sans JP",system-ui,sans-serif; letter-spacing:0}
+.timesig-row{display:flex; align-items:center; gap:6px; font-size:14px}
+.timesig-row select{
+  min-width:56px; height:28px; padding:0 4px; border:1px solid var(--line-strong); border-radius:4px;
+  background:var(--bg); color:var(--text); font:inherit; font-size:13px;
+}
+.timesig-note{color:var(--text-faint); font-size:11px; line-height:1.4; white-space:nowrap}
 .clock i{font-style:normal; color:var(--text-faint); font-size:11px; line-height:12px; white-space:nowrap}
 .tempo{display:flex; align-items:center; gap:4px; height:18px}
 /* 当たり判定は 24px（#158）。レイアウト上は 18px に留めて LCD の高さを変えないよう、
-   上下に 3px ずつはみ出させる（Deck のスライダーと同じやり方）。下の 3px は全長の
-   行に重なるので、欄を手前に出して判定を取られないようにする。 */
+   行の外へはみ出させる（Deck のスライダーと同じやり方）。 */
 .tempo input{
-  position:relative; z-index:1;
+  /* 下段の拍子のボタンと境目で接する。半端な px に置かれたときに境目の 1px を取られない
+     よう、こちらを手前にする（拍子の側は下へ 1px 余分に伸ばしてある）。 */
+  position:relative; z-index:2;
   /* 上下ドラッグをタッチでも受ける。既定のままだとブラウザが縦スクロールとして
      取り、pointercancel で終わる（クリップのドラッグと同じ指定）。 */
   touch-action:none;
-  width:4.2ch; height:24px; margin:-3px 0; padding:0; border:0; border-radius:3px;
+  /* 下段の拍子のボタン（#219）と判定を分け合うので、はみ出すのは上へだけ（6px）。
+     下へ 3px 出すと拍子の判定が 24px に届かない。数字は 18px の行の中央のまま
+     （padding-top で押し下げる）。 */
+  width:4.2ch; height:24px; margin:-6px 0 0; padding:6px 0 0; border:0; border-radius:3px;
   background:none; color:var(--text); font:inherit; font-size:14px; font-weight:500;
   text-align:right; cursor:ns-resize; appearance:textfield; -moz-appearance:textfield;
 }
 .tempo input:focus{cursor:text}
 /* 録音中は変えられない（#215）。他の押せないボタンと同じ薄さ。 */
-.tempo input:disabled,.tap:disabled{opacity:.38; cursor:not-allowed}
+.tempo input:disabled,.tap:disabled,.timesig:disabled{opacity:.38; cursor:not-allowed}
 .tap:disabled:hover{border-color:var(--line-strong)}
 .tempo input::-webkit-inner-spin-button,.tempo input::-webkit-outer-spin-button{appearance:none; margin:0}
 .tempo span{color:var(--text-faint); font-size:11px; line-height:12px; letter-spacing:.08em}
@@ -656,12 +698,19 @@ button.busname:hover, button.busname:focus-visible{text-decoration-style:solid; 
   width:18px; height:18px; flex:0 0 auto; padding:0; cursor:pointer;
   background:var(--bg); border:1px solid var(--line); border-radius:3px;
 }
-/* 拍の頭を少し濃くして、4つ区切りが目で追えるようにする。 */
+/* 拍の頭を少し濃くして、拍の区切りが目で追えるようにする。区切りは拍子に従う（#219）。 */
 .drum-step.beat{border-color:var(--line-strong)}
+/* 小節の頭は少し離す（全小節を並べる格子と、ピアノロールで小節の境目が分かるように）。
+   行の先頭（名前の直後）は離さない。 */
+.drum-step.bar, .roll-cell.bar{margin-left:4px}
+.drum-name + .drum-step.bar, .roll-key + .roll-cell.bar{margin-left:0}
 .drum-step.on{background:var(--accent); border-color:var(--accent)}
 .drum-presets{display:flex; gap:5px; flex-wrap:wrap}
 .drum-presets .ghost{padding:3px 8px; font-size:11px; line-height:1.4}
 .drum-note{color:var(--text-faint); font-size:11px; line-height:1.4}
+/* ドラムの注記はパネルの幅を決めない（格子と操作の幅に合わせて折り返す）。注記の文が
+   長いとパネルごと広がり、4 枚並べたドックで隣のパネルが画面の外へ押し出される。 */
+.drumpanel > .drum-note{width:0; min-width:100%}
 
 /* ピアノロール（#55）。ドラムの格子と同じ見た目で、行が音程になる。 */
 .rollpanel .fx-top{display:flex; align-items:center; gap:8px}

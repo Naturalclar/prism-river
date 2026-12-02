@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import {
-  BEATS_PER_BAR,
   beatSec,
   clickCursor,
   clicksIn,
@@ -13,6 +12,7 @@ import {
   START_GRACE,
   type ClickAnchor,
 } from "./metronome";
+import { meterOf, secAt } from "./bars";
 
 const ats = (bpm: number, from: number, to: number, per?: number) => clicksIn(bpm, from, to, per).map((c) => c.at);
 
@@ -99,7 +99,8 @@ describe("clicksIn", () => {
   it("1 小節の拍数を渡すと accent の間隔が変わる（#219 の拍子）", () => {
     expect(clicksIn(120, 0, 3, 3).map((x) => x.accent)).toEqual([true, false, false, true, false, false]);
     expect(clicksIn(120, 0, 1.5, 1).map((x) => x.accent)).toEqual([true, true, true]);
-    expect(BEATS_PER_BAR).toBe(4);
+    /* 省くと 4/4。 */
+    expect(clicksIn(120, 0, 4)).toEqual(clicksIn(120, 0, 4, 4, 4));
   });
 
   it("数でない引数や無限大の窓では固まらない", () => {
@@ -118,7 +119,7 @@ describe("clicksIn", () => {
 
 /* オーディオ時計の 10 秒にタイムラインの 0 秒を通る、120BPM の時計。 */
 function anchor(over: Partial<ClickAnchor> = {}): ClickAnchor {
-  return { at: 10, pos: 0, end: Number.POSITIVE_INFINITY, bpm: 120, beatsPerBar: 4, ...over };
+  return { at: 10, pos: 0, end: Number.POSITIVE_INFINITY, bpm: 120, beatsPerBar: 4, stepsPerBeat: 4, ...over };
 }
 
 describe("予約の計画", () => {
@@ -222,5 +223,60 @@ describe("音量", () => {
     for (const l of METRONOME_LEVELS) expect(metronomeLevelOf(l.gain)).toBe(l.id);
     expect(metronomeLevelOf(0)).toBe("low");
     expect(metronomeLevelOf(1)).toBe("high");
+  });
+});
+
+/* ── 拍子（#219） ─────────────────────────────────────────────────────── */
+
+describe("拍子ごとのクリック（#219）", () => {
+  it("3/4・120BPM: 4 分で鳴り、高い音は 1.5 秒おき", () => {
+    const c = clicksIn(120, 0, 4.5, 3, 4);
+    expect(c.map((x) => x.at)).toEqual([0, 0.5, 1, 1.5, 2, 2.5, 3, 3.5, 4]);
+    expect(c.filter((x) => x.accent).map((x) => x.at)).toEqual([0, 1.5, 3]);
+  });
+
+  it("6/8・120BPM: 8 分（0.25 秒おき）で 1 小節に 6 回、高い音は頭の 1 回だけ（1.5 秒おき）", () => {
+    const c = clicksIn(120, 0, 3, 6, 2);
+    expect(c).toHaveLength(12);
+    expect(c.map((x) => x.at)).toEqual([0, 0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.25, 2.5, 2.75]);
+    expect(c.filter((x) => x.accent).map((x) => x.at)).toEqual([0, 1.5]);
+  });
+
+  it("7/8 は 8 分で 7 回、2/2 は 2 分で 2 回、5/16 は 16 分で 5 回", () => {
+    expect(clicksIn(120, 0, 1.75, 7, 2).map((x) => x.accent)).toEqual([true, false, false, false, false, false, false]);
+    expect(clicksIn(120, 0, 4, 2, 8).map((x) => x.at)).toEqual([0, 1, 2, 3]);
+    expect(clicksIn(120, 0, 4, 2, 8).map((x) => x.accent)).toEqual([true, false, true, false]);
+    expect(clicksIn(120, 0, 0.625, 5, 1).map((x) => x.at)).toEqual([0, 0.125, 0.25, 0.375, 0.5]);
+  });
+
+  it("どの拍子・テンポでも、クリックはルーラーの拍の線（secAt）とビット単位で同じ位置", () => {
+    for (const bpm of [40, 90, 93, 133.33, 177.77, 240]) {
+      for (const [num, den] of [[3, 4], [6, 8], [7, 8], [5, 4], [9, 16], [3, 2]]) {
+        const m = meterOf(bpm, { num, den });
+        const c = clicksIn(bpm, 0, 60, m.beatsPerBar, m.stepsPerBeat);
+        expect(c.length).toBeGreaterThan(10);
+        for (const x of c) {
+          const bar = Math.floor(x.beat / m.beatsPerBar) + 1;
+          const beat = (x.beat % m.beatsPerBar) + 1;
+          expect(x.at, `${bpm} ${num}/${den} ${bar}.${beat}`).toBe(secAt(m, bar, beat));
+          expect(x.accent).toBe(beat === 1);
+        }
+      }
+    }
+  });
+
+  it("窓を分けても、同じ拍を落とさず二度鳴らさない（6/8）", () => {
+    const whole = clicksIn(93, 0, 20, 6, 2).map((x) => x.beat);
+    const parts: number[] = [];
+    for (let from = 0; from < 20; from += 0.15) parts.push(...clicksIn(93, from, Math.min(20, from + 0.15), 6, 2).map((x) => x.beat));
+    expect(parts).toEqual(whole);
+  });
+
+  it("予約の計画も拍子に従う（6/8 は 8 分で積む）", () => {
+    const a: ClickAnchor = { at: 10, pos: 0, end: Number.POSITIVE_INFINITY, bpm: 120, beatsPerBar: 6, stepsPerBeat: 2 };
+    const { clicks } = planClicks(a, 0, 10, 1.6);
+    expect(clicks.map((k) => k.pos)).toEqual([0, 0.25, 0.5, 0.75, 1, 1.25, 1.5]);
+    expect(clicks.map((k) => k.accent)).toEqual([true, false, false, false, false, false, true]);
+    expect(clicks.map((k) => k.when)).toEqual([10, 10.25, 10.5, 10.75, 11, 11.25, 11.5]);
   });
 });

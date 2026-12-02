@@ -2,12 +2,23 @@
  * 秒 ↔ 小節・拍の変換と、小節表示のルーラーの刻み（#211）。
  *
  * 「1 拍 / 1 小節は何秒か」「この秒は何小節目の何拍目か」はここだけで決める。
- * いまはテンポが曲全体で 1 つ・拍子は 4/4 固定なので中身は割り算だが、拍子の変更
- * （#219）やテンポが途中で変わる曲（#216）が入るときに、差し替える場所を 1 か所に
- * しておく。呼ぶ側は bpm の数値ではなく `Meter` を持ち回り、`4` を自分で書かない。
+ * テンポと拍子は曲全体で 1 つずつ（#210 / #219）。`meterOf(bpm, 拍子)` が `Meter` を
+ * 作る唯一の場所で、ルーラーの小節線・時計の `小節.拍.16分`・スナップの格子（#212）・
+ * メトロノーム（#213）は全部これを通す。呼ぶ側は bpm の数値ではなく `Meter` を
+ * 持ち回り、`4` や `16` を自分で書かない。テンポが途中で変わる曲（#216）が入るときも
+ * 差し替える場所はここ。
+ *
+ * 拍の数え方（#219）:
+ * - 刻み（1 ステップ）は拍子に関係なく 16 分音符。BPM は 4 分音符の数のまま
+ * - 「拍」は分母の音符。6/8 の 1 拍は 8 分（2 ステップ）で、1 小節に 6 拍。付点 4 分を
+ *   拍にする数え方（2 拍子として数える 6/8）はしない
+ * - 位置の 3 つ目（`小節.拍.16分`）は「その拍の中の何番目の 16 分か」。4 分の拍なら
+ *   1〜4、8 分の拍なら 1〜2、2 分の拍なら 1〜8。**分母が 16 の拍子では 1 拍が 16 分
+ *   そのものなので、3 つ目はいつも 1**（`2.5.1`）。桁は落とさない: 拍子によって形が
+ *   変わると、同じ欄を読むたびに「いまは何桁の表示か」を考えることになる
  */
 
-import { stepSec } from "./grid";
+import { DEFAULT_TIME_SIG, stepSec, stepsPerBeatOf, type TimeSig } from "./grid";
 
 /** ルーラーと時計の表示。小節・拍（`bars`）か、分・秒（`time`）。 */
 export type TimeDisplay = "bars" | "time";
@@ -19,49 +30,43 @@ export const isTimeDisplay = (v: unknown): v is TimeDisplay => v === "bars" || v
 
 /** テンポと拍子。小節・拍の計算はすべてこれを受け取る。 */
 export type Meter = {
+  /** 4 分音符の数（毎分）。拍子が何でも 4 分音符で数える。 */
   bpm: number;
-  /** 1 小節の拍数。 */
+  /** 1 小節の拍数（拍子の分子）。 */
   beatsPerBar: number;
-  /** 1 拍を何等分して数えるか。4 なら 16 分音符。 */
+  /** 1 拍のステップ（16 分音符）数。分母が 4 なら 4、8 なら 2、16 なら 1、2 なら 8。 */
   stepsPerBeat: number;
 };
 
-/** 4/4 の 1 小節の拍数。拍子を変えられるようになったら（#219）`meterOf` の引数にする。 */
-const BEATS_PER_BAR = 4;
-/**
- * 1 拍（4 分音符）を 16 分音符で数えたときの数。拍子とは無関係に 4。
- * `STEPS / 拍数` で出すと 4/4 のときだけたまたま合う値になるので、別に決めておく。
- * #219 で 6/8 のように拍の単位が変わるときは、`Meter` の作り方ごとここを見直す。
- */
-const SIXTEENTHS_PER_BEAT = 4;
-
-/** プロジェクトのテンポから `Meter` を作る。拍子は 4/4 固定（#219 で引数が増える）。 */
-export function meterOf(bpm: number): Meter {
-  return { bpm, beatsPerBar: BEATS_PER_BAR, stepsPerBeat: SIXTEENTHS_PER_BEAT };
+/** プロジェクトのテンポと拍子から `Meter` を作る。拍子を省くと 4/4。 */
+export function meterOf(bpm: number, sig: TimeSig = DEFAULT_TIME_SIG): Meter {
+  return { bpm, beatsPerBar: sig.num, stepsPerBeat: stepsPerBeatOf(sig) };
 }
 
 /** 1 ステップ（16 分音符）の秒数。ドラム / ピアノロールの格子（`grid.ts`）と同じ刻み。 */
 export function sixteenthSec(m: Meter): number {
-  /* stepSec は「1 拍 = 16 分 4 つ」で決めてあるので、拍の長さへ戻してから割る。 */
-  return (stepSec(m.bpm) * SIXTEENTHS_PER_BEAT) / m.stepsPerBeat;
+  return stepSec(m.bpm);
 }
 
-/** 1 拍の秒数。120BPM なら 0.5s。 */
+/** 1 拍（分母の音符）の秒数。120BPM なら 4 分の拍で 0.5s、8 分の拍で 0.25s。 */
 export function beatSec(m: Meter): number {
   return sixteenthSec(m) * m.stepsPerBeat;
 }
 
-/** 1 小節の秒数。120BPM・4/4 なら 2s。 */
+/** 1 小節の秒数。120BPM なら 4/4 で 2s、3/4 と 6/8 で 1.5s。 */
 export function barSec(m: Meter): number {
   return beatSec(m) * m.beatsPerBar;
 }
 
-/** 1 小節のステップ数。4/4 なら 16。 */
+/** 1 小節のステップ数。4/4 なら 16、3/4 と 6/8 なら 12。 */
 export function stepsPerBar(m: Meter): number {
   return m.beatsPerBar * m.stepsPerBeat;
 }
 
-/** 小節・拍・16 分の位置。どれも 1 始まり（曲の頭は 1.1.1）。 */
+/**
+ * 小節・拍・16 分の位置。どれも 1 始まり（曲の頭は 1.1.1）。`sixteenth` は拍の中の
+ * 16 分の番号（分母が 16 の拍子ではいつも 1。ファイル頭のコメント）。
+ */
 export type BarPos = { bar: number; beat: number; sixteenth: number };
 
 /**
@@ -130,7 +135,9 @@ export type BarRulerStep = { major: number; minor: number };
 export function pickBarRulerStep(pxPerSec: number, m: Meter): BarRulerStep {
   const px = sixteenthSec(m) * pxPerSec;
   const bar = stepsPerBar(m);
-  const levels = [1, m.stepsPerBeat, bar];
+  /* 16 分 → 拍 → 小節。拍が 16 分そのもの（分母 16）や、1 小節が 1 拍（分子 1）の
+     拍子では同じ刻みが重なるので、1 つにまとめる。 */
+  const levels = [...new Set([1, m.stepsPerBeat, bar])];
   let i = 0;
   /* pxPerSec が 0 や NaN でも止まるよう上限を置く（2^40 小節は現実の尺を超える）。 */
   while (levels[i] * px < LABEL_MIN_PX && i < 40) {
@@ -162,14 +169,23 @@ export function isBarStart(step: number, m: Meter): boolean {
 }
 
 /**
- * スナップの格子の間隔（秒・#212）。小節表示のルーラーがそのズームで描く**一番細かい線**
- * （補助線があれば補助線、無ければラベル付きの線）に合わせる。ズームインするほど
- * 小節 → 拍 → 16 分と細かく合う（Logic の「スマート」スナップと同じ考え方）。
- * 見えていない線に吸い付くと、どこに合ったのかが画面から読めない。
+ * スナップの格子の間隔（ステップ数・#212）。小節表示のルーラーがそのズームで描く
+ * **一番細かい線**（補助線があれば補助線、無ければラベル付きの線）に合わせる。
+ * ズームインするほど小節 → 拍 → 16 分と細かく合う（Logic の「スマート」スナップと
+ * 同じ考え方）。見えていない線に吸い付くと、どこに合ったのかが画面から読めない。
  *
  * ルーラーが時間表示のときも同じ値を返す（テンポはどちらの表示でもある）。
+ *
+ * 秒ではなくステップ数で返すのは、格子の時刻を `線の番号 × ステップ数 × 16 分の秒` で
+ * 出すため（`lib/snap.ts` の `gridTargetsNear`）。3/4 の 12 ステップのように 2 の累乗で
+ * ない間隔を先に秒へ直すと、小節線（`secAt`）と 1ulp ずれることがある。
  */
-export function snapGridSec(pxPerSec: number, m: Meter): number {
+export function snapGridSteps(pxPerSec: number, m: Meter): number {
   const { major, minor } = pickBarRulerStep(pxPerSec, m);
-  return (minor || major) * sixteenthSec(m);
+  return minor || major;
+}
+
+/** スナップの格子の間隔（秒）。吸い付く幅を決めるのに使う。線の時刻は `snapGridSteps` から出す。 */
+export function snapGridSec(pxPerSec: number, m: Meter): number {
+  return snapGridSteps(pxPerSec, m) * sixteenthSec(m);
 }

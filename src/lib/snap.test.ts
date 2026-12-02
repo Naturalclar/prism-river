@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { beatSec, meterOf, snapGridSec } from "./bars";
+import { beatSec, meterOf, secAt, sixteenthSec, snapGridSec, snapGridSteps } from "./bars";
 import { gridReachSec, gridTargetsNear, SNAP_PX, snapEdge, snapMove, snapOffset } from "./snap";
 
 /* しきい値 0.1s（既定ズーム 70px/s で約 7px 相当）で見る。 */
@@ -231,5 +231,56 @@ describe("移動: 線と線の間に、自由に置ける幅が残る", () => {
   it("既定ズーム（拍 = 35px）は左右 8px ずつだけ吸着する", () => {
     /* 35 か所のうち 0〜8px と 27〜34px の 17 か所が吸着、18 か所が自由。 */
     expect(freeRatio(70, 1.25)).toBeCloseTo(18 / 35, 9);
+  });
+});
+
+/* ── 拍子（#219） ─────────────────────────────────────────────────────── */
+
+describe("拍子ごとの格子（#219）", () => {
+  it("3/4 の小節線（1.5 秒おき）に吸い付く", () => {
+    const m = meterOf(120, { num: 3, den: 4 });
+    /* 30px/s では格子は小節。 */
+    const steps = snapGridSteps(30, m);
+    expect(steps).toBe(12);
+    expect(gridTargetsNear(1.45, sixteenthSec(m), 0.1, steps)).toEqual([1.5]);
+    expect(gridTargetsNear(3.04, sixteenthSec(m), 0.1, steps)).toEqual([3]);
+    /* 4/4 の小節線（2 秒）には吸い付かない。 */
+    expect(gridTargetsNear(2.04, sixteenthSec(m), 0.1, steps)).toEqual([]);
+  });
+
+  it("格子の時刻は、小節の頭（secAt）とビット単位で一致する（2 の累乗でないステップ数でも）", () => {
+    for (const bpm of [40, 90, 93, 133.33, 174, 177.77, 240]) {
+      for (const [num, den] of [[3, 4], [6, 8], [7, 8], [5, 4], [9, 16], [3, 2], [11, 8]]) {
+        const m = meterOf(bpm, { num, den });
+        const unit = sixteenthSec(m);
+        const perBar = m.beatsPerBar * m.stepsPerBeat;
+        for (const bar of [2, 3, 7, 18, 101, 1000]) {
+          const want = secAt(m, bar);
+          const got = gridTargetsNear(want + unit / 8, unit, unit / 4, perBar);
+          expect(got, `${bpm} ${num}/${den} ${bar} 小節`).toEqual([want]);
+          /* 拍の線も同じ。 */
+          const beat = secAt(m, bar, m.beatsPerBar);
+          expect(gridTargetsNear(beat, unit, unit / 4, m.stepsPerBeat), `${bpm} ${num}/${den} ${bar} 小節の最後の拍`).toEqual([beat]);
+        }
+      }
+    }
+  });
+
+  it("線の間隔のステップ数を省くと、今までどおり「番号 × 間隔」", () => {
+    expect(gridTargetsNear(1.03, 0.5, 0.1)).toEqual(gridTargetsNear(1.03, 0.5, 0.1, 1));
+    /* 整数でないステップ数は受け取らない。 */
+    expect(gridTargetsNear(1, 0.5, 0.1, 1.5)).toEqual([]);
+    expect(gridTargetsNear(1, 0.5, 0.1, 0)).toEqual([]);
+  });
+
+  it("3/4 の小節線へ、クリップの左端が移動で吸い付く", () => {
+    const m = meterOf(120, { num: 3, den: 4 });
+    const pps = 30;
+    const steps = snapGridSteps(pps, m);
+    const th = SNAP_PX / pps;
+    const reach = gridReachSec(snapGridSec(pps, m), th);
+    const at = 4.4;
+    const r = snapMove(at, 0.7, [0], gridTargetsNear(at, sixteenthSec(m), reach, steps), th);
+    expect(r).toEqual({ offset: 4.5, snapped: 4.5 });
   });
 });

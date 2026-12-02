@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { normalizeTimeSig } from "./grid";
 import { DEFAULT_METRONOME_VOL } from "./metronome";
 import {
   BUS_NAME_MAX,
@@ -221,6 +222,31 @@ describe("decodeMeta", () => {
       const read = decodeMeta(JSON.stringify({ ...meta, timeDisplay: bad }));
       expect(read, String(bad)).toEqual(meta);
     }
+  });
+
+  /* 拍子（#219）もバージョンを上げずに足したフィールド。 */
+  it("timeSig は往復し、無い保存（拍子を選べる前）は無いまま読める（＝ 4/4）", () => {
+    for (const timeSig of [{ num: 3, den: 4 }, { num: 6, den: 8 }, { num: 7, den: 8 }, { num: 16, den: 16 }, { num: 1, den: 2 }]) {
+      expect(decodeMeta(encodeMeta({ ...meta, timeSig }))?.timeSig).toEqual(timeSig);
+    }
+    const read = decodeMeta(JSON.stringify(meta));
+    expect(read).toEqual(meta);
+    expect(read && "timeSig" in read).toBe(false);
+    /* 読む側（Engine）は無いものを 4/4 にする。 */
+    expect(normalizeTimeSig(read?.timeSig)).toEqual({ num: 4, den: 4 });
+  });
+
+  it("timeSig に選べない値が入っていても読める（捨てて 4/4 になる）。ほかの項目は変わらない", () => {
+    const bads = [{ num: 0, den: 4 }, { num: 17, den: 4 }, { num: 4, den: 3 }, { num: 2.5, den: 4 }, { num: "3", den: 4 }, "3/4", null, 34, [3, 4], {}];
+    for (const bad of bads) {
+      const read = decodeMeta(JSON.stringify({ ...meta, timeSig: bad }));
+      expect(read, JSON.stringify(bad)).toEqual(meta);
+    }
+  });
+
+  it("timeSig の余分な項目は落として読む", () => {
+    const read = decodeMeta(JSON.stringify({ ...meta, timeSig: { num: 5, den: 4, swing: true } }));
+    expect(read?.timeSig).toEqual({ num: 5, den: 4 });
   });
 
   it("bpm に数でない値が入っていたら null", () => {

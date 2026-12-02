@@ -90,6 +90,16 @@ export async function setTempo(page: Page, bpm: number) {
   await expect(page.getByTestId("bpm")).toHaveValue(String(bpm));
 }
 
+/** LCD の拍子（#219）を開いて、分子と分母を選んで閉じる。 */
+export async function setTimeSig(page: Page, num: number, den: number) {
+  await page.getByTestId("timesig").click();
+  await page.getByTestId("timesig-num").selectOption(String(num));
+  await page.getByTestId("timesig-den").selectOption(String(den));
+  await page.keyboard.press("Escape");
+  await expect(page.getByTestId("timesig-pop")).toHaveCount(0);
+  await expect(page.getByTestId("timesig")).toHaveText(`${num}/${den}`);
+}
+
 /**
  * オフラインレンダー（ドラム / 打ち込み / 書き出し）を、以後 `ms` だけ遅らせる。
  * 「レンダーを待っている間に別の操作が入る」場面を、機械の速さに頼らずに作るため。

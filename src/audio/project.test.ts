@@ -1,0 +1,72 @@
+import { describe, expect, it } from "vitest";
+import { emptyPattern, reshapeDrums } from "../lib/drums";
+import { emptyRoll } from "../lib/pianoroll";
+import { settledTrim } from "./project";
+import type { Track } from "./types";
+
+/* `settledTrim` が読む項目だけを持つ、トラックの代わり。 */
+function track(over: Partial<Track> & { duration: number }): Track {
+  const { duration, ...rest } = over;
+  return {
+    trimStart: 0,
+    trimEnd: duration,
+    fadeIn: 0,
+    fadeOut: 0,
+    patternBpm: 120,
+    drums: null,
+    roll: null,
+    buf: { duration },
+    ...rest,
+  } as unknown as Track;
+}
+
+const SIG_44 = { num: 4, den: 4 };
+const SIG_34 = { num: 3, den: 4 };
+
+describe("settledTrim: 作り直しが載った後のトリムの先読み（#214 / #219）", () => {
+  it("読み込んだ音声・作り直しを待っていないパターンは今の値のまま", () => {
+    const audio = track({ duration: 3, patternBpm: null, trimStart: 0.5, trimEnd: 2 });
+    expect(settledTrim(audio, 60, SIG_34)).toEqual({ trimStart: 0.5, trimEnd: 2, fadeIn: 0, fadeOut: 0 });
+    const drums = track({ duration: 4, drums: emptyPattern(2) });
+    expect(settledTrim(drums, 120, SIG_44)).toEqual({ trimStart: 0, trimEnd: 4, fadeIn: 0, fadeOut: 0 });
+  });
+
+  it("テンポだけが変わるときは、尺の比（BPM に反比例）を掛ける", () => {
+    const t = track({ duration: 4, drums: emptyPattern(2), trimStart: 1, trimEnd: 3, fadeIn: 0.5, fadeOut: 0.25 });
+    expect(settledTrim(t, 60, SIG_44)).toEqual({ trimStart: 2, trimEnd: 6, fadeIn: 1, fadeOut: 0.5 });
+    expect(settledTrim(t, 240, SIG_44)).toEqual({ trimStart: 0.5, trimEnd: 1.5, fadeIn: 0.25, fadeOut: 0.125 });
+  });
+
+  it("拍子で格子が伸びるときは、右端まで使っていたクリップが新しい右端まで伸びる", () => {
+    /* 4/4 の 2 小節（4 秒）→ 3/4 の 3 小節（4.5 秒）。 */
+    const t = track({ duration: 4, drums: emptyPattern(2) });
+    expect(settledTrim(t, 120, SIG_34)).toEqual({ trimStart: 0, trimEnd: 4.5, fadeIn: 0, fadeOut: 0 });
+    /* 詰めてあるクリップは秒のまま。 */
+    const cut = track({ duration: 4, drums: emptyPattern(2), trimStart: 0.5, trimEnd: 3 });
+    expect(settledTrim(cut, 120, SIG_34)).toEqual({ trimStart: 0.5, trimEnd: 3, fadeIn: 0, fadeOut: 0 });
+    /* 打ち込みも同じ（1 小節 2 秒 → 3/4 の 2 小節 3 秒）。 */
+    const roll = track({ duration: 2, roll: emptyRoll(1) });
+    expect(settledTrim(roll, 120, SIG_34).trimEnd).toBe(3);
+  });
+
+  it("拍子で格子が縮むとき（3/4 → 4/4 へ戻す）は、新しい右端に収める", () => {
+    const waltz = reshapeDrums(emptyPattern(2), 12);
+    const t = track({ duration: 4.5, drums: waltz });
+    expect(settledTrim(t, 120, SIG_44).trimEnd).toBe(4);
+    /* 伸びた分（4〜4.5 秒）に詰めてあった右端も、新しい尺の中へ。 */
+    const cut = track({ duration: 4.5, drums: waltz, trimEnd: 4.2 });
+    expect(settledTrim(cut, 120, SIG_44).trimEnd).toBe(4);
+  });
+
+  it("テンポと拍子が同時に待っているときは、両方を掛ける", () => {
+    /* 120 → 60BPM（秒は 2 倍）かつ 4/4 → 3/4（32 → 36 ステップ）: 4 秒 → 9 秒。 */
+    const t = track({ duration: 4, drums: emptyPattern(2), trimStart: 0.5 });
+    expect(settledTrim(t, 60, SIG_34)).toEqual({ trimStart: 1, trimEnd: 9, fadeIn: 0, fadeOut: 0 });
+  });
+
+  it("ストレッチ込みの長さでも、今のバッファの長さから比で出す", () => {
+    /* 0.5 倍速で 8 秒になっているドラム。3/4 では 9 秒。 */
+    const t = track({ duration: 8, drums: emptyPattern(2) });
+    expect(settledTrim(t, 120, SIG_34).trimEnd).toBe(9);
+  });
+});
