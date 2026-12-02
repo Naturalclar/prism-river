@@ -281,7 +281,7 @@ test("日本語入力のまま打った dB も読め、変換を確定する Ent
   await expect(field).toHaveValue("+1.5 dB");
 });
 
-test("キーは dB で刻む: ↑↓ で 1dB、Shift で 0.1dB、PageUp / PageDown で 6dB、Home で 0dB、End で -∞", async ({ page }) => {
+test("キーは dB で刻む: ↑↓ で 1dB、Shift で 0.1dB、PageUp / PageDown で 6dB、Home で -∞、End で +6dB、0 で 0dB", async ({ page }) => {
   await load(page, [makeTone("keys.wav", 440, 1)]);
   const slider = page.getByRole("slider", { name: "keys の音量" });
   const field = page.getByLabel("keys のフェーダー（dB）");
@@ -300,14 +300,17 @@ test("キーは dB で刻む: ↑↓ で 1dB、Shift で 0.1dB、PageUp / PageDo
   await page.keyboard.press("PageUp");
   await page.keyboard.press("PageUp");
   await expect(field).toHaveValue("+6.0 dB");
-  await page.keyboard.press("End");
+  await page.keyboard.press("Home");
   await expect(field).toHaveValue("-∞");
   /* -∞ からの ↑ は -60dB。 */
   await page.keyboard.press("ArrowUp");
   await expect(field).toHaveValue("-60.0 dB");
   await page.keyboard.press("ArrowDown");
   await expect(field).toHaveValue("-∞");
-  await page.keyboard.press("Home");
+  await page.keyboard.press("End");
+  await expect(field).toHaveValue("+6.0 dB");
+  /* 0 キーで 0dB（ダブルクリックのキーボード版）。 */
+  await page.keyboard.press("0");
   await expect(field).toHaveValue("0.0 dB");
   await expect.poll(async () => (await savedProject(page))?.tracks[0].vol).toBe(1);
 
@@ -316,6 +319,11 @@ test("キーは dB で刻む: ↑↓ で 1dB、Shift で 0.1dB、PageUp / PageDo
   await page.keyboard.press("ArrowDown");
   await expect(field).toHaveValue("-1.0 dB");
   await page.keyboard.press("Shift+ArrowUp");
+  await expect(field).toHaveValue("-0.9 dB");
+  /* 欄では 0 は数字の入力（0dB へ戻すキーではない）。↑↓ のあとはキャレットが末尾なので後ろに付く。 */
+  await page.keyboard.press("0");
+  await expect(field).toHaveValue("-0.9 dB0");
+  await page.keyboard.press("Escape");
   await expect(field).toHaveValue("-0.9 dB");
 });
 

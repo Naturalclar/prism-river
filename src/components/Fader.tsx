@@ -1,5 +1,5 @@
 import { useRef, useState, type KeyboardEvent } from "react";
-import { faderToGain, formatDb, gainToFader, parseDb, stepDb } from "../lib/gain";
+import { faderToGain, formatDb, GAIN_MAX, gainToFader, parseDb, stepDb } from "../lib/gain";
 
 /*
  * 音量のフェーダー（#241）。トラック・バス・マスターで共通。
@@ -24,7 +24,8 @@ const STEP = 0.002;
  * - ↑ / → で +1dB、↓ / ← で −1dB（`Shift` で 0.1dB 刻み。細かく合わせる方を修飾キーに
  *   した——大きく動かすのは PageUp / PageDown が受け持つ）
  * - PageUp / PageDown で ±6dB
- * - Home で 0dB、End で −∞
+ * - Home で最小（−∞）、End で最大（+6dB）。ARIA のスライダーと `<input type="range">` の作法どおり
+ * - 0dB に戻すのはスライダーだけの `0` キー（`GainSlider`。数字の欄では `0` は入力なので、ここには入れない）
  * 刻みは格子にそろえる（`-1.4 dB` の ↑ は `-1.0 dB`）。−∞ からの ↑ は −60dB（`stepDb`）。
  * 押しっぱなしのリピートも 1 回ずつここを通る。
  */
@@ -43,9 +44,9 @@ export function dbKey(e: KeyboardEvent, gain: number): number | null {
     case "PageDown":
       return stepDb(gain, -1, 6);
     case "Home":
-      return 1;
-    case "End":
       return 0;
+    case "End":
+      return GAIN_MAX;
     default:
       return null;
   }
@@ -75,7 +76,7 @@ export function GainSlider({
       aria-label={label}
       /* 支援技術には位置（0〜1）ではなく dB を読ませる。 */
       aria-valuetext={formatDb(gain)}
-      title={`${formatDb(gain)}（ダブルクリック / Alt + クリックで 0dB）`}
+      title={`${formatDb(gain)}（ダブルクリック / Alt + クリック / 0 キーで 0dB。↑↓ で 1dB、Shift で 0.1dB、PageUp / PageDown で 6dB、Home で -∞、End で +6dB）`}
       onChange={(e) => {
         /* 保存の倍率（既定の 0.85 など）は、つまみの刻みの上に乗っているとは限らない。
            刻みの位置から倍率を作り直すと、引いて元の位置へ戻しただけでも 0.85 が 0.849… に
@@ -91,7 +92,9 @@ export function GainSlider({
       }}
       onDoubleClick={() => onChange(1)}
       onKeyDown={(e) => {
-        const next = dbKey(e, gain);
+        /* 0dB（ユニティ）へ戻すキー。ダブルクリック / Alt + クリックのキーボード版。 */
+        const unity = e.key === "0" && !e.altKey && !e.ctrlKey && !e.metaKey;
+        const next = unity ? 1 : dbKey(e, gain);
         if (next === null) return;
         /* ブラウザ既定の位置の刻みでは動かさない。 */
         e.preventDefault();
@@ -99,8 +102,16 @@ export function GainSlider({
       }}
       onPointerDown={(e) => {
         held.current = gain;
-        /* 離したら（要素の外で離しても）忘れる。 */
-        addEventListener("pointerup", () => (held.current = null), { once: true, capture: true });
+        /* 離したら（要素の外で離しても）忘れる。タッチで引いている途中にブラウザが操作を
+           引き取ったとき（pointercancel）も忘れる——残すと、あとのポインタを経ない変更が
+           同じ刻みに来たときに古い倍率へ戻る。 */
+        const forget = () => {
+          held.current = null;
+          removeEventListener("pointerup", forget, true);
+          removeEventListener("pointercancel", forget, true);
+        };
+        addEventListener("pointerup", forget, true);
+        addEventListener("pointercancel", forget, true);
         if (e.button !== 0 || !e.altKey) return;
         /* 押した位置へつまみが跳ぶ既定の動きを止めてから 0dB にする。止めないと、
            0dB にした直後に押した位置の値で上書きされる。 */
@@ -202,7 +213,7 @@ export function DbField({
           && e.key !== "ArrowLeft" && e.key !== "ArrowRight") {
           /* 打っていない間は ↑↓・PageUp / PageDown でスライダーと同じく dB で刻む
              （テンポの欄の ↑↓ と同じ）。打っている途中は文字の編集を優先する。
-             ←→・Home / End は欄の中のキャレットの移動のまま。 */
+             ←→・Home / End は欄の中のキャレットの移動のまま（0dB へ戻す 0 キーも入力のまま）。 */
           const next = dbKey(e, gain);
           if (next === null) return;
           e.preventDefault();
