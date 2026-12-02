@@ -1,6 +1,6 @@
 import type { LoopRange } from "../lib/loop";
 import { rescaleSeconds } from "../lib/stretch";
-import { PROJECT_VERSION, type BusVols, type ProjectMeta, type TakeMeta } from "../lib/store";
+import { PROJECT_VERSION, type BusNames, type BusVols, type ProjectMeta, type TakeMeta } from "../lib/store";
 import { eachTake } from "../lib/takes";
 import type { Take, Track } from "./types";
 
@@ -40,6 +40,7 @@ export function projectMetaOf(
   masterVol: number,
   pxPerSec: number,
   busVol: BusVols,
+  busNames: BusNames,
   loop: LoopRange | null,
   bpm: number,
 ): ProjectMeta {
@@ -49,6 +50,7 @@ export function projectMetaOf(
     masterVol,
     pxPerSec,
     busVol: { ...busVol },
+    busNames: { ...busNames },
     loop: loop ? { ...loop } : null,
     bpm,
     tracks: tracks.map((t) => ({

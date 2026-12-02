@@ -36,14 +36,57 @@ export const defaultFxMeta = (): FxMeta => ({
 });
 
 /**
- * グループバスの3系統。騒霊三姉妹の編成（弦=ルナサ / 管=メルラン / 鍵盤=リリカ）
- * をそのまま借りた呼び名で、装飾ではないので増減させない（HANDOFF「命名と構造」）。
+ * グループバスの3系統（HANDOFF「命名と構造」）。中身はどれも音量フェーダー1本の
+ * 汎用サブミックスなので、画面に出す名前はユーザーが付ける（#209）。
+ * `BusId` は保存データと `data-testid` の互換のための内部の識別子で、画面には出さない
+ * （値が楽器名なのは、楽器名で呼んでいた頃の保存を読み続けるため）。
  * Engine もこの型を使う（store は React にも Engine にも依存しないのでここが置き場所）。
  */
 export type BusId = "strings" | "winds" | "keys";
 export const BUS_IDS: readonly BusId[] = ["strings", "winds", "keys"];
 
 export type BusVols = Record<BusId, number>;
+/** バスの表示名（#209）。 */
+export type BusNames = Record<BusId, string>;
+
+/**
+ * バス名の長さの上限（見た目の文字数＝書記素クラスタ）。入力欄・保存の読み込みの
+ * どちらも `limitBusName` で数えるので、入口によって上限が変わらない（#209）。
+ * Deck を1段に収める（#195）ため、表示は更に省略することがある。
+ */
+export const BUS_NAME_MAX = 12;
+
+/** 既定のバス名。名前の無い保存（#209 より前）もこれで読む。 */
+export const defaultBusNames = (): BusNames => ({ strings: "バス 1", winds: "バス 2", keys: "バス 3" });
+
+/* 書記素で数える。UTF-16 の単位（maxLength）だと絵文字が半分しか入らず、コードポイントだと
+   ZWJ でつないだ絵文字（👨‍👩‍👧‍👦 は 7 コードポイント）の途中で切れる。Intl.Segmenter の無い
+   環境ではコードポイントに倒す（サロゲートペアは割らない）。 */
+const graphemes: ((s: string) => string[]) | null =
+  typeof Intl !== "undefined" && "Segmenter" in Intl
+    ? (() => {
+        const seg = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+        return (s: string) => Array.from(seg.segment(s), (x) => x.segment);
+      })()
+    : null;
+
+/** 上限の文字数で切る（それ以外は変えない）。入力欄では打つたびにこれを通す。 */
+export function limitBusName(raw: string): string {
+  const parts = graphemes ? graphemes(raw) : Array.from(raw);
+  return parts.length <= BUS_NAME_MAX ? raw : parts.slice(0, BUS_NAME_MAX).join("");
+}
+
+/**
+ * 入力されたバス名を保存できる形に整える（#209）。前後の空白を落とし、改行・タブは
+ * 空白1つに寄せ、上限の文字数で切る。見える文字が残らなければ既定名に戻す——
+ * 名前の無いバスは画面で指せなくなるため。ゼロ幅スペース・ZWJ・ソフトハイフンなどの
+ * 書式文字（\p{Cf}）は `\s` に入らないので、それだけの名前も空として扱う。ただし
+ * 文字列からは消さない（ZWJ は絵文字の結合に使う）。
+ */
+export function normalizeBusName(raw: string, bus: BusId): string {
+  const s = limitBusName(raw.replace(/\s+/g, " ").trim()).trim();
+  return s.replace(/[\s\p{Cf}]/gu, "") === "" ? defaultBusNames()[bus] : s;
+}
 
 /**
  * 使っていないテイク（#163）。音量や FX はトラックに1組なので、ここに持つのは
@@ -132,6 +175,8 @@ export type ProjectMeta = {
   pxPerSec: number;
   /** バス音量。無印（バス導入前の保存）は全バス 1.0 扱い。 */
   busVol?: BusVols;
+  /** バスの表示名（#209）。無印（改名できるようになる前の保存）は既定名で読む。 */
+  busNames?: BusNames;
   /** ループ区間（#88）。無印（区間導入前の保存）と null は全体ループ。 */
   loop?: { start: number; end: number } | null;
   /** プロジェクトのテンポ（#210）。無印（テンポ導入前の保存）は 120。 */
@@ -230,6 +275,19 @@ function isBusVols(v: unknown): v is BusVols {
   return BUS_IDS.every((id) => num(b[id]));
 }
 
+/** 3本とも normalizeBusName に通した名前。余分なキーは落とす。 */
+function busNamesOf(names: BusNames): BusNames {
+  const out = defaultBusNames();
+  for (const id of BUS_IDS) out[id] = normalizeBusName(names[id], id);
+  return out;
+}
+
+function isBusNames(v: unknown): v is BusNames {
+  if (typeof v !== "object" || v === null) return false;
+  const b = v as Record<string, unknown>;
+  return BUS_IDS.every((id) => str(b[id]));
+}
+
 /**
  * 保存されていた JSON を検証して返す。壊れている・版が合わない場合は null。
  * v1（fx 無し）は fx を既定値で補って読む（既存の保存データを壊さない）。
@@ -248,6 +306,8 @@ export function decodeMeta(json: string | null): ProjectMeta | null {
   if (m.version !== 1 && m.version !== 2 && m.version !== PROJECT_VERSION) return null;
   if (!num(m.savedAt) || !num(m.masterVol) || !num(m.pxPerSec)) return null;
   if (m.busVol !== undefined && !isBusVols(m.busVol)) return null;
+  /* 改名（#209）より前の保存には無い。 */
+  if (m.busNames !== undefined && !isBusNames(m.busNames)) return null;
   /* 区間導入前の保存には無い。null（＝全体ループ）も正当な値。 */
   if (m.loop !== undefined && m.loop !== null && !isLoop(m.loop)) return null;
   /* テンポ導入前の保存には無い（#210）。あるのに数でない保存は信用しない。 */
@@ -262,6 +322,8 @@ export function decodeMeta(json: string | null): ProjectMeta | null {
     masterVol: m.masterVol,
     pxPerSec: m.pxPerSec,
     ...(m.busVol !== undefined ? { busVol: m.busVol as BusVols } : {}),
+    /* 手で書き換えた長すぎる名前・空の名前も、画面から付けたときと同じ形に揃えて読む。 */
+    ...(isBusNames(m.busNames) ? { busNames: busNamesOf(m.busNames) } : {}),
     ...(isLoop(m.loop) ? { loop: m.loop } : {}),
     /* 範囲外の値は読むときに 40〜240 へ丸める。無い保存は 120。 */
     bpm: normalizeBpm(m.bpm),

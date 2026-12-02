@@ -1,9 +1,13 @@
 import { describe, expect, it } from "vitest";
 import {
+  BUS_NAME_MAX,
   blobSrcNames,
   decodeMeta,
+  defaultBusNames,
   defaultFxMeta,
   encodeMeta,
+  limitBusName,
+  normalizeBusName,
   PROJECT_VERSION,
   sameBlobs,
   takeBlobRanges,
@@ -134,6 +138,32 @@ describe("decodeMeta", () => {
     expect(decodeMeta(JSON.stringify({ ...meta, bpm: null }))).toBeNull();
   });
 
+  /* バス名（#209）もバージョンを上げずに足したフィールド。 */
+  it("busNames 付きの保存が往復で同じ値に戻り、無い保存は busNames 無しで読める", () => {
+    const named: ProjectMeta = { ...meta, busNames: { strings: "ドラム", winds: "バス 2", keys: "上物" } };
+    expect(decodeMeta(encodeMeta(named))).toEqual(named);
+    expect(decodeMeta(encodeMeta(meta))?.busNames).toBeUndefined();
+  });
+
+  it("busNames に文字列でない値・欠けたバスがあれば null", () => {
+    expect(decodeMeta(JSON.stringify({ ...meta, busNames: { strings: "a", winds: 2, keys: "c" } }))).toBeNull();
+    expect(decodeMeta(JSON.stringify({ ...meta, busNames: { strings: "a" } }))).toBeNull();
+    expect(decodeMeta(JSON.stringify({ ...meta, busNames: "ドラム" }))).toBeNull();
+    expect(decodeMeta(JSON.stringify({ ...meta, busNames: null }))).toBeNull();
+  });
+
+  it("手で書き換えた busNames は画面から付けたときと同じ形に整えて読む", () => {
+    const json = JSON.stringify({
+      ...meta,
+      busNames: { strings: "  ドラム  ", winds: "", keys: "あ".repeat(20), extra: "x" },
+    });
+    expect(decodeMeta(json)?.busNames).toEqual({
+      strings: "ドラム",
+      winds: "バス 2",
+      keys: "あ".repeat(BUS_NAME_MAX),
+    });
+  });
+
   /* ループ区間（#88）もバージョンを上げずに足したフィールド。 */
   it("loop 付きの保存が往復で同じ値に戻る", () => {
     const withLoop: ProjectMeta = { ...meta, loop: { start: 1, end: 3 } };
@@ -236,5 +266,51 @@ describe("sameBlobs", () => {
 
   it("並び替えは違う扱い（保存の順とトラックの順は対応しているため）", () => {
     expect(sameBlobs([b, a], [a, b])).toBe(false);
+  });
+});
+
+describe("normalizeBusName", () => {
+  it("既定名は バス 1 / 2 / 3", () => {
+    expect(defaultBusNames()).toEqual({ strings: "バス 1", winds: "バス 2", keys: "バス 3" });
+  });
+
+  it("前後の空白を落とし、改行・タブ・連続した空白は空白1つに寄せる", () => {
+    expect(normalizeBusName("  上物 ", "keys")).toBe("上物");
+    expect(normalizeBusName("Lead\n\tVo  x", "keys")).toBe("Lead Vo x");
+  });
+
+  it("空・空白だけなら既定名に戻す", () => {
+    expect(normalizeBusName("", "strings")).toBe("バス 1");
+    expect(normalizeBusName("   ", "winds")).toBe("バス 2");
+  });
+
+  /* \s に入らない書式文字（\p{Cf}）だけの名前も、見える文字が無いので既定名（レビュー指摘）。 */
+  it("ゼロ幅スペース・ZWJ・WORD JOINER・ソフトハイフンだけなら既定名に戻す", () => {
+    for (const invisible of ["\u200B", "\u200C", "\u200D", "\u2060", "\u00AD", "\uFEFF", "\u200B \u200D\u00AD"]) {
+      expect(normalizeBusName(invisible, "keys"), JSON.stringify(invisible)).toBe("バス 3");
+    }
+  });
+
+  it("書式文字は見える文字と一緒なら消さない（ZWJ でつないだ絵文字が壊れない）", () => {
+    const family = "👨\u200D👩\u200D👧\u200D👦";
+    expect(normalizeBusName(family, "keys")).toBe(family);
+    expect(normalizeBusName("Vo\u200B", "keys")).toBe("Vo\u200B");
+  });
+
+  it("上限は書記素で数える（ZWJ の絵文字は1文字、途中で切らない）", () => {
+    const family = "👨\u200D👩\u200D👧\u200D👦";
+    expect(limitBusName(family.repeat(BUS_NAME_MAX + 1))).toBe(family.repeat(BUS_NAME_MAX));
+    expect(normalizeBusName(family.repeat(BUS_NAME_MAX + 3), "keys")).toBe(family.repeat(BUS_NAME_MAX));
+    expect(limitBusName(`ab${"🥁".repeat(20)}`)).toBe(`ab${"🥁".repeat(BUS_NAME_MAX - 2)}`);
+    /* 上限以内なら空白も含めて変えない（入力欄で打つたびに通すため）。 */
+    expect(limitBusName(" a ")).toBe(" a ");
+  });
+
+  it("上限の文字数で切り、サロゲートペアを割らない", () => {
+    expect(normalizeBusName("a".repeat(BUS_NAME_MAX + 5), "keys")).toBe("a".repeat(BUS_NAME_MAX));
+    const emoji = "🥁".repeat(BUS_NAME_MAX + 1);
+    expect(normalizeBusName(emoji, "keys")).toBe("🥁".repeat(BUS_NAME_MAX));
+    /* 切った末尾が空白なら落とす。 */
+    expect(normalizeBusName(`${"a".repeat(BUS_NAME_MAX - 1)} b`, "keys")).toBe("a".repeat(BUS_NAME_MAX - 1));
   });
 });
