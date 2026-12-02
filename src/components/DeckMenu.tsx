@@ -130,7 +130,10 @@ export function DeckMenu({
           setOpen((o) => !o);
         }}
         onKeyDown={(e) => {
-          if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+          /* Alt つきは開かない。Alt+↑ / Alt+↓ はトラックの並べ替え（#254）で、ここでも
+             開くと 1 回のキーで 2 つ起きる。メニューを使った直後はフォーカスがこのボタンに
+             残るので、並べ替えのほうを通す。 */
+          if ((e.key === "ArrowDown" || e.key === "ArrowUp") && !e.altKey) {
             e.preventDefault();
             setFrom(e.key === "ArrowDown" ? "first" : "last");
             setOpen(true);

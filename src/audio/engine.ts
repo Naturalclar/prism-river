@@ -37,6 +37,7 @@ import { MP3_KBPS } from "../lib/mp3";
 import { formatLoudness, overshootNote } from "../lib/loudness";
 import { nextNumber, normalizeTrackName, TRACK_NAME_MAX, trackNameIsCut } from "../lib/naming";
 import { computePeaks, type Peaks } from "../lib/peaks";
+import { moveItem } from "../lib/reorder";
 import {
   chosenPass,
   emptyTake,
@@ -907,6 +908,64 @@ export class Engine {
   /** Ctrl+D / Cmd+D から。選択が無ければ何もしない。 */
   duplicateSelected(): void {
     if (this.selectedId) this.duplicate(this.selectedId);
+  }
+
+  /**
+   * トラックを `toIndex` 番（移動後の配列での位置）へ並べ替える（#254）。動いたら true。
+   * 入れ替えるのは配列の順番だけで、ノードには触らない——ミックスは足し算なので
+   * 順番は音に関係せず、再生中でも繋ぎ直さないから途切れない。色もトラックに
+   * 付いたまま動く（順番で塗り直さない）。
+   *
+   * 締め方はループ区間（`setLoop`）と同じ: 保存には載せる（`ProjectMeta.tracks` の順番が
+   * そのまま並び）が、`touched()` にはしない。音が変わらないので、書き出し済みの
+   * レンダー結果は今のミックスのまま使える（float32 の足し算は足す順で最下位ビットが
+   * 変わりうるが、16bit にして 1 段以内——e2e/reorder.spec.ts で見ている）。
+   *
+   * 結果は `report()` でログ（`role="status"`）に出す（録音中だけは省く。`reportMove`）。フォーカスは動かしたトラックに
+   * 残り、並びを読み上げる手段がほかに無いので、文が無いとスクリーンリーダーには
+   * 動いたかどうかが伝わらない。`say()` にしないのは、直前の削除の「元に戻す」を
+   * 終わらせないため（消した後で残りを並べ替えても戻せる。Issue の確認方法）。
+   * 録音先（`recLane`）・選択・開いているパネルは id で持っているので順番に依らない。
+   * 削除の取り消しが覚えているのは番号（`trash.index`）で、戻すときは並べ替えた後の
+   * 並びのその番号へ入る。
+   */
+  moveTrack(id: string, toIndex: number): boolean {
+    const from = this.tracks.findIndex((t) => t.id === id);
+    const next = moveItem(this.tracks, from, toIndex);
+    if (next === this.tracks) return false;
+    const t = this.tracks[from];
+    this.tracks = [...next];
+    this.reportMove(`${t.name} を ${this.tracks.indexOf(t) + 1} 番目へ移動しました（全 ${this.tracks.length} 本）。`);
+    this.notifyProjectChanged();
+    return true;
+  }
+
+  /**
+   * 1 つ上（-1）/ 下（+1）へ。端ではそれ以上動かず、動かなかったこともログで伝える
+   * （押したのに何も読まれないと、効かなかったのか端なのかが分からない）。
+   */
+  nudgeTrack(id: string, by: -1 | 1): boolean {
+    const from = this.tracks.findIndex((t) => t.id === id);
+    if (from < 0) return false;
+    if (this.moveTrack(id, from + by)) return true;
+    this.reportMove(`${this.tracks[from].name} は${by < 0 ? "いちばん上" : "いちばん下"}です。`);
+    return false;
+  }
+
+  /**
+   * 並べ替えの通知。録音中（マイク・MIDI）はログに出さず、画面だけ更新する——ログは
+   * 録音が終わるまで「録音中 … もう一度 ● を押すと…」の案内を出している場所で、
+   * 並べ替えの文で置き換えると、止め方の案内が録音の終わりまで戻らない。
+   * ログのほかに読み上げの領域は無いので、録音中だけは通知を省く。
+   */
+  private reportMove(m: string): void {
+    if (this.rec !== null || this.take !== null || this.midiIn !== null) this.emit();
+    else this.report(m);
+  }
+
+  /** Alt+↑ / Alt+↓ から。選択が無ければ何もしない。 */
+  nudgeSelected(by: -1 | 1): boolean {
+    return this.selectedId !== null && this.nudgeTrack(this.selectedId, by);
   }
 
   /**
