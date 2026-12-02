@@ -3,6 +3,9 @@
  *
  * スナップ点の収集（他トラックの開始 / 終端、0 秒）は Engine 側の仕事で、
  * ここは「候補のオフセットを、しきい値内で最も近いスナップ点に吸着させる」だけ。
+ *
+ * 拍の格子（#212）も同じ関数に通す。格子は曲の端まで並ぶので全部は渡さず、
+ * 動かしている端の近くの線だけを `gridTargetsNear` で拾って候補に足す。
  */
 
 /** しきい値のピクセル数。秒に直すのは呼び出し側（`SNAP_PX / pxPerSec`）。
@@ -70,4 +73,37 @@ export function snapEdge(
     if (!best || dist < best.dist) best = { point: p, dist };
   }
   return best ? { at: best.point, snapped: best.point } : { at, snapped: null };
+}
+
+/**
+ * 格子の線に吸い付く幅を、線の間隔の何分の 1 までに抑えるか（#212）。
+ *
+ * ズームによっては格子の線が 6px おきまで詰まる。そこへ左右 8px（`SNAP_PX`）で
+ * 吸い付かせると、どこに置いても必ずどれかの線に乗る＝常に格子へ丸めるのと同じに
+ * なり、「しきい値の中だけ吸着する」という決めごとが崩れる。線と線の間の半分は
+ * 必ず自由に置けるよう、片側の幅を間隔の 1/4 までにする。
+ */
+const GRID_REACH_RATIO = 4;
+
+/** 格子の線に吸い付く幅（秒）。ふだんは `thresholdSec` そのまま、線が詰まるズームでだけ狭まる。 */
+export function gridReachSec(intervalSec: number, thresholdSec: number): number {
+  return Math.min(thresholdSec, intervalSec / GRID_REACH_RATIO);
+}
+
+/**
+ * `at`（秒）から `reachSec` 以内にある格子の時刻を返す（#212）。格子は 0 秒から
+ * `intervalSec` おき。見るのは `at` を挟む前後の 2 本だけで、曲全体は数えない。
+ *
+ * 時刻は「番号 × 間隔」で出す（足し込むと長尺で誤差が積もり、小節の頭ちょうどに
+ * 乗らなくなる）。間隔や幅が 0 以下・数でないときは空。
+ */
+export function gridTargetsNear(at: number, intervalSec: number, reachSec: number): number[] {
+  if (!Number.isFinite(at) || !(intervalSec > 0) || !(reachSec >= 0)) return [];
+  const lo = Math.max(0, Math.floor(at / intervalSec));
+  const out: number[] = [];
+  for (const i of [lo, lo + 1]) {
+    const p = i * intervalSec;
+    if (Math.abs(at - p) <= reachSec) out.push(p);
+  }
+  return out;
 }
