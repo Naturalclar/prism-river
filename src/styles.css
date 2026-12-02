@@ -240,7 +240,7 @@ input[type=range]::-moz-range-thumb{
 /* メトロノームのボタン（#213）で増えた 40px を、1 段に収めるのがぎりぎりの幅でだけ、
    トランスポートのボタン 6 つの幅と間隔で取り返す（6px×6 ＋ 1px×5）。当たり判定は
    28×34px で 24px 以上のまま。1260 未満はどのみち折り返すので元の幅。 */
-@media (min-width:1260px) and (max-width:1499px){
+@media (min-width:1260px) and (max-width:1599px){
   .key{width:28px}
   .keys{gap:5px}
 }

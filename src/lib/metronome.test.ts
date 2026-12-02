@@ -174,6 +174,18 @@ describe("予約の計画", () => {
     expect(planClicks(a, 1, beyond, 0.1).clicks).toEqual([]);
   });
 
+  it("もう鳴り出した拍は、時計が替わって積み直しても二度鳴らさない", () => {
+    /* 再生を始めて 20ms 後にテンポを 120 → 60 に変えた。起点（0 秒の拍）は 120 のときに
+       鳴り出している。猶予の内なので起点から積み直すが、同じ拍は積まない。 */
+    const a = anchor({ bpm: 60 });
+    const now = 10.02;
+    expect(clickCursor(a, now)).toBe(0);
+    expect(planClicks(a, 0, now, 1.2).clicks.map((c) => c.pos)).toEqual([0, 1]);
+    expect(planClicks(a, 0, now, 1.2, [10]).clicks.map((c) => c.pos)).toEqual([1]);
+    /* 別の拍の時刻は関係ない。 */
+    expect(planClicks(a, 0, now, 1.2, [9.5, 10.5]).clicks.map((c) => c.pos)).toEqual([0, 1]);
+  });
+
   it("end より先は積まず、cursor も end で止まる", () => {
     const a = anchor({ end: 2 });
     const { clicks, cursor } = planClicks(a, 1.2, 11.2, 5);

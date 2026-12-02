@@ -450,6 +450,41 @@ test("録音中に再生が曲の終わりを越えても、同じ間隔のま�
   }
 });
 
+/* 回帰: 折り返しは halt → play と続けて状態を変える。その間の「再生していない
+   録音中」を見て積むと、区間の終わりちょうどの拍（次の周の頭と同じ拍なので鳴らさない
+   はずのもの）が録音の時計で積まれ、周の頭のクリックの 60ms 手前で余計に鳴った。 */
+test("ループしながら録音しても、折り返しで余計なクリックが鳴らない", async ({ page }) => {
+  test.setTimeout(60_000);
+  await tapClicks(page);
+  await load(page, [makeTone("click-cycle.wav", 440, 6)]);
+  /* 240BPM・1〜3 秒＝小節線に乗った 2 小節。区間の終わり（3 秒）が小節の頭。 */
+  await typeBpm(page, "240");
+  const r = await page.getByTestId("ruler").boundingBox();
+  if (!r) throw new Error("ruler not found");
+  await page.mouse.move(r.x + 70, r.y + r.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(r.x + 210, r.y + r.height / 2, { steps: 8 });
+  await page.mouse.up();
+  await expect(page.getByTestId("log")).toContainText("ループ範囲: 1.00s – 3.00s");
+  await page.mouse.click(r.x + 70, r.y + r.height / 2);
+  await key(page).click();
+
+  await page.getByRole("button", { name: "マイクから録音", exact: true }).click();
+  await expect(page.getByTestId("log")).toContainText("録音中");
+  /* 再生の予約が 6 回＝5 回折り返した所で止める。 */
+  await expect.poll(async () => (await plays(page)).length, { timeout: 40_000 }).toBeGreaterThanOrEqual(6);
+  await page.getByRole("button", { name: "録音を停止", exact: true }).click();
+
+  const clicks = await liveClicks(page);
+  expect(clicks.length).toBeGreaterThanOrEqual(5 * 7);
+  /* 鳴ったクリックは、どの 2 つも 1 拍（0.25 秒）より近くない。折り返しをまたぐ所は
+     予約し直すぶんだけ空くので、1 拍より長くなる。 */
+  const gaps = clicks.slice(1).map((c, i) => c.when - clicks[i].when);
+  expect(Math.min(...gaps)).toBeGreaterThan(0.25 - 1e-6);
+  /* 折り返しでも遅れて鳴ったものは無い（余計な 1 つは、過去の時刻で積まれていた）。 */
+  expectAhead(clicks);
+});
+
 test("メトロノームが OFF でも、録音中に音量を選んだときは試しの音を鳴らさない", async ({ page }) => {
   await tapClicks(page);
   await page.getByRole("button", { name: "マイクから録音", exact: true }).click();

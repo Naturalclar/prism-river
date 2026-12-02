@@ -68,6 +68,9 @@ export const START_GRACE = 0.05;
  */
 export const LATE_LIMIT = 0.025;
 
+/** 2 つの予約がこれより近ければ、同じ拍（の積み直し）とみなす。 */
+const SAME_CLICK = 0.001;
+
 /** タイムラインとオーディオ時計の対応: オーディオ時計の `at` にタイムラインの `pos` を通る。 */
 export type ClickAnchor = {
   at: number;
@@ -102,6 +105,8 @@ export function planClicks(
   cursor: number,
   now: number,
   ahead: number,
+  /** もう鳴り出した（か、積んである）クリックの時刻。同じ時刻には二度積まない。 */
+  taken: readonly number[] = [],
 ): { clicks: PlannedClick[]; cursor: number } {
   const to = Math.min(a.end, a.pos + (now + ahead - a.at));
   if (!(to > cursor)) return { clicks: [], cursor };
@@ -110,6 +115,9 @@ export function planClicks(
   for (const k of clicksIn(a.bpm, cursor, to, a.beatsPerBar)) {
     const when = a.at + (k.at - a.pos);
     if (now - when > late) continue;
+    /* 再生を始めた直後にテンポを変えると、起点から積み直す（`START_GRACE`）。起点の
+       拍はもう鳴り出していて捨てられないので、同じ拍をもう一度鳴らさない。 */
+    if (taken.some((t) => Math.abs(t - when) < SAME_CLICK)) continue;
     clicks.push({ when, pos: k.at, accent: k.accent });
   }
   return { clicks, cursor: to };

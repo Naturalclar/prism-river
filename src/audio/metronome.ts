@@ -25,8 +25,12 @@ const AHEAD = 0.15;
 const AHEAD_HIDDEN = 1.6;
 /** クリック 1 つの長さ（秒）。 */
 const CLICK_LEN = 0.05;
+/** 鳴り出したクリックを覚えておく長さ（秒）。積み直しの猶予（`START_GRACE`）より長く。 */
+const REMEMBER = 0.25;
 
-type Pending = { osc: OscillatorNode; env: GainNode; when: number; pos: number };
+/* `when` は実際に鳴り出す時刻、`at` は拍の時刻（録り始めの拍は `at` が少し過去で、
+   `when` は積んだ瞬間）。 */
+type Pending = { osc: OscillatorNode; env: GainNode; when: number; at: number; pos: number };
 
 export class Metronome {
   private out: GainNode | null = null;
@@ -79,11 +83,19 @@ export class Metronome {
       this.cursor = Math.min(this.cursor, c.end);
     }
     this.last = c;
-    this.pending = this.pending.filter((x) => x.when + CLICK_LEN > now);
+    /* 鳴り終えたものを外す。鳴り出したばかりのものは、同じ拍を積み直さないために
+       しばらく覚えておく（`planClicks` の taken）。 */
+    this.pending = this.pending.filter((x) => x.when + REMEMBER > now);
 
     const ahead = typeof document !== "undefined" && document.hidden ? AHEAD_HIDDEN : AHEAD;
     /* どの拍をいつ鳴らすか（遅れすぎた拍を捨てるのも）は lib 側の純粋関数。 */
-    const plan = planClicks(c, this.cursor, now, ahead);
+    const plan = planClicks(
+      c,
+      this.cursor,
+      now,
+      ahead,
+      this.pending.map((x) => x.at),
+    );
     for (const k of plan.clicks) this.click(c.ctx, k.when, k.accent, k.pos);
     this.cursor = plan.cursor;
     if (this.timer === null) this.timer = setInterval(this.sync, TICK_MS);
@@ -122,20 +134,8 @@ export class Metronome {
     env.connect(this.output(ctx));
     osc.start(when);
     osc.stop(t + CLICK_LEN + 0.005);
-    if (pos === null) {
-      osc.addEventListener("ended", () => env.disconnect(), { once: true });
-      return;
-    }
-    const item: Pending = { osc, env, when: t, pos };
-    this.pending.push(item);
-    osc.addEventListener(
-      "ended",
-      () => {
-        env.disconnect();
-        this.pending = this.pending.filter((x) => x !== item);
-      },
-      { once: true },
-    );
+    osc.addEventListener("ended", () => env.disconnect(), { once: true });
+    if (pos !== null) this.pending.push({ osc, env, when: t, at: when, pos });
   }
 
   /**

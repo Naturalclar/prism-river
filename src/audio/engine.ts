@@ -300,6 +300,7 @@ export class Engine {
   private metroOn = metronomeOn();
   private metroVol = metronomeVol();
   private metro = new Metronome(() => this.clickClock(), this.metroVol);
+  private metroQueued = false;
   /** ルーラーと時計を小節・拍で出すか、分・秒で出すか（#211）。2 つで共通の 1 つの設定。 */
   private timeDisplay: TimeDisplay = DEFAULT_TIME_DISPLAY;
   private lastRender: AudioBuffer | null = null;
@@ -398,10 +399,7 @@ export class Engine {
   }
 
   private emit(): void {
-    /* 状態が変わるたびにメトロノームの予約を合わせ直す（#213）。ここに置くので、再生・
-       停止・シーク・ループ・テンポ・録音の開始と終了のどれも通る——経路ごとに呼ぶと、
-       呼び忘れた所で「止めたのに鳴り続ける」になる。時計が同じなら何もしない。 */
-    this.metro.sync();
+    this.syncMetronome();
     this.snap = this.build();
     for (const fn of this.listeners) fn();
     /* 時計の全長やプレイヘッドは DOM 直書きなので、構造が変わったらここでも一度描き直す。 */
@@ -2664,6 +2662,28 @@ export class Engine {
       return { ...base, at: this.recT0, pos: this.take.at, end: Number.POSITIVE_INFINITY };
     }
     return null;
+  }
+
+  /**
+   * 状態が変わったら、メトロノームの予約を合わせ直す。`emit()` から呼ぶので、再生・
+   * 停止・シーク・ループ・テンポ・録音の開始と終了のどれも通る（経路ごとに呼ぶと、
+   * 呼び忘れた所で「止めたのに鳴り続ける」になる）。
+   *
+   * **その場では合わせず、いまの同期処理が終わってから 1 回だけ**にする。シークや
+   * ループの折り返しは `halt()` → `play()` と続けて `emit()` する。間の「再生して
+   * いないが録音は回っている」一瞬を見ると、録音の時計（＝直前の再生と同じ時計で、
+   * 終わりだけが無い）で区間の終わりちょうどの拍が積まれる。その拍は数 ms 過去なので
+   * すぐ鳴り出し、直後の `play()` では捨てられない——サイクル録音の折り返しごとに、
+   * 周の頭の 60ms 手前で余計な 1 つが鳴った（e2e/metronome.spec.ts の回帰テスト）。
+   * 途中の状態は見ず、落ち着いた状態だけを見る。
+   */
+  private syncMetronome(): void {
+    if (this.metroQueued) return;
+    this.metroQueued = true;
+    queueMicrotask(() => {
+      this.metroQueued = false;
+      this.metro.sync();
+    });
   }
 
   setPxPerSec(v: number): void {
