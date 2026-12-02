@@ -204,7 +204,10 @@ export type Snapshot = {
   stretchId: string | null;
   telemetry: Telemetry;
   message: string;
-  /** ログの削除通知に「元に戻す」を添えるときの、そのトラック名（#159）。 */
+  /**
+   * ログの削除通知に「元に戻す」を添えるときの、消したものの呼び名。トラックなら
+   * その名前（#159）、テイクなら「録音 1 のテイク 2」のような形（#188）。
+   */
   restorable: string | null;
   /**
    * 削除のあとに裏の処理の通知（進捗・完了）がログを書き替えたときの、削除の

@@ -47,7 +47,15 @@ import {
   type StretchParams,
 } from "../lib/stretch";
 import { BUS_IDS, takeBlobRanges, type BusId, type BusVols, type FxMeta, type ProjectMeta } from "../lib/store";
-import { addTake, dropTake, eachTake, keepOnlyActive, swapTake, takeAfterDrop } from "../lib/takes";
+import {
+  addTake,
+  dropTake,
+  eachTake,
+  insertTake,
+  keepOnlyActive,
+  swapTake,
+  takeAfterDrop,
+} from "../lib/takes";
 import { clamp } from "../lib/time";
 import { MIN_CLIP, trimEndTo, trimStartTo } from "../lib/trim";
 import { encodeWav } from "../lib/wav";
@@ -134,6 +142,29 @@ function isMidiFile(f: { name: string; type?: string }): boolean {
 function channelLabel(channel: number): string {
   return channel === DRUM_CHANNEL ? "ドラム" : `ch${channel + 1}`;
 }
+
+/**
+ * 直前に消して、まだ「元に戻す」が効くもの（#159）。1件だけ持つ。
+ * トラックまるごとか、1本のトラックの中のテイク（#188）。
+ */
+type Trash = {
+  /** 削除の通知文。裏の通知でログが替わったあとも、ボタンの脇に残す（#192）。 */
+  message: string;
+  /** 「〜の削除を元に戻す」の「〜」。 */
+  label: string;
+} & (
+  | { kind: "track"; track: Track; index: number; stretchGen: number }
+  | {
+      kind: "takes";
+      track: Track;
+      /** 消したテイクと元の番号。番号の小さい順。 */
+      items: { take: Take; index: number }[];
+      /** 使っていたテイクを消したか（戻すときに、また使う状態へ戻す）。 */
+      wasActive: boolean;
+      /** 消したときのトラックのストレッチ設定。戻すテイクに掛かっているのはこれ。 */
+      stretch: StretchParams | null;
+    }
+);
 
 /**
  * テイクのバッファを差し替える（ストレッチの掛け直し・解除）。
@@ -273,7 +304,8 @@ export class Engine {
   private message = "音声ファイルを読み込むと計測が始まります。";
   /**
    * 直前に消したトラック（#159）。Track をノードごと取っておき、戻すときは
-   * 配線だけ組み直す。`message` は削除の通知文。
+   * 配線だけ組み直す。`message` は削除の通知文。テイクの削除（#188）も同じ枠に
+   * 入る——取っておくのは消したテイクと元の番号で、終わる条件は下と同じ。
    *
    * 取り消せるのは、削除のあとにユーザーが「ログに文を書く操作」をするまで
    * （#177・#192）。終わらせるのは、ユーザーの操作に応える `say()`（次の削除・
@@ -288,7 +320,7 @@ export class Engine {
    * 「元に戻す」ボタンも Ctrl+Z / Cmd+Z もこれが残っているかだけを見るので、
    * 両者の条件は常に同じ。
    */
-  private trash: { track: Track; index: number; stretchGen: number; message: string } | null = null;
+  private trash: Trash | null = null;
   private telemetry: Telemetry = {
     sampleRate: "—",
     latency: "—",
@@ -381,7 +413,7 @@ export class Engine {
       stretchId: this.stretchId,
       telemetry: this.telemetry,
       message: this.message,
-      restorable: this.trash ? this.trash.track.name : null,
+      restorable: this.trash ? this.trash.label : null,
       undoNote: this.trash && this.trash.message !== this.message ? this.trash.message : null,
       hasRender: this.lastRender !== null,
       auditioning: this.auditionSrc !== null,
@@ -851,13 +883,14 @@ export class Engine {
     this.detach(t);
     /* 2回目の削除は1件目を置き換える。汎用の多段アンドゥはこの範囲外（#159）。 */
     const message = `${t.name} を削除しました。`;
-    this.trash = { track: t, index, stretchGen, message };
+    this.trash = { kind: "track", track: t, index, stretchGen, message, label: t.name };
     this.message = message;
     this.touched();
   }
 
   /**
-   * 直前に消したトラックを、元の位置（番号）へ元の設定のまま戻す（#159）。
+   * 直前に消したものを戻す。テイクなら `restoreTakes()`（#188）。トラックなら、
+   * 元の位置（番号）へ元の設定のまま戻す（#159）。
    * Track をまるごと取ってあるので、音量・パン・ソロ / ミュート・バス・トリム・
    * フェード・FX・ストレッチ・パターン・テイクはそのまま。外した配線だけ
    * 組み直す。戻せたら true。
@@ -866,6 +899,7 @@ export class Engine {
     const s = this.trash;
     if (!s) return false;
     this.trash = null;
+    if (s.kind === "takes") return this.restoreTakes(s);
     const t = s.track;
     /* 起こらないはずだが、同じ id が居るなら二重に並べない。 */
     if (this.find(t.id)) return false;
@@ -1074,7 +1108,9 @@ export class Engine {
 
   /**
    * テイクを消す。最後の1つは消せない（それはトラックの削除）。使っている
-   * テイクを消したら、直前のテイクに切り替わる。元には戻せない。
+   * テイクを消したら、直前のテイクに切り替わる。消したテイクは直前の1件として
+   * 取っておき、ログの「元に戻す」か Ctrl+Z / Cmd+Z で戻せる（#188。トラックの
+   * 削除と同じ仕組み・#159）。
    */
   async removeTake(id: string, index: number): Promise<boolean> {
     const t = this.find(id);
@@ -1083,7 +1119,8 @@ export class Engine {
     /* selectTake と同じ（#192）。 */
     this.endUndo();
     if (this.takeLocked(t)) return false;
-    if (index === t.takeIndex) {
+    const wasActive = index === t.takeIndex;
+    if (wasActive) {
       /* 切り替え先がストレッチ待ちなら、消す前に掛けておく。 */
       const next = t.takes[takeAfterDrop(index)];
       try {
@@ -1097,17 +1134,22 @@ export class Engine {
         return false;
       }
     }
-    if (!dropTake<Take>(t, index, TAKE_KEYS)) return false;
-    this.takeChanged(
-      t,
-      `${t.name} — テイク ${index + 1} を消しました（残り ${t.takes.length}、使用中はテイク ${t.takeIndex + 1}）。`,
-    );
+    const take = dropTake<Take>(t, index, TAKE_KEYS);
+    if (!take) return false;
+    const label = `${t.name} のテイク ${index + 1}`;
+    this.trashTakes(t, [{ take, index }], wasActive, label, `${label} を削除しました。`);
+    if (wasActive) {
+      t.takeRev++;
+      this.rebuildIfPlaying();
+    }
+    this.refreshTelemetry();
+    this.touched();
     return true;
   }
 
   /**
    * 使っているテイク以外を全部消す（採用テイクが決まったあとの片付け）。
-   * 鳴っている音は変わらない。元には戻せない。
+   * 鳴っている音は変わらない。まとめて「元に戻す」で戻せる（#188）。
    */
   removeOtherTakes(id: string): boolean {
     const t = this.find(id);
@@ -1115,10 +1157,66 @@ export class Engine {
     /* takeLocked の文は録音から載せるときにも出るので report()。ここで終える（#192）。 */
     this.endUndo();
     if (this.takeLocked(t)) return false;
-    const dropped = keepOnlyActive<Take>(t);
+    const items = keepOnlyActive<Take>(t);
+    const label = `${t.name} の使っていないテイク ${items.length} つ`;
+    this.trashTakes(t, items, false, label, `${label} を削除しました。`);
     /* 鳴っているテイクは同じなので、再生は組み直さない（途切れさせない）。 */
     this.refreshTelemetry();
-    this.say(`${t.name} — 使っていないテイク ${dropped} つを消しました。`);
+    this.touched();
+    return true;
+  }
+
+  /** 消したテイクを取っておき、削除の通知を出す（`remove()` と同じ形）。 */
+  private trashTakes(
+    t: Track,
+    items: { take: Take; index: number }[],
+    wasActive: boolean,
+    label: string,
+    message: string,
+  ): void {
+    this.trash = {
+      kind: "takes",
+      track: t,
+      items,
+      wasActive,
+      stretch: t.stretch ? { ...t.stretch } : null,
+      label,
+      message,
+    };
+    this.message = message;
+  }
+
+  /**
+   * 消したテイクを、元の番号へ戻す（#188）。位置・トリム・フェードはテイクが
+   * 持っているのでそのまま。使っていたテイクを消していたなら、また使う状態へ戻す。
+   *
+   * 消してから戻すまでの間に、録音の着地でテイクが足されていることがある（裏の
+   * 処理なので取り消しは終わらない・#192）。足されたテイクは消さず、戻したテイクの
+   * 後ろに残す——だから丸ごとの写しで巻き戻さず、消したテイクだけを差し込む。
+   */
+  private restoreTakes(s: Extract<Trash, { kind: "takes" }>): boolean {
+    const t = s.track;
+    if (!this.tracks.includes(t) || !this.takesAllowed(t)) return false;
+    /* ストレッチの設定を変えるのはユーザーの操作で、その時点で取り消しは終わって
+       いる。ここへ違う設定のまま来ることは無いはずだが、もし違えば、古い設定が
+       掛かったテイクをそのまま戻さない（等倍に戻し、次に使うときに掛け直す）。 */
+    const same = s.stretch?.tempo === t.stretch?.tempo && s.stretch?.semitones === t.stretch?.semitones;
+    let first = -1;
+    for (const { take, index } of s.items) {
+      if (!same && take.buf !== take.rawBuf) fitBuffer(take, take.rawBuf, true);
+      const at = insertTake<Take>(t, index, take);
+      if (first < 0) first = at;
+    }
+    /* 計算中のストレッチは、いま使っているテイクへ結果を載せる。その間は使う
+       テイクを入れ替えない（番号だけ戻す）。 */
+    const reuse = s.wasActive && same && !this.stretching.has(t.id) && swapTake<Take>(t, first, TAKE_KEYS);
+    if (reuse) {
+      t.takeRev++;
+      this.rebuildIfPlaying();
+    }
+    this.refreshTelemetry();
+    this.message = `${s.label} を元に戻しました。`;
+    /* 音に効く変更なので touched() で締める＝自動保存（#80）にも乗る。 */
     this.touched();
     return true;
   }
@@ -1141,14 +1239,15 @@ export class Engine {
    * 同じ連番から付けるので、トラック名だけを見ると番号が食い違う。
    */
   private nextNumbered(prefix: string): number {
-    /* 消した直後で「元に戻す」が効くトラック（#159）も数える。戻したときに
-       同じ名前が2本並ばないように。 */
-    const all = this.trash ? [...this.tracks, this.trash.track] : this.tracks;
+    /* 消した直後で「元に戻す」が効くトラック（#159）とテイク（#188）も数える。
+       戻したときに同じ名前が並ばないように。 */
+    const all = this.trash?.kind === "track" ? [...this.tracks, this.trash.track] : this.tracks;
     const names: string[] = [];
     for (const t of all) {
       names.push(t.name);
       for (const k of eachTake<Take>(t)) names.push(k.srcName);
     }
+    if (this.trash?.kind === "takes") for (const { take } of this.trash.items) names.push(take.srcName);
     return nextNumber(names, prefix);
   }
 

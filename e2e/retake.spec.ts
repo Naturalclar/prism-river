@@ -230,3 +230,47 @@ test("録り直しのデコード中にプロジェクトを切り替えても�
   await expect(page.getByTestId("rec-clip")).toHaveCount(0);
   expect(await savedProject(page)).toBeNull();
 });
+
+/* #188: テイクの削除は「元に戻す」で戻せる。消してから戻すまでの間に、録音の
+   着地（裏の処理）でテイクが足されていても、足されたテイクは消さずに残す。 */
+test("テイクを消したあとに録音が着地しても、「元に戻す」は着地したテイクを残したまま戻す", async ({ page }) => {
+  await record(page);
+  await record(page);
+  await expect(page.getByTestId("log")).toContainText("録音 1 — テイク 2");
+  await expect.poll(() => savedTakes(page)).toEqual(["録音 1.webm", null]);
+
+  /* 3つ目を録り、デコードを止めておく。 */
+  await mic(page).click();
+  await expect(page.getByTestId("log")).toContainText("録音 1 に録り直し中");
+  await page.waitForTimeout(500);
+  await page.evaluate(() => {
+    const decode = AudioContext.prototype.decodeAudioData;
+    AudioContext.prototype.decodeAudioData = async function (bytes) {
+      AudioContext.prototype.decodeAudioData = decode;
+      const buffer = await decode.call(this, bytes);
+      document.documentElement.dataset.retake = "held";
+      await new Promise<void>((resolve) => window.addEventListener("finish-retake", () => resolve(), { once: true }));
+      return buffer;
+    };
+  });
+  await stop(page).click();
+  await expect(page.locator("html")).toHaveAttribute("data-retake", "held");
+
+  /* デコードを待つ間に、1つ目のテイクを消す。 */
+  await page.getByTestId("take-badge").click();
+  await page.getByTestId("take-del-1").click();
+  await expect(page.getByTestId("take-badge")).toHaveCount(0);
+  const undoButton = page.getByRole("button", { name: "録音 1 のテイク 1 の削除を元に戻す" });
+  await expect(undoButton).toBeVisible();
+
+  /* 録音が着地する。裏の処理なので、取り消しは終わらない。 */
+  await page.evaluate(() => window.dispatchEvent(new Event("finish-retake")));
+  await expect(page.getByTestId("take-badge")).toHaveText(/テイク 2 \/ 2/, { timeout: 10_000 });
+  await expect(undoButton).toBeVisible();
+
+  await undoButton.click();
+  /* 消したテイクは元の1番へ。着地したテイクは最後に残り、使われたまま。 */
+  await expect(page.getByTestId("take-badge")).toHaveText(/テイク 3 \/ 3/);
+  await expect.poll(() => savedTakes(page)).toEqual(["録音 1.webm", "録音 2.webm", null]);
+  expect((await savedProject(page))?.tracks[0].srcName).toBe("録音 3.webm");
+});
