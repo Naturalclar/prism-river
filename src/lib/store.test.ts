@@ -13,6 +13,7 @@ import {
   metronomeVol,
   normalizeBusName,
   PROJECT_VERSION,
+  readPatternClock,
   sameBlobs,
   setMetronomeOn,
   setMetronomeVol,
@@ -558,5 +559,31 @@ describe("unreadableMetaReason", () => {
     for (const json of [null, "", "{oops", "null", "[]", JSON.stringify({ version: PROJECT_VERSION }), '{"version":"9"}']) {
       expect(unreadableMetaReason(json)).toContain("壊れています");
     }
+  });
+});
+
+describe("作り直せていないトラックの時計（patternClock・#271）", () => {
+  it("往復で同じ値に戻り、無い保存は無いまま読む", () => {
+    const clock = [{ step: 0, bpm: 120 }, { step: 16, bpm: 90 }];
+    const withClock: ProjectMeta = { ...meta, tracks: [{ ...track, patternClock: clock }] };
+    expect(decodeMeta(encodeMeta(withClock))?.tracks[0].patternClock).toEqual(clock);
+    expect("patternClock" in (decodeMeta(encodeMeta(meta))?.tracks[0] ?? {})).toBe(false);
+  });
+
+  it("崩れた時計は捨てて、トラックは読む（プロジェクトごと読めなくはしない）", () => {
+    for (const bad of ["x", [], [{ step: 1, bpm: 120 }], [{ step: 0, bpm: "120" }], [{ step: 0, bpm: 120 }, { step: 0, bpm: 90 }], [null]]) {
+      const json = JSON.stringify({ ...meta, tracks: [{ ...track, patternClock: bad }] });
+      const read = decodeMeta(json);
+      expect(read, JSON.stringify(bad)).not.toBeNull();
+      expect("patternClock" in (read?.tracks[0] ?? {})).toBe(false);
+    }
+  });
+
+  it("変わり目が小数のステップ目にある時計も読む（格子の目の途中に置いたクリップ）", () => {
+    expect(readPatternClock([{ step: 0, bpm: 120 }, { step: 2.5, bpm: 90 }])).toEqual([{ step: 0, bpm: 120 }, { step: 2.5, bpm: 90 }]);
+  });
+
+  it("テンポは 40〜240 に丸める", () => {
+    expect(readPatternClock([{ step: 0, bpm: 999 }, { step: 4, bpm: 1 }])).toEqual([{ step: 0, bpm: 240 }, { step: 4, bpm: 40 }]);
   });
 });

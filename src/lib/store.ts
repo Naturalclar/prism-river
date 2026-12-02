@@ -151,6 +151,13 @@ export type TrackMeta = {
    * 無印はテイクが1つだけ（録り直していないトラック、v2 までの保存）。
    */
   takes?: (TakeMeta | null)[];
+  /**
+   * ドラム / 打ち込みの作り直しに失敗して、古いテンポ・拍子の音のまま保存したトラックの、
+   * その音を作った時計（パターンの頭から見たテンポ・`LocalTempo`・#271）。トリムとフェードは
+   * この時計の音の秒数。読み込みはこの時計で鳴らしてから、今のテンポで作り直す。
+   * 無印（ふつうの保存・導入前の保存）は、プロジェクトのテンポで作り直した後の秒数。
+   */
+  patternClock?: { step: number; bpm: number }[];
 };
 
 /** トラックの全テイクの元ファイル名を、テイクの番号順に。 */
@@ -259,6 +266,27 @@ function isTrackMetaBase(v: unknown): v is Omit<TrackMeta, "fx"> & { fx?: unknow
   );
 }
 
+/**
+ * 保存の `patternClock`（#271）を読む。頭（0 ステップ目）から並んだ、数のテンポの点で
+ * なければ捨てる（undefined）。無くてもトラックは読める（作り直し後の秒数として読む）ので、
+ * 崩れていてもプロジェクトごと読めなくはしない。テンポは 40〜240 に丸める。
+ */
+export function readPatternClock(v: unknown): { step: number; bpm: number }[] | undefined {
+  if (!Array.isArray(v) || !v.length) return undefined;
+  const out: { step: number; bpm: number }[] = [];
+  for (const p of v as unknown[]) {
+    if (typeof p !== "object" || p === null) return undefined;
+    const { step, bpm } = p as Record<string, unknown>;
+    /* ステップは整数とは限らない: クリップを格子の目の途中に置くと、テンポの変わり目は
+       パターンの頭から小数のステップ目に来る（`localTempo` の `anchor` は小数）。 */
+    if (!num(step) || !num(bpm)) return undefined;
+    const prev = out.at(-1);
+    if (prev ? step <= prev.step : step !== 0) return undefined;
+    out.push({ step, bpm: normalizeBpm(bpm) });
+  }
+  return out;
+}
+
 function isTakeMeta(v: unknown): v is TakeMeta {
   if (typeof v !== "object" || v === null) return false;
   const k = v as Record<string, unknown>;
@@ -361,7 +389,11 @@ export function decodeMeta(json: string | null): ProjectMeta | null {
        直せなければ `bpm` だけのテンポで読む。点が 1 つに落ちたら書かない形にそろえる。 */
     ...tempoMapOf(m.tempoMap, normalizeBpm(m.bpm)),
     /* JSON.parse 直後の自前オブジェクトなので、fx の補完はその場に書いてよい。 */
-    tracks: m.tracks.map((t) => Object.assign(t, { fx: readFxMeta(t.fx) ?? defaultFxMeta() })),
+    tracks: m.tracks.map((t) => {
+      const { patternClock, ...rest } = t;
+      const clock = readPatternClock(patternClock);
+      return Object.assign(rest, { fx: readFxMeta(t.fx) ?? defaultFxMeta() }, clock ? { patternClock: clock } : {});
+    }),
   };
 }
 

@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
-import { expect, failNextRender, load, makeTone, menu, savedProject, setRange, setTempo, stallRenders, test } from "./helpers";
+import { expect, failRenders, load, makeTone, menu, savedProject, setRange, setTempo, stallRenders, test } from "./helpers";
 
 test("ブラウザAPIから2案を試聴し、採用・Undo・旧案の拒否を確認する", async ({ page }) => {
   await load(page, [makeTone("vocal.wav", 330, 3), makeTone("backing.wav", 550, 3)]);
@@ -101,15 +101,20 @@ test("作り直しの途中の試聴は、待ってから古い案として断�
   /* 作り直しが載ると編集の番号が進むので、載る前に取った番号の案は描かずに断る。 */
   await stallRenders(page, 1500);
   await setTempo(page, 90);
+  const before = await page.getByTestId("log").textContent();
   expect(await preview()).toBe("stale_revision");
+  /* 待ちの文は待ち終えたら下ろし、前の文に戻す（書き出しの `renderMix` と同じ）。 */
+  await expect(page.getByTestId("log")).not.toContainText("ドラム / 打ち込みを作り直しています");
+  expect(await page.getByTestId("log").textContent()).toBe(before);
   /* 番号を取り直せば試聴できる。 */
   await stallRenders(page, 0);
   expect(await preview()).toBe("ok");
 
   /* 作り直しが失敗したら、古いテンポの音で案を作らない。 */
   await stallRenders(page, 1000);
-  await failNextRender(page);
+  /* 自動のやり直し（#271）も失敗させる。 */
+  await failRenders(page, 2);
   await setTempo(page, 60);
   expect(await preview()).toBe("render_failed");
-  await expect(page.getByTestId("log")).toContainText("ドラム 1 の編集に失敗しました");
+  await expect(page.getByTestId("log")).toContainText("ドラム 1 を今のテンポ・拍子で作り直せませんでした");
 });

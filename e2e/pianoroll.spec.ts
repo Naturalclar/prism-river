@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { expect, menu, setTempo, stallRenders, test, wavWindowHz, wavWindowPeak } from "./helpers";
+import { expect, failRenders, menu, setTempo, stallRenders, test, wavWindowHz, wavWindowPeak } from "./helpers";
 
 /**
  * ピアノロールでの打ち込み（#55）。ドラム（#54）と同じく手ぶらで始められるので、
@@ -495,4 +495,21 @@ test("ロールを押してすぐ複製すると、複製にもそのノート�
     expect(wavWindowPeak(file, 0, 0.45)).toBeLessThan(hit / 10);
   }
   expect(readFileSync(copy).equals(readFileSync(src))).toBe(true);
+});
+
+/* #271: 打ち込みも、作り直しに 2 回とも失敗したら印を出し、全長は実際の音の長さで数える。 */
+test("打ち込みの作り直しが 2 回とも失敗したら、ヘッダの「作り直す」で今のテンポにできる（#271）", async ({ page }) => {
+  await menu(page, "追加", "打ち込みを追加");
+  await putC4(page, 0);
+  await expect(page.locator(".clock i")).toHaveText("/ 00:02.00");
+  await failRenders(page, 2);
+  await setTempo(page, 60);
+  const retry = page.getByTestId("stale-retry");
+  await expect(retry).toBeVisible({ timeout: 10_000 });
+  await expect(retry).toHaveAccessibleName("打ち込み 1 を今のテンポ・拍子で作り直す");
+  /* 鳴っているのは 120BPM の 1 小節（2 秒）。 */
+  await expect(page.locator(".clock i")).toHaveText("/ 00:02.00");
+  await retry.click();
+  await expect(retry).toHaveCount(0, { timeout: 10_000 });
+  await expect(page.locator(".clock i")).toHaveText("/ 00:04.00");
 });

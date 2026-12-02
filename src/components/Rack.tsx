@@ -1,7 +1,7 @@
 import type { CSSProperties, RefObject } from "react";
 import { engine } from "../audio/instance";
 import type { Snapshot } from "../audio/engine";
-import { TrackHead } from "./TrackHead";
+import { StaleRetry, TrackHead } from "./TrackHead";
 
 /**
  * 左のヘッダ列（「Tracks」）。畳むと細い帯になり、そのぶんタイムラインが広がる（#225）。
@@ -73,7 +73,7 @@ export function Rack({
                 snap.stretchId === t.id && "移調・テンポ",
               ].filter(Boolean);
               const note = panels.length ? `${panels.join("・")} のパネルを開いています` : undefined;
-              return (
+              const strip = (
                 /* data-track-id は右クリックメニュー（App.tsx の closest）がトラックを引くのに使う。 */
                 <button
                   type="button"
@@ -89,6 +89,16 @@ export function Rack({
                   /* ヘッダの名前を押したときと同じく、選んでいるトラックなら選択を外す。 */
                   onClick={() => engine.select(t.selected ? null : t.id)}
                 />
+              );
+              if (!t.stale) return strip;
+              /* 作り直せていないトラック（#271）。畳んでいても印と作り直すボタンを出す（390px では
+                 畳むのが既定で、書き出しを止めたときの文がこの ⚠ を指す）。帯はボタンなので中に
+                 ボタンを入れられない。同じ 110px の枠に帯と重ねて置く。 */
+              return (
+                <div className="strip-stale" key={t.id}>
+                  {strip}
+                  <StaleRetry id={t.id} name={t.name} />
+                </div>
               );
             })}
       </div>

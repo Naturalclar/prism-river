@@ -162,6 +162,11 @@ export type TrackView = {
   stretch: StretchParams | null;
   /** ストレッチを計算中（#25）。パネルとヘッダの表示を止めるために要る。 */
   stretching: boolean;
+  /**
+   * ドラム / 打ち込みの作り直しに（やり直しても）失敗し、古いテンポ・拍子の音のまま（#271）。
+   * ヘッダに出して、押すともう一度作り直す。
+   */
+  stale: boolean;
   /** ドラムトラックならそのパターン。格子 UI の表示元（#54）。 */
   drums: DrumPattern | null;
   /** 打ち込みトラックならそのノート列。ピアノロールの表示元（#55）。 */

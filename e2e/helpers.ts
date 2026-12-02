@@ -122,20 +122,27 @@ export async function stallRenders(page: Page, ms: number) {
 }
 
 /**
- * 次の 1 回のオフラインレンダーだけを失敗させる（#270）。`stallRenders` で遅らせて
+ * 次の `times` 回のオフラインレンダーを失敗させる（#270 / #271）。`stallRenders` で遅らせて
  * いれば、同じだけ待ってから失敗する（待ちの途中で失敗する場面を作るため）。
+ * 作り直しは 1 回だけ自動でやり直す（#271）ので、作り直しを失敗のまま残すには 2 回要る。
  */
-export async function failNextRender(page: Page) {
-  await page.evaluate(() => {
+export async function failRenders(page: Page, times: number) {
+  await page.evaluate((n) => {
     const w = window as Window & { renderDelay?: number };
     const start = OfflineAudioContext.prototype.startRendering;
+    let left = n;
     OfflineAudioContext.prototype.startRendering = async function (this: OfflineAudioContext) {
-      OfflineAudioContext.prototype.startRendering = start;
+      if (--left <= 0) OfflineAudioContext.prototype.startRendering = start;
       const wait = w.renderDelay ?? 0;
       if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
       throw new Error("テスト用に失敗させたレンダー");
     };
-  });
+  }, times);
+}
+
+/** 次の 1 回のオフラインレンダーだけを失敗させる（`failRenders` の 1 回）。 */
+export async function failNextRender(page: Page) {
+  await failRenders(page, 1);
 }
 
 /* range 入力は fill が効かないので、ネイティブの setter で値を入れて input を飛ばす。 */

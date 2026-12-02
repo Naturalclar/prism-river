@@ -1,4 +1,4 @@
-import { closeMenu, expect, load, makeTone, menu, openMenu, test, type Page } from "./helpers";
+import { closeMenu, expect, failRenders, load, makeTone, menu, openMenu, setTempo, test, type Page } from "./helpers";
 
 /**
  * 補助テキストの読みやすさ（#155）。ラベルや数値（VOL / PAN の値、EQ の dB、BPM、
@@ -19,6 +19,7 @@ const TARGETS = [
   ".lm-read", // メーターの数字（#242。トラックヘッダと Deck のマスター）
   '.head .tog:not([aria-pressed="true"])', // S / M / FX / 移調（非選択時）
   '.head .bus-seg:not([aria-pressed="true"])',
+  ".head .stale-retry", // 作り直せていない印（#271）
   ".rack-top", // Tracks
   ".deck .pot > label", // Master / Bus / Zoom
   ".brand small",
@@ -150,6 +151,11 @@ for (const scheme of ["dark", "light"] as const) {
       await press("a のエフェクト");
       await expect(page.getByTestId("fxpanel")).toBeVisible();
       await expect(page.getByTestId("track-head").first()).toHaveClass(/selected/);
+
+      /* 作り直せていない印（#271）は、ドラム・打ち込みの作り直しを 2 回ずつ落として出す。 */
+      await failRenders(page, 4);
+      await setTempo(page, 100);
+      await expect(page.locator(".head .stale-retry")).toHaveCount(2, { timeout: 15_000 });
 
       /* テンポのレーン（#216）は普段たたんであるので開く。 */
       await openMenu(page, "プロジェクト");

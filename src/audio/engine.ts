@@ -465,8 +465,10 @@ export class Engine {
     /* 試聴の前にもドラム / 打ち込みの作り直しを待つ（#270）。載れば編集の番号が進むので、
        待つ前に作った案は `prepare` が stale_revision で断る（古い音で試聴させない）。 */
     settle: async () => {
+      /* 待ちの文は、待ち終えたら前の文に戻す（`renderMix` と同じ）。 */
+      const shown = this.message;
       try {
-        await this.patternsSettled();
+        if ((await this.patternsSettled()) !== null) this.report(shown);
       } catch (err) {
         mixError("render_failed", err instanceof Error ? err.message : String(err));
       }
@@ -509,10 +511,14 @@ export class Engine {
   /** 同じトラックのパターン編集とTSを入力順に適用する。 */
   private patternEdits = new WeakMap<Track, Promise<void>>();
   /**
-   * 最後のパターン編集（作り直しを含む）が失敗したトラック。次に成功すれば外す。
+   * 最後のパターン編集（作り直しを含む）が、やり直しても失敗したトラック。次に成功すれば外す。
    * 書き出しの前（`patternsSettled`）に、古いテンポ・拍子の音のまま残っていないかを見る（#270）。
+   * 失敗したうえで今のテンポ・拍子に合っていないものが「作り直せていない」トラック
+   * （`patternStale`・#271）。
    */
   private patternFailed = new WeakSet<Track>();
+  /** 作り直しと同じ番にまとまっていた格子の編集が、失敗で捨てられたトラック（失敗の文に添える・#271）。 */
+  private droppedEdit = new WeakSet<Track>();
   private pendingRollChanges = new WeakMap<Track, Array<(roll: RollPattern) => RollPattern>>();
   private pendingDrumChanges = new WeakMap<Track, Array<(pattern: DrumPattern) => DrumPattern>>();
   /**
@@ -641,6 +647,7 @@ export class Engine {
         selected: t.id === this.selectedId,
         stretch: t.stretch ? { ...t.stretch } : null,
         stretching: this.stretching.has(t.id),
+        stale: this.patternStale(t),
         drums: t.drums ? { ...t.drums, hits: { ...t.drums.hits } } : null,
         roll: t.roll ? { ...t.roll, notes: [...t.roll.notes] } : null,
         takeCount: t.takes.length,
@@ -1913,7 +1920,7 @@ export class Engine {
   exportProject(): { meta: ProjectMeta; blobs: Blob[] } | null {
     if (!this.tracks.length) return null;
     return {
-      meta: projectMetaOf(this.tracks, this.masterVol, this.pxPerSec, this.busVol, this.busNames, this.loop, this.tempo, this.timeDisplay, this.timeSig, (t) => t.patternTempo && this.neededTempo(t)),
+      meta: projectMetaOf(this.tracks, this.masterVol, this.pxPerSec, this.busVol, this.busNames, this.loop, this.tempo, this.timeDisplay, this.timeSig, (t) => t.patternTempo && this.neededTempo(t), (t) => this.patternStale(t)),
       blobs: projectBlobsOf(this.tracks),
     };
   }
@@ -2044,7 +2051,11 @@ export class Engine {
       blob: Blob,
       midiChannel: number | undefined,
       /** ドラム / 打ち込みを置く位置（#216）。置かれた位置のテンポで鳴らす。 */
-      place?: { offset: number; trimStart: number; stretch: StretchParams | null },
+      place?: {
+        offset: number; trimStart: number; stretch: StretchParams | null;
+        /** 作り直せていないまま保存されたトラックの、その音を作った時計（#271）。 */
+        clock?: LocalTempo;
+      },
     ) => {
       this.report(`復元中: ${srcName} …`);
       const bytes = await blob.arrayBuffer();
@@ -2067,7 +2078,12 @@ export class Engine {
          トリムは、保存した時点の位置で作り直した後の秒（`settledTrim`）なので、同じ時計に
          なるよう頭の位置を解く（`patternAnchor`）。 */
       const ratio = place?.stretch ? timeRatio(place.stretch) : 1;
-      const lt = drums || roll
+      /* 作り直せていないまま保存されたもの（#271）は、保存されたトリムが古い時計の音の秒数。
+         その時計で鳴らして保存した時と同じ音に戻し、作り直しは読み終えてから積む（下の
+         `retimePatterns`）。 */
+      const lt = (drums || roll) && place?.clock
+        ? place.clock
+        : drums || roll
         ? localTempo(
             restoredTempo,
             patternAnchor(restoredTempo, Math.max(0, place?.offset ?? 0), Math.max(0, place?.trimStart ?? 0) / ratio, null),
@@ -2111,6 +2127,7 @@ export class Engine {
         offset: m.offset,
         trimStart: m.trimStart,
         stretch: isIdentity(stretch) ? null : stretch,
+        ...(m.patternClock ? { clock: m.patternClock } : {}),
       });
       // oxlint-disable-next-line no-await-in-loop
       const stretched = isIdentity(stretch) ? null : await stretchInWorker(ctx, active.buf, stretch);
@@ -2210,6 +2227,10 @@ export class Engine {
     this.pxPerSec = clamp(meta.pxPerSec, 8, 400);
     this.tempo = restoredTempo;
     this.timeSig = restoredSig;
+    /* 作り直せていないまま保存されたトラック（#271・`patternClock`）を、読み込んだテンポ・
+       拍子で作り直す。ふつうの保存は全部合っているので何も積まない。失敗すればまた
+       「作り直せていない」印が付き、保存した時と同じ音・同じ長さのまま残る。 */
+    this.retimePatterns();
     /* 小節表示の導入前の保存には無い。その場合は時間表示（#211）。 */
     this.timeDisplay = meta.timeDisplay ?? DEFAULT_TIME_DISPLAY;
     /* 区間は復元したトラックの全長に合わせて読み直す（#88）。 */
@@ -2332,18 +2353,61 @@ export class Engine {
    */
   private queuePatternEdit(t: Track, edit: () => Promise<void>, onTurn?: () => void): Promise<void> {
     const previous = this.patternEdits.get(t) ?? Promise.resolve();
-    const next = previous.then(async () => {
+    const next: Promise<void> = previous.then(async () => {
       onTurn?.();
       if (this.tracks.includes(t)) await edit();
-      this.patternFailed.delete(t);
-    }).catch((err: unknown) => {
-      this.patternFailed.add(t);
-      if (this.tracks.includes(t)) this.report(`${t.name} の編集に失敗しました（${err instanceof Error ? err.message : String(err)}）`);
-    }).finally(() => {
+      return null;
+    }).catch((err: unknown) => err ?? new Error("不明なエラー")).then((err) => {
+      /* 待ちから外してから印を見る。待っている間は「作り直せていない」とはみなさない
+         （`patternStale`）ので、外す前に描くと印もヘッダの表示も出ない。 */
       if (this.patternEdits.get(t) === next) this.patternEdits.delete(t);
+      const dropped = this.droppedEdit.delete(t);
+      if (err === null) {
+        this.patternFailed.delete(t);
+        return;
+      }
+      this.patternFailed.add(t);
+      if (!this.tracks.includes(t)) return;
+      const why = err instanceof Error ? err.message : String(err);
+      if (!this.patternStale(t)) {
+        this.report(`${t.name} の編集に失敗しました（${why}）`);
+        return;
+      }
+      /* 作り直せていない（#271）。全長と保存は、ここから実際の音の長さで数える（`lengthOf`）。
+         クリップの居場所が変わるので touched() で締める（ループ区間の切り詰めと自動保存）。 */
+      const lost = dropped ? "同じときの格子の編集も載っていないので、作り直した後でもう一度入力してください。" : "";
+      this.report(`${t.name} を今のテンポ・拍子で作り直せませんでした（${why}）。今のテンポ・拍子に合わない音のままです。トラックの「⚠」（作り直す）でもう一度試せます。${lost}`);
+      this.touched();
     });
     this.patternEdits.set(t, next);
     return next;
+  }
+
+  /**
+   * 作り直しに（やり直しても）失敗して、古いテンポ・拍子の音のまま残っているトラックか（#271）。
+   * 作り直しを待っている・走っている間は false（載れば合うので、全長も保存も載った後の値で
+   * 数え続ける）。テンポを戻すなどして今のテンポ・拍子に合えば、失敗の印が残っていても false。
+   *
+   * true の間は、全長（`lengthOf`）と保存（`projectMetaOf`）が作り直し後を先読みせず、
+   * 実際の音の長さを使う。先読みのままだと、時計の全長・書き出しの長さ・保存のトリムが、
+   * 鳴っている音（古いテンポの長さ）と食い違ったまま残る。
+   */
+  private patternStale(t: Track): boolean {
+    return this.patternFailed.has(t) && !this.patternEdits.has(t) && !this.patternFresh(t);
+  }
+
+  /**
+   * 作り直せていないトラック（`patternStale`）を、今のテンポ・拍子でもう一度作り直す
+   * （ヘッダの「作り直す」・#271）。テンポを変えたときと同じ列に積むので、順番の決まりは
+   * 変わらない。成功すれば印は外れる（`queuePatternEdit`）。
+   */
+  retryPattern(id: string): void {
+    const t = this.find(id);
+    if (!t || !this.patternStale(t)) return;
+    if (!this.retimeTrack(t)) return;
+    this.say(`${t.name} を作り直しています …`);
+    /* 待ちに入ったので、全長はまた作り直し後の長さで数える。 */
+    this.touched();
   }
 
   private schedulePatternChanges<P>(
@@ -2370,7 +2434,27 @@ export class Engine {
         /* 先に今の拍子の形へそろえてから、積んである編集を順に当てる（#219）。拍子の
            変更の前後に積まれた編集が、どれも同じ形の格子を受け取る。打点・ノートは
            頭からのステップ番号で持っているので、形をそろえても指す位置は変わらない。 */
-        await render(changes.reduce<P>((p, change) => change(p), fit(base)), edited);
+        const next = changes.reduce<P>((p, change) => change(p), fit(base));
+        try {
+          await render(next, edited);
+        } catch (err) {
+          /* 作り直し（テンポ・拍子に合わせる）の失敗は、同じ番の中で 1 回だけやり直す（#271）。
+             稀で一時的なこと（メモリ不足など）が多く、放っておくと次にテンポを変えるまで
+             古いテンポの音が残る。番を譲らないので、後に積まれた編集との順番は変わらない。
+             テンポはやり直しの頭で読み直すので、待っている間に変わっていればそのテンポで作る。
+             それでも失敗したら、印を付けるのは `queuePatternEdit`。
+             今の音がテンポ・拍子に合っている（格子の編集だけが失敗した）ときはやり直さない:
+             古い音は残らず、編集が載らなかったことはログで分かり、押し直せば済む。 */
+          if (!this.tracks.includes(t) || this.patternFresh(t)) throw err;
+          this.report(`${t.name} の作り直しに失敗したので、もう一度試しています …（${err instanceof Error ? err.message : String(err)}）`);
+          try {
+            await render(next, edited);
+          } catch (again) {
+            /* 同じ番に格子の編集もまとまっていたら、それも載らずに捨てられる。失敗の文で伝える。 */
+            if (edited) this.droppedEdit.add(t);
+            throw again;
+          }
+        }
       },
       () => {
         if (batches.get(t) === changes) batches.delete(t);
@@ -2506,24 +2590,29 @@ export class Engine {
    */
   private retimePatterns(): number {
     let n = 0;
-    /* 成功しても失敗しても、番が終わったら再生の組み直しを見る（`rebuildAfterRetime`）。 */
-    const settle = (t: Track, render: Promise<void>) => render.finally(() => this.rebuildAfterRetime(t));
-    for (const t of this.tracks) {
-      if (t.patternTempo === null) continue;
-      /* 今の音がこのテンポで作られていても、レンダーが走っている・待っている間は
-         積む。120 → 60 のレンダー中に 120 へ戻すと、`patternBpm` はまだ 120 なので
-         「合っている」ように見えるが、その後で 60 の結果が載ってしまう。次の番で
-         本当に合っていれば、レンダーは何もせずに終わる（`renderDrumsInto` の頭）。 */
-      if (this.patternFresh(t) && !this.patternEdits.has(t)) continue;
-      if (t.drums) {
-        this.schedulePatternChanges(t, this.pendingDrumChanges, () => t.drums, this.fitDrums, this.retime<DrumPattern>, (p, edited) => settle(t, this.renderDrumsInto(t, p, edited)));
-        n++;
-      } else if (t.roll) {
-        this.schedulePatternChanges(t, this.pendingRollChanges, () => t.roll, this.fitRoll, this.retime<RollPattern>, (p, edited) => settle(t, this.renderRollInto(t, p, edited)));
-        n++;
-      }
-    }
+    for (const t of this.tracks) if (this.retimeTrack(t)) n++;
     return n;
+  }
+
+  /** `retimePatterns` の 1 本ぶん。積んだら true。 */
+  private retimeTrack(t: Track): boolean {
+    if (t.patternTempo === null) return false;
+    /* 成功しても失敗しても、番が終わったら再生の組み直しを見る（`rebuildAfterRetime`）。 */
+    const settle = (render: Promise<void>) => render.finally(() => this.rebuildAfterRetime(t));
+    /* 今の音がこのテンポで作られていても、レンダーが走っている・待っている間は
+       積む。120 → 60 のレンダー中に 120 へ戻すと、`patternBpm` はまだ 120 なので
+       「合っている」ように見えるが、その後で 60 の結果が載ってしまう。次の番で
+       本当に合っていれば、レンダーは何もせずに終わる（`renderDrumsInto` の頭）。 */
+    if (this.patternFresh(t) && !this.patternEdits.has(t)) return false;
+    if (t.drums) {
+      this.schedulePatternChanges(t, this.pendingDrumChanges, () => t.drums, this.fitDrums, this.retime<DrumPattern>, (p, edited) => settle(this.renderDrumsInto(t, p, edited)));
+      return true;
+    }
+    if (t.roll) {
+      this.schedulePatternChanges(t, this.pendingRollChanges, () => t.roll, this.fitRoll, this.retime<RollPattern>, (p, edited) => settle(this.renderRollInto(t, p, edited)));
+      return true;
+    }
+    return false;
   }
 
   /**
@@ -4531,7 +4620,8 @@ export class Engine {
    * 切り詰められ、戻らなくなる。先読みは保存（`projectMetaOf`）と同じ `settledTrim`。
    */
   private lengthOf(t: Track): number {
-    const s = settledTrim(t, t.patternTempo && this.neededTempo(t), this.timeSig);
+    /* 作り直せていないトラック（#271）は先読みしない。鳴っているのは古いテンポの長さの音。 */
+    const s = settledTrim(t, t.patternTempo && !this.patternStale(t) ? this.neededTempo(t) : null, this.timeSig);
     return s.trimEnd - s.trimStart;
   }
 
@@ -5003,9 +5093,10 @@ export class Engine {
     }
     /* 失敗したまま（作り直しの続きを積み直していない）でも、テンポを戻すなどして今の
        テンポ・拍子に合っていれば、鳴っているのは画面どおりの音なので止めない。 */
-    const stale = this.tracks.find((t) => this.patternFailed.has(t) && !this.patternFresh(t));
+    const stale = this.tracks.find((t) => this.patternStale(t));
     if (stale) {
-      throw new Error(`${stale.name} を今のテンポ・拍子で作り直せなかったため止めました（古いテンポの音のまま書き出さないため）。`);
+      /* 直す手段はトラックの「⚠」（作り直す・#271）。テンポを動かし直さなくても済むことを伝える。 */
+      throw new Error(`${stale.name} を今のテンポ・拍子で作り直せなかったため止めました（今のテンポ・拍子に合わない音のまま書き出さないため）。${stale.name} の「⚠」（作り直す。ヘッダ、畳んでいるときは左の帯にあります）を押してから、もう一度書き出してください。`);
     }
     return waited ? performance.now() - t0 : null;
   }

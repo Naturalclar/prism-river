@@ -102,12 +102,16 @@ export function projectMetaOf(
   timeSig: TimeSig,
   /** そのトラックを今作り直すときの時計（`settledTrim` の `need`）。 */
   need: (t: Track) => LocalTempo | null,
+  /** 作り直しに失敗して古いテンポ・拍子の音のままのトラックか（Engine の `patternStale`・#271）。 */
+  stale: (t: Track) => boolean = () => false,
 ): ProjectMeta {
   /* テンポや拍子を変えた直後、ドラム / 打ち込みの作り直しが終わるまでは、トラックの
      トリムとフェードが前の値のまま残っている（#214 / #219）。そのまま書くと「新しい
      テンポ・拍子＋古い秒数」という食い違った保存になり、読み戻すとクリップが途中で
      切れる。載った後の値（`settledTrim`）を書いて、いつ書いても辻褄の合う保存にする。 */
-  const settled = new Map(tracks.map((t) => [t, settledTrim(t, need(t), timeSig)]));
+  /* 作り直せていないトラック（#271）は先読みせず、鳴っている音のトリムを書く。その音を
+     作った時計（`patternClock`）も添えて、読み込みで同じ音を作れるようにする。 */
+  const settled = new Map(tracks.map((t) => [t, settledTrim(t, stale(t) ? null : need(t), timeSig)]));
   const sec = (t: Track, key: keyof TrimFade) => settled.get(t)?.[key] ?? t[key];
   return {
     version: PROJECT_VERSION,
@@ -143,6 +147,8 @@ export function projectMetaOf(
       ...(t.stretch === null ? {} : { stretch: { ...t.stretch } }),
       /* 録り直していないトラックには書かない（v2 までと同じ形のまま）。 */
       ...(t.takes.length > 1 ? { takes: t.takes.map((k) => (k ? takeMetaOf(k) : null)) } : {}),
+      /* 作り直せていないトラックだけ（#271）。ふつうは書かない（今までと同じ形のまま）。 */
+      ...(t.patternTempo && stale(t) ? { patternClock: t.patternTempo.map((p) => ({ step: p.step, bpm: p.bpm })) } : {}),
     })),
   };
 }

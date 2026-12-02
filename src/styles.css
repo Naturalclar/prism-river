@@ -228,10 +228,10 @@ input[type=range]::-moz-range-thumb{
    隣どうしの当たり判定が重ならないよう、並びの間隔は（見た目＋間隔）≥ --hit にしてある。
    .tog はトラックヘッダとパネル見出しの ✕ に限る。ロールの長さ・音色の .tog は
    文字が収まるかを scrollHeight で見ている（#71）ので、はみ出す擬似要素を足さない。 */
-.head .tog, .fx-top .tog, .bus-seg, .drum-step, .roll-cell{position:relative}
-.head .tog, .fx-top .tog, .bus-seg, .loop-x{--hit:24px}
+.head .tog, .fx-top .tog, .bus-seg, .stale-retry, .drum-step, .roll-cell{position:relative}
+.head .tog, .fx-top .tog, .bus-seg, .stale-retry, .loop-x{--hit:24px}
 .drum-step, .roll-cell{--hit:20px}
-.head .tog::before, .fx-top .tog::before, .bus-seg::before, .loop-x::before, .drum-step::before, .roll-cell::before{
+.head .tog::before, .fx-top .tog::before, .bus-seg::before, .stale-retry::before, .loop-x::before, .drum-step::before, .roll-cell::before{
   content:""; position:absolute;
   top:min(0px, calc(50% - var(--hit) / 2)); bottom:min(0px, calc(50% - var(--hit) / 2));
   left:min(0px, calc(50% - var(--hit) / 2)); right:min(0px, calc(50% - var(--hit) / 2));
@@ -548,7 +548,21 @@ input.head-name-edit{
   background:var(--good); box-shadow:0 0 0 1.5px var(--panel); pointer-events:none;
 }
 /* グループバスの割り当て（3択トグル）。--bc は各バスの色。 */
-.bus-pick{display:flex; gap:4px; height:20px; margin-bottom:2px}
+.head-bus{display:flex; gap:4px; height:20px; margin-bottom:2px}
+.bus-pick{display:flex; gap:4px; height:20px; flex:1 1 auto; min-width:0}
+/* 作り直せていない印と、押すと作り直すボタン（#271）。他のボタンと見分けが付くよう --danger で
+   塗る（印は --danger-ink。両テーマで 4.5:1 以上）。見た目は ⚠ だけで、バスのボタンを詰めすぎない
+   （名前が切れない）幅にとどめる。何のボタンかは aria-label / title。 */
+.stale-retry{
+  flex:none; width:22px; height:20px; padding:0; border-radius:4px; border:1px solid var(--danger);
+  font-size:12px; font-weight:600; line-height:1; display:grid; place-items:center;
+  color:var(--danger-ink); background:var(--danger); cursor:pointer;
+}
+/* 畳んだ列の帯（28px 幅）では、帯の下端に重ねる。色の縦線はその上で止める。 */
+.strip-stale{position:relative}
+.strip-stale .strip::before{bottom:34px}
+.strip-stale .stale-retry{position:absolute; left:50%; bottom:8px; margin-left:-11px}
+.stale-retry:hover{filter:brightness(1.08)}
 .bus-seg{
   flex:1 1 0; height:20px; border-radius:4px; border:1px solid var(--line-strong);
   font-size:11px; font-weight:600; display:grid; place-items:center;
