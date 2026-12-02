@@ -80,6 +80,17 @@ export function measure(samples: ArrayLike<number>, tail = samples.length): Mete
   return { peak, rms: Math.sqrt(sum / (n - from)) };
 }
 
+/**
+ * L と R を 1 本の帯に出すときの値（#275）。ピークも RMS も大きいほうを取る。
+ *
+ * (L+R)/2 に畳むと位相しだいで低く出る（片側に振り切ったモノラルで −6dB、逆相なら 0）。
+ * 大きいほうを取れば、どちらか片方でも 0dBFS を超えたらクリップとして数えられる——
+ * 書き出しは L / R を別々に 16bit へ丸めるので、片側だけでも潰れる。
+ */
+export function louder(l: MeterLevel, r: MeterLevel): MeterLevel {
+  return { peak: Math.max(l.peak, r.peak), rms: Math.max(l.rms, r.rms) };
+}
+
 /** 線形の振幅 → dBFS。0 以下（と NaN）は −∞。 */
 export function toDb(v: number): number {
   return v > 0 ? 20 * Math.log10(v) : -Infinity;

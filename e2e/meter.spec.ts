@@ -267,3 +267,54 @@ test("コンテキストが 96kHz でも、1 サンプルだけ 0dBFS を超え�
   expect(overs).toBeGreaterThanOrEqual(SPIKES - 1);
   expect(overs).toBeLessThanOrEqual(SPIKES);
 });
+
+/** 1kHz の正弦波（振幅 `amp`）の WAV。`invert` なら 2ch 目を逆相にしたステレオ、でなければモノラル。 */
+function sineWav(name: string, amp: number, invert: boolean): string {
+  const SR = 44100;
+  const l = new Float32Array(SR * 6);
+  for (let i = 0; i < l.length; i++) l[i] = Math.sin((2 * Math.PI * 1000 * i) / SR) * amp;
+  const r = l.map((v) => -v);
+  const chans = invert ? [l, r] : [l];
+  return putBytes(
+    name,
+    new Uint8Array(
+      encodeWavBytes({ numberOfChannels: chans.length, length: l.length, sampleRate: SR, getChannelData: (c) => chans[c] }),
+    ),
+  );
+}
+
+/* #275: トラック / バスのメーターは L と R を別々に読み、大きいほうを出す。(L+R)/2 に畳んで
+   読んでいたときは、左に振り切ると −6dB、逆相なら −∞（帯も振れず、クリップの印も点かない）だった。 */
+test("左に振り切ったフルスケールの正弦波で、トラックのメーターが 0dBFS を指す", async ({ page }) => {
+  await load(page, [sineWav("full-left.wav", 1, false)]);
+  await setRange(page, 'input[aria-label="full-left の音量"]', 1);
+  await setRange(page, 'input[aria-label="full-left のパン"]', -1);
+  await play(page).click();
+  await expect(pause(page)).toBeVisible();
+  await page.waitForTimeout(800);
+  /* 左に振り切ったモノラルは L にそのまま出る（パン則で L は 1 倍）。 */
+  await expect(page.getByTestId("meter-read")).toHaveText("0.0");
+  await expect(page.getByTestId("meter-read")).not.toHaveAttribute("data-clip");
+});
+
+test("逆相の素材でもトラックのメーターが振れ、0dBFS を超えればクリップの印が点く", async ({ page }) => {
+  await load(page, [sineWav("anti.wav", 0.9, true)]);
+  const read = page.getByTestId("meter-read");
+  await page.getByTestId("track-head").first().getByTestId("bus-strings").click();
+  await play(page).click();
+  await expect(pause(page)).toBeVisible();
+  await page.waitForTimeout(300);
+  /* RMS は 0.9 × 0.85 / √2 ≈ −5.3dB＝目盛りの 8 割強。バスも同じ口で読む。 */
+  const [own, strings] = await Promise.all([meterSwing(page, track(0), 600), meterSwing(page, bus("strings"), 600)]);
+  expect(own).toBeGreaterThan(0.7);
+  expect(strings).toBeGreaterThan(0.7);
+  /* 既定の音量 0.85 では 0.9 × 0.85 ≈ −2.3dBFS で超えない。 */
+  await expect(read).toHaveText(/^-2\.\d$/);
+  await expect(read).not.toHaveAttribute("data-clip");
+
+  /* 0.9 × 1.4 ≈ +2.0dBFS。 */
+  await setRange(page, 'input[aria-label="anti の音量"]', 1.4);
+  await expect(read).toHaveAttribute("data-clip", "", { timeout: 5000 });
+  await expect(page.locator(track(0))).toHaveAttribute("data-clip", "");
+  await expect(read).toHaveText(/^\+\d\.\d$/);
+});
