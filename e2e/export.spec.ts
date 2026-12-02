@@ -1,5 +1,21 @@
 import { readFileSync, statSync } from "node:fs";
-import { closeMenu, expect, load, makeTone, menu, menuItem, openMenu, setRange, test } from "./helpers";
+import type { Download } from "@playwright/test";
+import {
+  closeMenu,
+  expect,
+  failNextRender,
+  load,
+  makeTone,
+  menu,
+  menuItem,
+  openMenu,
+  setRange,
+  setTempo,
+  stallRenders,
+  test,
+  wavWindowPeak,
+  type Page,
+} from "./helpers";
 
 /** ミックスの書き出し（WAV / webm）と保存経路の失敗からの復帰。 */
 
@@ -17,6 +33,8 @@ test("ミックスを書き出すとオフラインレンダーの計測値が�
   const ms = Number.parseFloat((await page.getByTestId("probe-off").textContent()) ?? "0");
   expect(ms).toBeGreaterThan(0);
   expect(ms).toBeLessThan(2000);
+  /* ドラム / 打ち込みが無ければ作り直しも待たない（#270）。待ちが入れば値に添えて出る。 */
+  await expect(page.getByTestId("probe-off")).not.toContainText("待ち");
 });
 
 /* 保存経路が失敗しても bouncing が戻り、ボタンが使える状態に復帰する回帰。
@@ -237,4 +255,85 @@ test("WebMの再開待ちから他形式をロックし、再開拒否後はも�
   await openMenu(page, "書き出し");
   await webm.click();
   expect((await download).suggestedFilename()).toBe("prism-river-mix.webm");
+});
+
+/* ── #270: ドラム / 打ち込みの作り直しが載る前の書き出し ────────────────── */
+
+/** ドラムを足して、各小節の 3 拍目（8 列目。格子は 1 小節ぶんで、2 小節とも鳴る）にだけキックを置く。 */
+async function drumsWithKicks(page: Page) {
+  await menu(page, "追加", "ドラムを追加");
+  await page.getByTestId("drum-preset-empty").click();
+  await page.getByTestId("drum-kick-8").click();
+  await expect(page.getByTestId("log")).toContainText("2発", { timeout: 10_000 });
+}
+
+/** 書き出しが済むのを待って、落ちてきた WAV のパスを返す。 */
+async function wavAfter(page: Page, download: Promise<Download>): Promise<string> {
+  await expect(page.getByTestId("log")).toContainText("書き出しました", { timeout: 30_000 });
+  const file = await (await download).path();
+  if (!file) throw new Error("download path unavailable");
+  return file;
+}
+
+test("テンポを変えてすぐ書き出しても、作り直しを待って新しいテンポのドラムが書かれる（#270）", async ({ page }) => {
+  await drumsWithKicks(page);
+  /* 作り直しを遅らせて、載る前に書き出しを押す。 */
+  await stallRenders(page, 1500);
+  await setTempo(page, 90);
+  const download = page.waitForEvent("download");
+  await menu(page, "書き出し", "WAV で書き出す");
+  await expect(page.getByTestId("log")).toContainText("ドラム / 打ち込みを作り直しています …");
+  const file = await wavAfter(page, download);
+
+  /* 90BPM の 16 分は 1/6 秒: キックは 8 / 6 = 1.33 秒と (16 + 8) / 6 = 4 秒。古いテンポのパターンが
+     書かれていれば 120BPM の位置（1 秒・3 秒）に立つ。 */
+  const hit = wavWindowPeak(file, 1.333, 1.433);
+  expect(hit).toBeGreaterThan(3000);
+  expect(wavWindowPeak(file, 4, 4.1)).toBeGreaterThan(3000);
+  expect(wavWindowPeak(file, 0, 1.32)).toBeLessThan(hit / 10);
+  expect(wavWindowPeak(file, 1.9, 3.98)).toBeLessThan(hit / 10);
+  /* 待った時間はレンダーの時間に入れず、別に添える。 */
+  await expect(page.getByTestId("probe-off")).toContainText("作り直し待ち");
+});
+
+test("待っている間にテンポを変え直したら、変え直した後のテンポで書き出す（#270）", async ({ page }) => {
+  await drumsWithKicks(page);
+  await stallRenders(page, 1500);
+  await setTempo(page, 90);
+  const download = page.waitForEvent("download");
+  await menu(page, "書き出し", "WAV で書き出す");
+  await expect(page.getByTestId("log")).toContainText("ドラム / 打ち込みを作り直しています …");
+  /* 90 の作り直しが載る前に、もう一度変える。 */
+  await setTempo(page, 60);
+  const file = await wavAfter(page, download);
+
+  /* 60BPM の 16 分は 0.25 秒: 2 秒と 6 秒。全長も 60BPM の 2 小節（8 秒）。 */
+  const hit = wavWindowPeak(file, 2, 2.1);
+  expect(hit).toBeGreaterThan(3000);
+  expect(wavWindowPeak(file, 6, 6.1)).toBeGreaterThan(3000);
+  expect(wavWindowPeak(file, 0, 1.98)).toBeLessThan(hit / 10);
+  expect(wavWindowPeak(file, 2.6, 5.98)).toBeLessThan(hit / 10);
+});
+
+test("待っていた作り直しが失敗したら、古いテンポの音は書き出さずに理由を出す（#270）", async ({ page }) => {
+  await drumsWithKicks(page);
+  let downloads = 0;
+  page.on("download", () => downloads++);
+  await stallRenders(page, 1500);
+  /* テンポを変えた作り直し（次のレンダー）だけを失敗させる。 */
+  await failNextRender(page);
+  await setTempo(page, 90);
+  await menu(page, "書き出し", "WAV で書き出す");
+  await expect(page.getByTestId("log")).toContainText("ドラム / 打ち込みを作り直しています …");
+  const log = page.getByTestId("log");
+  await expect(log).toContainText("書き出しに失敗しました", { timeout: 15_000 });
+  await expect(log).toContainText("ドラム 1 を今のテンポ・拍子で作り直せなかった");
+  /* 押し直しても同じ（失敗したまま古い音が残っている間は書き出さない）。ボタンは戻る。 */
+  await stallRenders(page, 0);
+  const wav = await menuItem(page, "書き出し", "WAV で書き出す");
+  await expect(wav).toBeEnabled();
+  await wav.click();
+  await expect(log).toContainText("作り直せなかった");
+  await page.waitForTimeout(500);
+  expect(downloads).toBe(0);
 });
