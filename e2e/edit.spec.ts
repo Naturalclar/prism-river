@@ -1,4 +1,4 @@
-import { expect, load, makeTone, menu, setRange, test, wavWindowPeak } from "./helpers";
+import { expect, load, makeTone, menu, setGain, setRange, test, wavWindowPeak } from "./helpers";
 
 /** クリップの編集操作: 選択と削除・移動を除くドラッグ系（トリム・フェード）。 */
 
@@ -434,19 +434,15 @@ test("Shift ドラッグならトリムは吸着しない", async ({ page }) => 
 test("選択したトラックを Ctrl+D で複製できる", async ({ page }) => {
   await load(page, [makeTone("dup.wav", 440, 2)]);
 
-  /* 音量を 50 に変えてから複製 → 複製側にも 50 が写る。 */
-  await page.getByLabel("dup の音量").evaluate((el, v) => {
-    const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
-    set?.call(el, String(v));
-    el.dispatchEvent(new Event("input", { bubbles: true }));
-  }, 0.5);
-  await expect(page.getByTestId("track-head").first()).toContainText("50");
+  /* 音量を -6dB に変えてから複製 → 複製側にも -6dB が写る。 */
+  await setGain(page, "[aria-label='dup の音量']", 0.5);
+  await expect(page.getByLabel("dup のフェーダー（dB）")).toHaveValue("-6.0 dB");
 
   await page.getByTestId("clip").click();
   await page.keyboard.press("Control+d");
   await expect(page.getByTestId("track-head")).toHaveCount(2);
   await expect(page.getByTestId("track-head").nth(1)).toContainText("dup のコピー");
-  await expect(page.getByTestId("track-head").nth(1)).toContainText("50");
+  await expect(page.getByLabel("dup のコピー のフェーダー（dB）")).toHaveValue("-6.0 dB");
   /* 複製側が選択されている。 */
   await expect(page.getByTestId("clip").nth(1)).toHaveClass(/selected/);
 

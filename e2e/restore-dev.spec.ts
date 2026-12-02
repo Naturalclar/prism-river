@@ -1,5 +1,5 @@
 import { createServer } from "vite";
-import { expect, load, makeTone, menu, savedProject, setRange, test } from "./helpers";
+import { expect, load, makeTone, menu, savedProject, setGain, test } from "./helpers";
 
 // React's mount effect replay is only enabled by the development build.
 test("StrictModeの起動時に保存済みトラックを一度だけ復元する", async ({ page }) => {
@@ -8,8 +8,8 @@ test("StrictModeの起動時に保存済みトラックを一度だけ復元す�
     await dev.listen();
     await page.goto(dev.resolvedUrls!.local[0]);
     await load(page, [makeTone("strict-restore.wav", 330, 1)]);
-    await setRange(page, "#mVol", 0.4);
-    await expect.poll(async () => (await savedProject(page))?.masterVol).toBe(0.4);
+    await setGain(page, "#mVol", 0.4);
+    await expect.poll(async () => (await savedProject(page))?.masterVol).toBeCloseTo(0.4, 2);
     await page.addInitScript(() => {
       let decodes = 0;
       const decode = AudioContext.prototype.decodeAudioData;
@@ -26,7 +26,7 @@ test("StrictModeの起動時に保存済みトラックを一度だけ復元す�
     await expect(page.getByTestId("log")).toContainText("前回の続きから開きました");
     await expect(page.locator("html")).toHaveAttribute("data-restore-decodes", "1");
     await expect(page.getByTestId("track-head")).toHaveCount(1);
-    await expect(page.locator("#mVol")).toHaveValue("0.4");
+    await expect(page.getByTestId("master-db")).toHaveValue("-7.9 dB");
 
     await page.evaluate(() => sessionStorage.setItem("fail-next-restore", "1"));
     await page.reload();

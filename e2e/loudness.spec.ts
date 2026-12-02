@@ -1,4 +1,4 @@
-import { closeMenu, expect, load, makeTone, menu, menuItem, openMenu, setRange, test, type Page } from "./helpers";
+import { closeMenu, expect, load, makeTone, menu, menuItem, openMenu, setGain, test, type Page } from "./helpers";
 
 /** #243: 書き出したミックスのラウドネス（Integrated LUFS）とトゥルーピークの計測。 */
 
@@ -18,7 +18,9 @@ async function measure(page: Page) {
 
 test("マスターを 6dB 下げて測ると LUFS もトゥルーピークも約 6 下がる", async ({ page }) => {
   await load(page, [makeTone("loud.wav", 440, 3)]);
-  await setRange(page, "#mVol", 1);
+  /* ダブルクリックでちょうど 0dB（倍率 1）にする（#241）。 */
+  await page.locator("#mVol").dblclick();
+  await expect(page.getByTestId("master-db")).toHaveValue("0.0 dB");
   const full = await measure(page);
 
   /* テスト音源は振幅 0.7 の減衰する正弦波（L）。既定のトラック音量ぶんを見込んでも
@@ -30,7 +32,7 @@ test("マスターを 6dB 下げて測ると LUFS もトゥルーピークも約
   expect(full.lufs).toBeGreaterThan(-40);
 
   /* 0.5 倍 = -6.02dB。ログは小数 1 桁なので、丸めの分だけ幅を見る。 */
-  await setRange(page, "#mVol", 0.5);
+  await setGain(page, "#mVol", 0.5);
   const half = await measure(page);
   expect(full.lufs - half.lufs).toBeGreaterThan(5.85);
   expect(full.lufs - half.lufs).toBeLessThan(6.2);

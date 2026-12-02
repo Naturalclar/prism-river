@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { test as base, expect, type Page } from "@playwright/test";
 import { METER_MAX_DB, METER_MIN_DB } from "../src/lib/meter";
 import { fontsReady, pinFonts } from "./fonts";
+import { gainToFader } from "../src/lib/gain";
 
 export { makeTone } from "./fixture";
 export { expect };
@@ -145,6 +146,15 @@ export async function setRange(page: Page, selector: string, value: number) {
     set?.call(el, String(v));
     el.dispatchEvent(new Event("input", { bubbles: true }));
   }, value);
+}
+
+/**
+ * 音量のフェーダー（#241）に線形倍率を入れる。スライダーの値はつまみの位置（0〜1）で、倍率とは
+ * カーブで対応する（`src/lib/gain.ts`）ので、位置に直してから入れる。位置は刻み（0.002）に丸められる
+ * ので、入る倍率は近い値（0.42 なら 0.418）。ちょうど 0dB にしたいときはダブルクリックを使う。
+ */
+export async function setGain(page: Page, selector: string, gain: number) {
+  await setRange(page, selector, gainToFader(gain));
 }
 
 /* 書き出された WAV の指定区間のピーク振幅（int16 の絶対値）。 */

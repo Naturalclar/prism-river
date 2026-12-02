@@ -113,6 +113,12 @@ export type Track = TakeHost<Take> & {
   patternTempo: LocalTempo | null;
   /** タイムストレッチ / ピッチシフトの設定（#25）。null は等倍。テイク間で共通。 */
   stretch: StretchParams | null;
+  /**
+   * FX の配列の入口（倍率 1 の常設ノード・#241）。再生ごとに作るノード（`src` / `fade`）は
+   * ここへ繋ぐ。並びは `src → fade → fxIn → FX の配列 → gain（音量）→ pan`。
+   */
+  fxIn: GainNode;
+  /** 音量（フェーダー）。FX の後ろ。ミュート / ソロもここを 0 にする（`Engine.balance`）。 */
   gain: GainNode;
   pan: StereoPannerNode;
   src: AudioBufferSourceNode | null;
@@ -127,7 +133,7 @@ export type Track = TakeHost<Take> & {
   fx: TrackFx;
   /** リアルタイム側のエフェクトノード（`fx.chain` の要素 id → ノード）。パラメータはライブで触る。 */
   fxUnits: Map<string, FxUnit>;
-  /** gain と pan の間に今張ってある配線。ミックスから外している間は null。 */
+  /** fxIn と gain の間に今張ってある配線。ミックスから外している間は null。 */
   fxWire: FxWiring | null;
   roomSend: ReturnType<typeof connectRoom> | null;
   color: string;

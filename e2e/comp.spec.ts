@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { putBytes } from "./fixture";
-import { expect, load, makeTone, menu, savedProject, setRange, test, wavWindowPeak, type Page } from "./helpers";
+import { expect, load, makeTone, menu, savedProject, setGain, setRange, test, wavWindowPeak, type Page } from "./helpers";
 import { buildZip, readZip } from "../src/lib/zip";
 
 /** コンプのゲインリダクション表示とメイクアップ・KNEE（#247）。 */
@@ -102,7 +102,9 @@ test("メイクアップ +6dB で書き出しの振幅が約 2 倍になり、�
   await load(page, [makeTone("makeup.wav", 150, 2)]);
   /* 2 倍にしても int16 で頭打ちにならないよう、素材の音量を下げておく
      （Chromium のコンプは中で自動の持ち上げを掛けるので、素のピーク 0.7 のままだと振り切る）。 */
-  await setRange(page, '[aria-label="makeup の音量"]', 0.2);
+  /* スライダーの値はつまみの位置なので倍率で入れる（#241）。フェーダーはコンプの後ろなので、
+     下げたぶんは書き出しにそのまま効き、頭打ちを避けられる。 */
+  await setGain(page, '[aria-label="makeup の音量"]', 0.2);
   const plain = await exportWav(page);
 
   await page.getByRole("button", { name: /のエフェクト$/ }).click();
