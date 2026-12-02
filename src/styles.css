@@ -427,6 +427,12 @@ input[type=range]::-moz-range-thumb{
   text-overflow:ellipsis; white-space:nowrap;
 }
 .head-name:focus-visible{outline-offset:-2px}
+/* 改名の入力欄（#253）。名前と同じ場所・同じ高さ（14px）に置き、ヘッダの 110px を動かさない。
+   枠は高さを取らない outline で描く。 */
+input.head-name-edit{
+  box-sizing:border-box; border:0; border-radius:2px; margin:0; font-family:inherit; color:var(--text);
+  background:var(--lane); outline:1px solid var(--accent); outline-offset:1px; text-overflow:clip; cursor:text;
+}
 /* 削除 ✕ は見た目 14px の高さで、当たり判定は上端から下へ 24px（#158）。
    上へ広げると 1 本目のヘッダでは列の上端で切れる。下はボタン行の右端の空きに入る。 */
 .head-title .tog{height:14px}

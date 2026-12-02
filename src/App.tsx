@@ -86,6 +86,27 @@ export default function App() {
   };
   /* 右クリックメニュー（#78）。表示だけの状態なのでここに置く。 */
   const [menu, setMenu] = useState<MenuAt | null>(null);
+  /* 改名中のトラック（#253）。ヘッダの名前（ダブルクリック / Enter）と右クリックメニューの
+     両方から開くので、ここに持つ。表示だけの状態なので Engine には持たせない。 */
+  const [renamingId, setRenamingId] = useState<string | null>(null);
+  const rename = (id: string, on: boolean) => {
+    if (!on) {
+      /* 別のトラックの改名がもう始まっていたら、そちらは閉じない。 */
+      setRenamingId((cur) => (cur === id ? null : cur));
+      return;
+    }
+    /* 入力欄はヘッダにあるので、列を畳んでいたら開く（クリップの右クリックから来たとき）。
+       一時的に開くだけで、この端末の開閉の設定（#225）は書き換えない。 */
+    setRackOpen(true);
+    setRenamingId(id);
+  };
+
+  /* 改名中のトラックが入力欄ごと消えたら（API からの削除など。入力欄は閉じたことを
+     伝えられない）、印も消す。トラックの id は .prism に載るので、残しておくと同じ
+     プロジェクトを開き直したときに入力欄が勝手に開く。 */
+  useEffect(() => {
+    if (renamingId !== null && !snap.tracks.some((t) => t.id === renamingId)) setRenamingId(null);
+  }, [snap.tracks, renamingId]);
 
   /* 起動時に保存データがあれば、そのまま復元して前回の続きから始める（#80）。
      「提案して待つ」をやめたのは、押しそびれたときに戻す手立てが無かったため
@@ -345,6 +366,9 @@ export default function App() {
         onContextMenu={(e) => {
           /* クリップ / ヘッダ（data-track-id 持ち）の上でだけ自前メニューを出す。
              委譲にしてあるのは、Reel → Clip とプロップを掘らないため。 */
+          /* 文字を打つ欄（ヘッダの改名の入力欄・#253）の上では、ブラウザのメニュー
+             （貼り付け / コピー）をそのまま出す。 */
+          if (ownsKeys(e.target)) return;
           const hit = (e.target as Element).closest?.("[data-track-id]");
           if (!hit) return;
           e.preventDefault();
@@ -374,7 +398,14 @@ export default function App() {
           if (e.dataTransfer.files.length) void engine.ingest(e.dataTransfer.files);
         }}
       >
-        <Rack snap={snap} open={rackOpen} onToggle={toggleRack} list={rackList} />
+        <Rack
+          snap={snap}
+          open={rackOpen}
+          onToggle={toggleRack}
+          list={rackList}
+          renamingId={renamingId}
+          onRename={rename}
+        />
 
         <Reel snap={snap} rack={rackList} />
 
@@ -384,7 +415,12 @@ export default function App() {
       {/* 編集パネルのドック（#152）。開閉は Engine のスナップショットが持つ。 */}
       <Dock snap={snap} />
       {menu && (
-        <ContextMenu at={menu} track={snap.tracks.find((t) => t.id === menu.id)} onClose={() => setMenu(null)} />
+        <ContextMenu
+          at={menu}
+          track={snap.tracks.find((t) => t.id === menu.id)}
+          onRename={(id) => rename(id, true)}
+          onClose={() => setMenu(null)}
+        />
       )}
       <Probe snap={snap} />
     </>

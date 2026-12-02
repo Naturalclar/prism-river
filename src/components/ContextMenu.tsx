@@ -6,7 +6,7 @@ import { TakeList } from "./TakeMenu";
 export type MenuAt = { x: number; y: number; id: string };
 
 /**
- * クリップ / トラックヘッダの右クリックメニュー（#78）。段1は 複製 / 削除。
+ * クリップ / トラックヘッダの右クリックメニュー（#78）。段1は 複製 / 名前を変更（#253）/ 削除。
  * テイクが2つ以上あるトラックでは、その下にテイクの一覧も出す（#165）——
  * クリップが短くてテイク表示が隠れていても、ここから切り替えられる。
  * 表示だけの状態なので React のローカル state（App）に置き、Engine には
@@ -16,11 +16,14 @@ export type MenuAt = { x: number; y: number; id: string };
 export function ContextMenu({
   at,
   track,
+  onRename,
   onClose,
 }: {
   at: MenuAt;
   /** メニューを出したトラック。テイクの一覧に使う（消えていれば undefined）。 */
   track: TrackView | undefined;
+  /** 「名前を変更」（#253）。ヘッダの名前をその場の入力欄にする。 */
+  onRename: (id: string) => void;
   onClose: () => void;
 }) {
   const box = useRef<HTMLDivElement>(null);
@@ -33,7 +36,11 @@ export function ContextMenu({
       if (!box.current?.contains(e.target as Node)) onClose();
     };
     const key = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+      if (e.key !== "Escape") return;
+      /* この Escape はメニューが使った、という印。フォーカスの残っている部品（トラック名の
+         ボタンは Escape で選択を外す・#253）が同じキーでもう一つ動かないように。 */
+      e.preventDefault();
+      onClose();
     };
     addEventListener("pointerdown", down, true);
     addEventListener("keydown", key, true);
@@ -71,6 +78,17 @@ export function ContextMenu({
         }}
       >
         複製
+      </button>
+      <button
+        role="menuitem"
+        onClick={() => {
+          /* 先に閉じる。入力欄は開いた時にフォーカスを取るので、メニューが残っていると
+             その外側クリック扱いの後始末と前後する。 */
+          onClose();
+          onRename(at.id);
+        }}
+      >
+        名前を変更
       </button>
       <button
         role="menuitem"

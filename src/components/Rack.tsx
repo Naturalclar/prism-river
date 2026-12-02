@@ -16,11 +16,16 @@ export function Rack({
   open,
   onToggle,
   list,
+  renamingId,
+  onRename,
 }: {
   snap: Snapshot;
   open: boolean;
   onToggle: () => void;
   list: RefObject<HTMLDivElement | null>;
+  /** 改名中のトラック（#253）。無ければ null。 */
+  renamingId: string | null;
+  onRename: (id: string, on: boolean) => void;
 }) {
   return (
     <div className={`rack${open ? "" : " folded"}`} data-testid="rack">
@@ -52,6 +57,9 @@ export function Rack({
                 rollOpen={snap.rollId === t.id}
                 stretchOpen={snap.stretchId === t.id}
                 busNames={snap.busNames}
+                renaming={renamingId === t.id}
+                onRename={(on) => onRename(t.id, on)}
+                projectGen={snap.projectGen}
                 key={t.id}
               />
             ))

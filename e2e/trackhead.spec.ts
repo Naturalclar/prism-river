@@ -95,9 +95,9 @@ for (const scheme of ["dark", "light"] as const) {
 }
 
 /* #236: トラック名はボタンで、キーボードだけでもトラックを選べる。Tab で名前に止まり、
-   Enter で選択を切り替える（aria-pressed とヘッダの選択表示）。選んだトラックは Delete で
+   Enter で選ぶ（aria-pressed とヘッダの選択表示）。選んだトラックは Delete で
    消え、「元に戻す」（#159）で戻る。Space は名前の上でも再生のまま（#151 / #168）。 */
-test("トラック名に Tab で止まり、Enter で選択を切り替え、Delete で消せる（Space は再生）", async ({ page }) => {
+test("トラック名に Tab で止まり、Enter で選び、Delete で消せる（Space は再生）", async ({ page }) => {
   await load(page, [makeTone("kbA.wav", 440, 8), makeTone("kbB.wav", 330, 8)]);
   const heads = page.getByTestId("track-head");
   const nameA = page.getByRole("button", { name: "kbA", exact: true });
@@ -112,14 +112,21 @@ test("トラック名に Tab で止まり、Enter で選択を切り替え、Del
   await page.keyboard.press("Tab");
   await expect(nameB).toBeFocused();
 
-  /* Enter で選ぶ → もう一度 Enter で外れる。 */
+  /* Enter で選ぶ。選択中のもう一度の Enter は改名の入力欄を開く（#253。それまでは選択が
+     外れた）ので、選択を外すのは名前のクリックか Escape で。改名の通しは e2e/trackname.spec.ts。 */
   await page.keyboard.press("Enter");
   await expect(nameB).toHaveAttribute("aria-pressed", "true");
   await expect(heads.nth(1)).toHaveClass(/selected/);
   await expect(heads.nth(0)).not.toHaveClass(/selected/);
   await page.keyboard.press("Enter");
+  await expect(page.getByTestId("trackname-input")).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(nameB).toBeFocused();
+  await expect(nameB).toHaveAttribute("aria-pressed", "true");
+  await nameB.click();
   await expect(nameB).toHaveAttribute("aria-pressed", "false");
   await expect(heads.nth(1)).not.toHaveClass(/selected/);
+  await expect(nameB).toBeFocused();
 
   /* Space は名前の上でも再生／一時停止で、選択は動かさない。 */
   const play = page.getByRole("button", { name: "再生", exact: true });

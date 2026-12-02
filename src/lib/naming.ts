@@ -7,6 +7,40 @@
  * あとでも食い違わない。
  */
 
+import { graphemes } from "./store";
+
+/**
+ * トラック名の長さの上限（見た目の文字数＝書記素クラスタ・#253）。バス名（12）より長いのは、
+ * ヘッダの名前は 1 行をまるごと使え、「Vocal (dbl) サビ後半」くらいは書きたいため。
+ * 掛かるのは**改名のときだけ**——読み込んだファイル名や保存済みの名前は切らない
+ * （開き直しただけで名前が変わると、ログや手元のメモと合わなくなる）。
+ */
+export const TRACK_NAME_MAX = 40;
+
+/** 上限の文字数で切る（それ以外は変えない）。 */
+export function limitTrackName(raw: string): string {
+  const parts = graphemes ? graphemes(raw) : Array.from(raw);
+  return parts.length <= TRACK_NAME_MAX ? raw : parts.slice(0, TRACK_NAME_MAX).join("");
+}
+
+/**
+ * 入力されたトラック名を整える（#253）。規則はバス名の `normalizeBusName`（#209）と同じ:
+ * 前後の空白を落とし、改行・タブ・連続した空白は空白 1 つに寄せ、上限の文字数で切る。
+ * 見える文字が残らなければ `fallback`（改名前の名前）を返す——名前の無いトラックは
+ * 画面でも `inspect()` でも指せなくなるため。ゼロ幅スペースなどの書式文字（\p{Cf}）だけの
+ * 名前も空として扱うが、文字列からは消さない（ZWJ は絵文字の結合に使う）。
+ */
+export function normalizeTrackName(raw: string, fallback: string): string {
+  const s = limitTrackName(raw.replace(/\s+/g, " ").trim()).trim();
+  return s.replace(/[\s\p{Cf}]/gu, "") === "" ? fallback : s;
+}
+
+/** `normalizeTrackName` が上限で後ろを切るか（空白を整えたあとの長さで見る）。切ったことを伝えるのに使う。 */
+export function trackNameIsCut(raw: string): boolean {
+  const s = raw.replace(/\s+/g, " ").trim();
+  return limitTrackName(s) !== s;
+}
+
 function escapeRe(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
