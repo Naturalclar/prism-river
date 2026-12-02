@@ -18,7 +18,8 @@ import { DEFAULT_METRONOME_VOL, normalizeMetronomeVol } from "./metronome";
 import { isSingle, normalizeTempoMap, type TempoPoint } from "./tempomap";
 
 /**
- * 保存形式のバージョン（v2: fx を追加 / v3: テイクを追加・#163 / v4: コンプの makeup・#247）。
+ * 保存形式のバージョン（v2: fx を追加 / v3: テイクを追加・#163 / v4: コンプの makeup・#247 /
+ * v5: EQ のバンド・#246）。
  *
  * v3 で上げたのは、**古いアプリに読ませないため**。v2 までのコードは音声を
  * 「トラック1本につき1つ」と数えるので、テイクを重ねた保存を読むと音声の対応が
@@ -28,8 +29,14 @@ import { isSingle, normalizeTempoMap, type TempoPoint } from "./tempomap";
  * パラメータを落とすので、コンプのメイクアップ（最大 +24dB）を付けた保存を読むと
  * 黙って音量が下がり、そこで保存し直すとメイクアップが消える。v3 の保存は v4 で
  * そのまま読める（無い makeup / knee は既定値で補う）。
+ *
+ * v5 は EQ を 3 バンド固定（`eq3`）から 6 バンド（`eq`。周波数・Q・ハイパス / ローパス）に
+ * 置き換えた。v4 のコードは `eq` という種類を知らないので配列ごと読めない（止まる）が、
+ * 版が同じだと理由が「壊れています」になる。版を上げて「新しい版で書かれている」と分かる
+ * 文言で止める（どちらも #273 の保護で、保存は上書きされない）。v4 以前の保存は v5 でそのまま読める（`eq3` は同じ特性の
+ * `eq` として読む。`lib/fx.ts` の `eqFromLegacy`）。
  */
-export const PROJECT_VERSION = 4;
+export const PROJECT_VERSION = 5;
 
 /**
  * トラックエフェクトの保存の形（#260）。直列のエフェクトは `chain`（`lib/fx.ts` の
@@ -323,7 +330,7 @@ export function decodeMeta(json: string | null): ProjectMeta | null {
   }
   if (typeof v !== "object" || v === null) return null;
   const m = v as Record<string, unknown>;
-  if (m.version !== 1 && m.version !== 2 && m.version !== 3 && m.version !== PROJECT_VERSION) return null;
+  if (m.version !== 1 && m.version !== 2 && m.version !== 3 && m.version !== 4 && m.version !== PROJECT_VERSION) return null;
   if (!num(m.savedAt) || !num(m.masterVol) || !num(m.pxPerSec)) return null;
   if (m.busVol !== undefined && !isBusVols(m.busVol)) return null;
   /* 改名（#209）より前の保存には無い。 */

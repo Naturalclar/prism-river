@@ -16,7 +16,7 @@ test("EQ の低シェルフが書き出しに効く", async ({ page }) => {
 
   await page.getByRole("button", { name: /のエフェクト$/ }).click();
   await expect(page.getByTestId("fxpanel")).toBeVisible();
-  await setRange(page, "[data-testid=fx-low]", -12);
+  await setRange(page, "[data-testid=fx-gain]", -12);
   await expect(page.getByTestId("fxpanel")).toContainText("-12 dB");
 
   const d2 = page.waitForEvent("download");
@@ -39,18 +39,18 @@ test("FX を開いたまま選択を変えると、パネルもそのトラッ�
   await heads.nth(0).getByRole("button", { name: /のエフェクト$/ }).click();
   await expect(title).toHaveText("a");
   await expect(heads.nth(0)).toHaveClass(/selected/);
-  await setRange(page, "[data-testid=fx-low]", -12);
+  await setRange(page, "[data-testid=fx-gain]", -12);
   await expect(page.getByTestId("fxpanel")).toContainText("-12 dB");
 
   /* ラックで2本目を選ぶと、パネルは2本目（EQ は素のまま）になる。 */
   await heads.nth(1).locator(".head-name").click();
   await expect(title).toHaveText("b");
-  await expect(page.getByTestId("fx-low")).toHaveValue("0");
+  await expect(page.getByTestId("fx-gain")).toHaveValue("0");
 
   /* 戻すと、さっき下げた LOW が残っている。 */
   await heads.nth(0).locator(".head-name").click();
   await expect(title).toHaveText("a");
-  await expect(page.getByTestId("fx-low")).toHaveValue("-12");
+  await expect(page.getByTestId("fx-gain")).toHaveValue("-12");
 });
 
 test("roomの末尾、バス、再読み込み後のPCMが一致する", async ({ page }) => {
@@ -196,10 +196,22 @@ test("再生中に EQ・コンプのパラメータを動かしても、ノー�
   expect(loud).toBeGreaterThan(0.05);
   const before = await counts();
 
-  /* EQ の3バンドとコンプの6つを全部動かす。数は1つも増えない。 */
-  await setRange(page, "[data-testid=fx-low]", -12);
-  await setRange(page, "[data-testid=fx-mid]", 3);
-  await setRange(page, "[data-testid=fx-high]", -4);
+  /* EQ のバンドとコンプの6つを全部動かす。数は1つも増えない。EQ は 6 バンド（#246）で、
+     周波数・Q・バンドの ON / OFF も値を書くだけ（OFF のバンドは素通しの設定にする）。 */
+  await setRange(page, "[data-testid=fx-gain]", -12);
+  await page.getByTestId("fx-band-mid1").click();
+  await setRange(page, "[data-testid=fx-gain]", 3);
+  await setRange(page, "[data-testid=fx-freq]", 600);
+  await setRange(page, "[data-testid=fx-q]", 700);
+  await page.getByTestId("fx-band-high").click();
+  await setRange(page, "[data-testid=fx-gain]", -4);
+  await page.getByTestId("fx-band-lp").click();
+  await page.getByTestId("fx-band-on").click();
+  await expect(page.getByTestId("fx-band-on")).toHaveAttribute("aria-pressed", "true");
+  await setRange(page, "[data-testid=fx-freq]", 950);
+  await page.getByTestId("fx-band-on").click();
+  await expect(page.getByTestId("fx-band-on")).toHaveAttribute("aria-pressed", "false");
+  await page.getByTestId("fx-band-low").click();
   await setRange(page, "[data-testid=fx-threshold]", -6);
   await setRange(page, "[data-testid=fx-ratio]", 2);
   await setRange(page, "[data-testid=fx-attack]", 0.02);

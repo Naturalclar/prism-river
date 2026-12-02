@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { eqFromLegacy, fxChainFromLegacy, FX_DEFAULTS } from "./fx";
 import { normalizeTimeSig } from "./grid";
 import { DEFAULT_METRONOME_VOL } from "./metronome";
 import {
@@ -43,7 +44,7 @@ const track: TrackMeta = {
   fadeOut: 0,
   fx: {
     chain: [
-      { id: "eq3", type: "eq3", on: true, params: { low: -6, mid: 2, high: 0 } },
+      { id: "eq", type: "eq", on: true, params: { ...FX_DEFAULTS.eq, hpOn: 1, hpFreq: 110, lowGain: -6, mid1Gain: 2, mid2Freq: 2990, mid2Q: 3 } },
       { id: "comp", type: "comp", on: true, params: { threshold: -30, ratio: 8, attack: 0.01, release: 0.4, knee: 30, makeup: 0 } },
     ],
   },
@@ -99,14 +100,14 @@ describe("decodeMeta", () => {
     for (const version of [2, PROJECT_VERSION]) {
       const old = { ...track, fx: legacyFx };
       const decoded = decodeMeta(JSON.stringify({ ...meta, version, tracks: [old] }));
-      expect(decoded?.tracks[0].fx).toEqual(track.fx);
+      expect(decoded?.tracks[0].fx).toEqual({ chain: fxChainFromLegacy(legacyFx) });
     }
   });
 
   it("古い形の room は配列に入らず、fx.room のまま残る", () => {
     const old = { ...track, fx: { ...legacyFx, room: 0.35 } };
     const decoded = decodeMeta(JSON.stringify({ ...meta, tracks: [old] }));
-    expect(decoded?.tracks[0].fx).toEqual({ room: 0.35, chain: track.fx.chain });
+    expect(decoded?.tracks[0].fx).toEqual({ room: 0.35, chain: fxChainFromLegacy(legacyFx) });
   });
 
   it("古い形を読んで書くと新しい形になり、もう一度読んでも同じ値（往復）", () => {
@@ -128,7 +129,7 @@ describe("decodeMeta", () => {
   /* パラメータを足した版が、足す前の保存をプロジェクトごと読めなくならないこと。 */
   it("パラメータが欠けた要素は、既定値で補って読める（知らないパラメータは落ちる）", () => {
     const chain = [
-      { id: "eq3", type: "eq3", on: true, params: { low: -6 } },
+      { id: "eq", type: "eq", on: true, params: { lowGain: -6 } },
       /* lookahead はどの版にも無いパラメータ（ここでは「知らないパラメータ」の代表）。 */
       { id: "comp", type: "comp", on: true, params: { threshold: -30, lookahead: 12 } },
     ];
@@ -136,7 +137,7 @@ describe("decodeMeta", () => {
     expect(decoded?.tracks[0].fx).toEqual({
       room: 0.1,
       chain: [
-        { id: "eq3", type: "eq3", on: true, params: { low: -6, mid: 0, high: 0 } },
+        { id: "eq", type: "eq", on: true, params: { ...FX_DEFAULTS.eq, lowGain: -6 } },
         { id: "comp", type: "comp", on: true, params: { threshold: -30, ratio: 4, attack: 0.003, release: 0.25, knee: 30, makeup: 0 } },
       ],
     });
@@ -146,7 +147,7 @@ describe("decodeMeta", () => {
     const [eq, comp] = track.fx.chain;
     const bad = (chain: unknown) => decodeMeta(JSON.stringify({ ...meta, tracks: [{ ...track, fx: { chain } }] }));
     expect(bad([{ ...eq, type: "phaser" }])).toBeNull();
-    expect(bad([{ ...eq, params: { low: 0, mid: "0", high: 0 } }])).toBeNull();
+    expect(bad([{ ...eq, params: { ...eq.params, mid2Q: "3" } }])).toBeNull();
     expect(bad([eq, { ...comp, id: eq.id }])).toBeNull();
     expect(bad([{ ...comp, on: "yes" }])).toBeNull();
     expect(bad({})).toBeNull();
@@ -374,18 +375,35 @@ describe("テイクの保存", () => {
   });
 
   /* #247 で v4 に上げた。v3（テイクあり・コンプに knee / makeup の無い）保存はそのまま読め、
-     knee / makeup は足す前と同じ音になる既定値（30 / 0）で補われる。 */
+     knee / makeup は足す前と同じ音になる既定値（30 / 0）で補われる。EQ はその頃の 3 バンド
+     （eq3）で、同じ特性の 6 バンドの EQ として読む（#246）。 */
+  const oldEq = { id: "eq3", type: "eq3", on: true, params: { low: -6, mid: 2, high: 0 } };
+  const readEq = { id: "eq3", type: "eq", on: true, params: eqFromLegacy({ low: -6, mid: 2, high: 0 }) };
+  const comp = track.fx.chain[1];
   it("v3 の保存は、テイクも含めてそのまま読め、コンプの knee / makeup は既定値で補う", () => {
-    const v3chain = track.fx.chain.map((x) => {
-      if (x.type !== "comp") return x;
-      const { knee: _knee, makeup: _makeup, ...params } = x.params;
-      return { ...x, params };
-    });
+    if (comp.type !== "comp") throw new Error("2 つ目はコンプのはず");
+    const { knee: _knee, makeup: _makeup, ...params } = comp.params;
+    const v3chain = [oldEq, { ...comp, params }];
     const v3 = { ...withTakes, version: 3, tracks: withTakes.tracks.map((t) => ({ ...t, fx: { chain: v3chain } })) };
     const decoded = decodeMeta(JSON.stringify(v3));
     expect(decoded?.version).toBe(PROJECT_VERSION);
     expect(decoded?.tracks[0].takes).toEqual(retaken.takes);
-    expect(decoded?.tracks.map((t) => t.fx.chain)).toEqual([track.fx.chain, track.fx.chain]);
+    expect(decoded?.tracks.map((t) => t.fx.chain)).toEqual([[readEq, comp], [readEq, comp]]);
+  });
+
+  /* #246 で v5 に上げた（v4 のコードは eq を知らない）。v4 の保存（3 バンドの eq3）は
+     そのまま読め、同じ特性の eq になる。 */
+  it("v4 の保存は読め、3 バンドの EQ（eq3）は同じ特性の 6 バンドの EQ として読む", () => {
+    expect(PROJECT_VERSION).toBe(5);
+    const v4 = { ...withTakes, version: 4, tracks: withTakes.tracks.map((t) => ({ ...t, fx: { room: 0.2, chain: [oldEq, comp] } })) };
+    const decoded = decodeMeta(JSON.stringify(v4));
+    expect(decoded?.version).toBe(PROJECT_VERSION);
+    expect(decoded?.tracks.map((t) => t.fx)).toEqual([
+      { room: 0.2, chain: [readEq, comp] },
+      { room: 0.2, chain: [readEq, comp] },
+    ]);
+    /* 読み替えた保存を書き直すと新しい形（eq）になり、もう一度読んでも同じ。 */
+    expect(decodeMeta(encodeMeta(decoded!))).toEqual(decoded);
   });
 
   it("使っているテイクの枠（null）がちょうど1つでなければ null", () => {

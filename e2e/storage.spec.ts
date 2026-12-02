@@ -39,7 +39,7 @@ test("プロジェクトを保存してリロード後に復元できる", async
 
   /* keep1 に EQ LOW -6dB とコンプ ON を設定（#35: fx も保存対象）。 */
   await page.getByRole("button", { name: "keep1 のエフェクト", exact: true }).click();
-  await setRange(page, "[data-testid=fx-low]", -6);
+  await setRange(page, "[data-testid=fx-gain]", -6);
   await page.getByTestId("fx-comp").click();
   await expect(page.getByTestId("fxpanel")).toContainText("-6 dB");
 
