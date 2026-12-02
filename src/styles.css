@@ -96,12 +96,15 @@ button{font:inherit; color:inherit; background:none; border:none; cursor:pointer
 .clock b{font-weight:500}
 .clock-side{display:flex; flex-direction:column; align-items:flex-start}
 .clock i{font-style:normal; color:var(--text-faint); font-size:11px; line-height:12px; white-space:nowrap}
-.tempo{display:flex; align-items:center; gap:4px; height:18px; cursor:ns-resize}
+.tempo{display:flex; align-items:center; gap:4px; height:18px}
 /* 当たり判定は 24px（#158）。レイアウト上は 18px に留めて LCD の高さを変えないよう、
    上下に 3px ずつはみ出させる（Deck のスライダーと同じやり方）。下の 3px は全長の
    行に重なるので、欄を手前に出して判定を取られないようにする。 */
 .tempo input{
   position:relative; z-index:1;
+  /* 上下ドラッグをタッチでも受ける。既定のままだとブラウザが縦スクロールとして
+     取り、pointercancel で終わる（クリップのドラッグと同じ指定）。 */
+  touch-action:none;
   width:4.2ch; height:24px; margin:-3px 0; padding:0; border:0; border-radius:3px;
   background:none; color:var(--text); font:inherit; font-size:14px; font-weight:500;
   text-align:right; cursor:ns-resize; appearance:textfield; -moz-appearance:textfield;
