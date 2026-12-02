@@ -6,10 +6,10 @@ import {
   DRUM_VOICES,
   PRESET_LABEL,
   VOICE_LABEL,
-  gridColumns,
   isUnrolled,
   patternBarsMax,
   presetIdsFor,
+  storedBars,
 } from "../lib/drums";
 import { groupStepsOf, timeSigLabel } from "../lib/grid";
 
@@ -26,7 +26,6 @@ export function DrumPanel({ snap }: { snap: Snapshot }) {
   const t = snap.tracks.find((x) => x.id === snap.drumsId);
   if (!t?.drums) return null;
   const p = t.drums;
-  const columns = gridColumns(p);
   const group = groupStepsOf(snap.timeSig);
   const presets = presetIdsFor(snap.timeSig);
   const cell = (i: number) =>
@@ -50,8 +49,7 @@ export function DrumPanel({ snap }: { snap: Snapshot }) {
         {DRUM_VOICES.map((voice) => (
           <div className="drum-row" key={voice}>
             <span className="drum-name">{VOICE_LABEL[voice]}</span>
-            {/* 出すのは鳴る小節まで。スライダーで減らして取ってある小節は出さない。 */}
-            {p.hits[voice].slice(0, columns).map((on, i) => (
+            {p.hits[voice].map((on, i) => (
               <button
                 /* 格子の位置が識別子なので index を key にしてよい（並び替わらない）。 */
                 key={i}
@@ -87,6 +85,15 @@ export function DrumPanel({ snap }: { snap: Snapshot }) {
         />
         <em>{p.bars}</em>
       </div>
+
+      {/* 小節数を減らして格子の外へ出た打点は、消さずに取ってある。見えないので、あることを伝える。 */}
+      {p.kept && (
+        <small className="drum-note" data-testid="drum-kept">
+          {storedBars(p) > p.bars
+            ? `この先 ${storedBars(p) - p.bars} 小節ぶんの打点を取ってあります（小節数を戻すと出ます。プリセット / クリアで捨てます）。`
+            : "格子の先の打点を取ってあります（減らしたときの拍子に戻して小節数を戻すと出ます。プリセット / クリアで捨てます）。"}
+        </small>
+      )}
 
       <div className="drum-presets">
         {presets.map((id) => (

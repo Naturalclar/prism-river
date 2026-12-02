@@ -380,9 +380,9 @@ describe("reshapeDrums: 拍子を変えても打点は 16 分の位置のまま�
     expect(toggleStep(waltz, "snare", 5).span).toBe(32);
   });
 
-  it("小節数を増やすと、格子の全長が中身になる。減らしても中身（span）は変えない", () => {
+  it("小節数を選び直すと、選んだ小節数ちょうどが鳴る中身になる", () => {
     const waltz = reshapeDrums(four2, 12);
-    expect(setPatternBars(waltz, 2).span).toBe(32);
+    expect(setPatternBars(waltz, 2).span).toBe(24);
     expect(setPatternBars(waltz, 4).span).toBe(48);
     expect(setPatternBars(emptyPattern(2), 3).span).toBe(48);
   });
@@ -437,22 +437,24 @@ describe("setPatternBars（#219）", () => {
     expect(setPatternBars(long, 5).bars).toBe(5);
   });
 
-  it("全小節を並べた形を縮めると、外に出た小節は鳴らないが、打点は取っておく", () => {
+  it("全小節を並べた形を縮めると、外に出た打点は鳴らず格子にも出ないが、取り置きに残る", () => {
     const full = reshapeDrums({ ...emptyPattern(2), hits: preset("four") }, 12);
     const got = setPatternBars(full, 2);
     expect(got.bars).toBe(2);
     expect(patternSteps(got)).toBe(24);
-    expect(gridColumns(got)).toBe(24);
+    expect(got.span).toBe(24);
     expect(storedBars(got)).toBe(3);
+    expect(patternBarsMax(got)).toBe(4);
     const kept = hitSteps(full);
     for (const voice of DRUM_VOICES) expect(hitSteps(got)[voice]).toEqual(kept[voice].filter((i) => i < 24));
+    for (const voice of DRUM_VOICES) expect(got.hits[voice].length === 12 || got.hits[voice].length === 24).toBe(true);
+    expect(got.kept).toMatchObject({ from: 24, span: 32 });
     expect(expandPattern(got, 120).every((h) => h.atSec < 3)).toBe(true);
-    /* 行はそのまま。戻すと元のパターンそのもの。 */
-    expect(got.hits).toEqual(full.hits);
+    /* 戻すと元のパターンそのもの。 */
     expect(setPatternBars(got, 3)).toEqual(full);
   });
 
-  it("スライダーを 1 つずつ下げて戻しても、拍子を戻しても、打点は 1 つも欠けない", () => {
+  it("スライダーを 1 つずつ下げて戻すと、打点は 1 つも欠けずに戻る", () => {
     /* 4/4 の 4 小節 → 3/4 の 6 小節。5 へ下げ、6 へ戻す。 */
     const src: DrumPattern = { ...emptyPattern(4), hits: preset("eight") };
     const six = reshapeDrums(src, 12);
@@ -461,14 +463,45 @@ describe("setPatternBars（#219）", () => {
     /* 上限は縮まない（戻せる）。 */
     expect(patternBarsMax(five)).toBe(6);
     expect(setPatternBars(five, 6)).toEqual(six);
-    /* 下げたまま 4/4 へ戻しても、60〜63 ステップ目の打点が残っている。 */
-    expect(reshapeDrums(five, 16)).toEqual(src);
     /* 1 まで下げてから戻しても同じ。 */
     let p = six;
     for (const bars of [5, 4, 3, 2, 1, 2, 3, 4, 5, 6]) p = setPatternBars(p, bars);
     expect(p).toEqual(six);
-    expect(reshapeDrums(setPatternBars(six, 1), 16).bars).toBe(1);
-    expect(hitSteps(setPatternBars(reshapeDrums(setPatternBars(six, 1), 16), 4))).toEqual(hitSteps(src));
+    expect(reshapeDrums(p, 16)).toEqual(src);
+  });
+
+  it("取り置きは拍子を変えても鳴らない。格子が伸びた分は空のまま（R1）", () => {
+    /* 4/4 の 4 小節の四つ打ち → 3/4（6 小節）→ 3 小節に減らす（36 ステップ・4.5 秒）。 */
+    const src: DrumPattern = { ...emptyPattern(4), hits: preset("four") };
+    const three = setPatternBars(reshapeDrums(src, 12), 3);
+    const heard = hitSteps(three);
+    expect(Math.max(...heard.kick)).toBeLessThan(36);
+    /* 4/4 に戻すと 3 小節（48 ステップ）。36〜47 は空で、キック 36 / 40 / 44 は出てこない。 */
+    const back = reshapeDrums(three, 16);
+    expect(back.bars).toBe(3);
+    expect(hitSteps(back)).toEqual(heard);
+    /* 何度行き来しても伸びていかない。 */
+    let p = back;
+    for (const per of [12, 16, 12, 14, 16, 12]) p = reshapeDrums(p, per);
+    expect(p).toEqual(three);
+    expect(reshapeDrums(p, 16)).toEqual(back);
+    /* スライダーで戻したときだけ出てくる。全部戻すと元のパターン。 */
+    expect(reshapeDrums(setPatternBars(p, 6), 16)).toEqual(src);
+    expect(hitSteps(setPatternBars(back, 4)).kick).toEqual(hitSteps(src).kick);
+  });
+
+  it("1 小節を繰り返す形でも、4 小節を超えていれば減らした後に戻せる（R3）", () => {
+    /* 4/4 の 4 小節の四つ打ちは、2/4 では 8 小節の繰り返し。 */
+    const src: DrumPattern = { ...emptyPattern(4), hits: preset("four") };
+    const eight = reshapeDrums(src, 8);
+    expect(eight.bars).toBe(8);
+    expect(isUnrolled(eight)).toBe(false);
+    const seven = setPatternBars(eight, 7);
+    expect(patternBarsMax(seven)).toBe(8);
+    expect(setPatternBars(seven, 8)).toEqual(eight);
+    expect(reshapeDrums(setPatternBars(seven, 8), 16)).toEqual(src);
+    /* 4 小節以下のふつうの繰り返しでは、取り置きを作らない（回数が変わるだけ）。 */
+    expect(setPatternBars(emptyPattern(4), 2).kept).toBeUndefined();
   });
 
   it("組み直した後の長さを、組み直さずに先読みできる", () => {
@@ -481,7 +514,7 @@ describe("setPatternBars（#219）", () => {
     }
   });
 
-  it("取っておいた小節があるあいだの編集でも、行は切らない。プリセットを当てたら捨てる", () => {
+  it("取り置きがあるあいだの編集でも、取り置きは減らない。プリセットを当てたら捨てる", () => {
     const six = reshapeDrums({ ...emptyPattern(4), hits: preset("eight") }, 12);
     const five = toggleStep(setPatternBars(six, 5), "kick", 1);
     expect(storedBars(five)).toBe(6);
@@ -489,8 +522,16 @@ describe("setPatternBars（#219）", () => {
     /* 出ていない列は押せない。 */
     expect(toggleStep(setPatternBars(six, 5), "kick", 60)).toEqual(setPatternBars(six, 5));
     const beat = applyPreset(setPatternBars(six, 5), "eight", SIG_34);
+    expect(beat.kept).toBeUndefined();
     expect(storedBars(beat)).toBe(5);
     expect(patternBarsMax(beat)).toBe(5);
+    /* 取り置きは保存で往復する。形の合わない取り置きは、取り置きだけを捨てて読む。 */
+    const saved = setPatternBars(six, 5);
+    expect(decodeDrumPattern(encodeDrumPattern(saved))).toEqual(saved);
+    const broken = JSON.parse(encodeDrumPattern(saved));
+    broken.kept.hits.kick = [true];
+    const { kept: _kept, ...plain } = saved;
+    expect(decodeDrumPattern(JSON.stringify(broken))).toEqual(plain);
   });
 
   it("全小節を並べた形を増やすと、頭から繰り返して埋める", () => {
@@ -531,13 +572,10 @@ describe("decodeDrumPattern と拍子（#219）", () => {
     expect(decodeDrumPattern(JSON.stringify({ ...waltz, span: 25 }))?.span).toBe(31);
   });
 
-  it("全小節を並べた格子では、小節数は行が持っている小節数まで。少ないのは減らして取ってある状態", () => {
+  it("全小節を並べた格子では、行の長さが小節数を決める", () => {
     const full = reshapeDrums({ ...emptyPattern(2), hits: preset("four") }, 12);
+    expect(decodeDrumPattern(JSON.stringify({ ...full, bars: 1 }))?.bars).toBe(3);
     expect(decodeDrumPattern(JSON.stringify({ ...full, bars: 99 }))?.bars).toBe(3);
-    const shrunk = setPatternBars(full, 1);
-    const read = decodeDrumPattern(encodeDrumPattern(shrunk));
-    expect(read).toEqual(shrunk);
-    expect(read && setPatternBars(read, 3)).toEqual(full);
   });
 
   it("行の長さが小節の整数倍でない・行ごとに違う・stepsPerBar が変な保存は null", () => {

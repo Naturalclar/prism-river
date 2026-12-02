@@ -14,6 +14,7 @@ import {
   rollSteps,
   setRollBars,
   soundingLen,
+  storedRollBars,
   toMidiSong,
   toggleNote,
   toggleRollNote,
@@ -280,19 +281,17 @@ describe("reshapeRoll: 拍子を変えてもノートは 16 分の位置のま�
     /* 消しても縮めない。span の内側の編集では変わらない。 */
     expect(toggleRollNote(more, 33, 72, 2).span).toBe(35);
     expect(toggleRollNote(waltz, 4, 72, 2).span).toBe(32);
-    /* 小節数を増やすと格子の全長が中身になる。減らしても中身（span）は変えない。 */
-    expect(setRollBars(waltz, 2).span).toBe(32);
+    /* 小節数を選び直すと、選んだ小節数ちょうどが鳴る中身になる。 */
+    expect(setRollBars(waltz, 2).span).toBe(24);
     expect(setRollBars(waltz, 4).span).toBe(48);
   });
 
   it("span は保存で往復する。無い・格子と合わない保存は、格子の全長として読む", () => {
     const waltz = reshapeRoll(src, 12);
     expect(decodeRoll(encodeRoll(waltz))).toEqual(waltz);
-    for (const span of [0, 24, 30.5, "32", null, undefined, 99_999]) {
+    for (const span of [0, 24, 37, 30.5, "32", null, undefined, 99_999]) {
       expect(decodeRoll(JSON.stringify({ ...waltz, span }))?.span, String(span)).toBe(36);
     }
-    /* 格子より長い span は「小節数を減らして取ってある」状態として通す。 */
-    expect(decodeRoll(JSON.stringify({ ...waltz, span: 40 }))?.span).toBe(40);
     /* 音の頭が span より先にあれば、そこまで広げて読む（最後の音の頭は 32 ステップ目）。 */
     expect(decodeRoll(JSON.stringify({ ...waltz, span: 26 }))?.span).toBe(32);
   });
@@ -316,21 +315,24 @@ describe("setRollBars（#219）", () => {
     ],
   };
 
-  it("縮めると外に出た音は鳴らないが、消さずに取っておく。戻せば音も戻る", () => {
+  it("縮めると外に出た音は鳴らず格子にも出ないが、取り置きに残る。戻せば音も戻る", () => {
     const one = setRollBars(p, 1);
     expect(rollSteps(one)).toBe(12);
+    expect(one.span).toBe(12);
     /* 鳴るのは格子の中だけ。格子をまたぐ音は右端で切れる。 */
     expect(toMidiSong(one, 120).notes.map((n) => [n.startSec, n.durSec])).toEqual([[1.25, 0.25]]);
     expect(toMidiSong(one, 120).durationSec).toBe(1.5);
-    expect(one.notes).toEqual(p.notes);
+    expect(one.notes).toEqual([{ step: 10, midi: 60, len: 4 }]);
+    expect(one.kept).toEqual({ from: 12, span: 24, notes: [{ step: 12, midi: 62, len: 1 }] });
     /* 上限は縮まない（戻せる）。戻すと元のロールそのもの。 */
+    expect(storedRollBars(one)).toBe(2);
     expect(rollBarsMax(one)).toBe(4);
     expect(setRollBars(one, 2)).toEqual(p);
     expect(setRollBars(p, 4).notes).toEqual(p.notes);
     expect(setRollBars(p, 2)).toBe(p);
   });
 
-  it("拍子の変更で 4 小節を超えたロールも、1 つ下げて戻せる。下げたまま拍子を戻しても欠けない", () => {
+  it("拍子の変更で 4 小節を超えたロールも、1 つ下げて戻せる。取り置きは保存でも残る", () => {
     const src = { ...emptyRoll(4), notes: [{ step: 63, midi: 60, len: 1 }] };
     const six = reshapeRoll(src, 12);
     const five = setRollBars(six, 5);
@@ -338,19 +340,52 @@ describe("setRollBars（#219）", () => {
     expect(rollBarsMax(five)).toBe(6);
     expect(toMidiSong(five, 120).notes).toEqual([]);
     expect(setRollBars(five, 6)).toEqual(six);
-    expect(reshapeRoll(five, 16)).toEqual(src);
-    /* 保存しても取ってある音は残る。 */
+    expect(reshapeRoll(setRollBars(five, 6), 16)).toEqual(src);
     expect(decodeRoll(encodeRoll(five))).toEqual(five);
+    /* 形の合わない取り置きは、取り置きだけを捨てて読む。 */
+    const { kept: _kept, ...plain } = five;
+    expect(decodeRoll(JSON.stringify({ ...five, kept: { from: 60, span: 10, notes: [] } }))).toEqual(plain);
+    expect(decodeRoll(JSON.stringify({ ...five, kept: "x" }))).toEqual(plain);
   });
 
-  it("取ってある分より先へ増やすと、選んだ小節数が新しい長さになる。クリアは取ってある分も捨てる", () => {
+  it("取り置きは拍子を変えても鳴らない。格子が伸びた分は空のまま（R1）", () => {
+    /* 4/4 の 4 小節、音は 0・33・40 ステップ目。2 小節に減らす（4 秒）。 */
+    const src = { ...emptyRoll(4), notes: [0, 33, 40].map((step) => ({ step, midi: 60, len: 1 })) };
+    const two = setRollBars(src, 2);
+    expect(two.notes.map((n) => n.step)).toEqual([0]);
+    /* 3/4 では 3 小節（36 ステップ）。33 ステップ目は格子の中だが、取り置きなので鳴らない。 */
+    const waltz = reshapeRoll(two, 12);
+    expect(waltz.bars).toBe(3);
+    expect(toMidiSong(waltz, 120).notes.map((n) => n.startSec)).toEqual([0]);
+    /* 4/4 に戻すと元の 2 小節。何度行き来しても伸びていかない。 */
+    let q = waltz;
+    for (const per of [16, 12, 14, 16, 12, 16]) q = reshapeRoll(q, per);
+    expect(q).toEqual(two);
+    /* スライダーで戻したときだけ出てくる。 */
+    expect(setRollBars(q, 4)).toEqual(src);
+    expect(setRollBars(waltz, 4).notes.map((n) => n.step)).toEqual([0, 33, 40]);
+  });
+
+  it("格子の端の近くに長い音を置いても、取り置きの同じ音程の音は消えない（R4）", () => {
+    const src = { ...emptyRoll(2), notes: [{ step: 18, midi: 60, len: 2 }] };
+    const one = setRollBars(src, 1);
+    /* 15 列目から長さ 8（格子の外の 18 ステップ目と重なる長さ）。 */
+    const placed = toggleRollNote(one, 14, 60, 8);
+    expect(placed.kept?.notes).toEqual([{ step: 18, midi: 60, len: 2 }]);
+    expect(setRollBars(placed, 2).notes).toEqual([
+      { step: 14, midi: 60, len: 8 },
+      { step: 18, midi: 60, len: 2 },
+    ]);
+  });
+
+  it("取り置きより先へ増やすと、選んだ小節数が新しい長さになる。クリアは取り置きも捨てる", () => {
     const one = setRollBars(p, 1);
-    expect(one.span).toBe(24);
     expect(setRollBars(one, 3).span).toBe(36);
+    expect(setRollBars(one, 3).kept).toBeUndefined();
     const cleared = clearRollNotes(one);
     expect(cleared.notes).toEqual([]);
-    expect(cleared.span).toBe(12);
-    expect(rollBarsMax(cleared)).toBe(4);
+    expect(cleared.kept).toBeUndefined();
+    expect(setRollBars(cleared, 2).notes).toEqual([]);
     /* 伸びた格子（span が格子より短い）をクリアしても、伸びた分は中身に数えない。 */
     const waltz = reshapeRoll({ ...emptyRoll(1), notes: [{ step: 3, midi: 60, len: 1 }] }, 12);
     expect(clearRollNotes(waltz).span).toBe(16);

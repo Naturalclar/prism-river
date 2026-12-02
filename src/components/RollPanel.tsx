@@ -9,6 +9,7 @@ import {
   rollBarsMax,
   rollSteps,
   soundingLen,
+  storedRollBars,
   NOTE_LENGTHS,
   OCTAVE_MAX,
   OCTAVE_MIN,
@@ -136,6 +137,15 @@ export function RollPanel({ snap }: { snap: Snapshot }) {
           />
           <em>{p.bars}</em>
         </div>
+
+        {/* 小節数を減らして格子の外へ出た音は、消さずに取ってある。見えないので、あることを伝える。 */}
+        {p.kept && (
+          <small className="drum-note" data-testid="roll-kept">
+            {storedRollBars(p) > p.bars
+              ? `この先 ${storedRollBars(p) - p.bars} 小節ぶんの音を取ってあります（小節数を戻すと出ます。クリアで捨てます）。`
+              : "格子の先の音を取ってあります（減らしたときの拍子に戻して小節数を戻すと出ます。クリアで捨てます）。"}
+          </small>
+        )}
 
         <div className="head-pot">
           <span>オクターブ</span>
