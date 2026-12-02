@@ -59,8 +59,7 @@ export function startTrackDrag(e: ReactPointerEvent<HTMLElement>, id: string): v
     const from = heads.indexOf(head);
     if (from < 0) {
       /* つかんでいたトラックが消えた。 */
-      target = null;
-      mark(null, null);
+      finish(false);
       return;
     }
     /* 列はレーンと一緒に縦スクロールする（#149）ので、スクロール量を足して中身の座標にする。 */
@@ -78,11 +77,17 @@ export function startTrackDrag(e: ReactPointerEvent<HTMLElement>, id: string): v
     else mark(heads[heads.length - 1], "after");
   };
 
+  let done = false;
   const finish = (commit: boolean) => {
+    /* up は grip と window の両方から来るので、片付けは 1 回だけ。 */
+    if (done) return;
+    done = true;
     grip.removeEventListener("pointermove", move);
     grip.removeEventListener("pointerup", up);
     grip.removeEventListener("pointercancel", cancel);
     grip.removeEventListener("lostpointercapture", cancel);
+    removeEventListener("pointerup", up, true);
+    removeEventListener("pointercancel", cancel, true);
     removeEventListener("keydown", key, true);
     if (grip.hasPointerCapture(pointerId)) grip.releasePointerCapture(pointerId);
     mark(null, null);
@@ -96,14 +101,23 @@ export function startTrackDrag(e: ReactPointerEvent<HTMLElement>, id: string): v
     if (commit && target !== null) engine.moveTrack(id, target);
   };
   const up = (ev: PointerEvent) => {
-    if (ev.pointerId === pointerId) finish(true);
+    if (ev.pointerId === pointerId) finish(head.isConnected);
   };
   const cancel = (ev: PointerEvent) => {
     if (ev.pointerId === pointerId) finish(false);
   };
-  /* Escape でやめる。ドラッグ中だけ横取りし、他のキー（Space の再生など）はそのまま通す。 */
+  /* Escape でやめる。ドラッグ中だけ横取りし、他のキー（Space の再生など）はそのまま通す。
+     そのキーでつかんでいるトラックが消えたら（ドラッグ中の Delete）、その場で片付ける——
+     消えた要素には pointerup も lostpointercapture も届かず、線と、このキーの横取りが
+     残ってしまう。消えるのはキーの処理と再レンダーの後なので、次のタスクで見る。 */
   const key = (ev: KeyboardEvent) => {
-    if (ev.key !== "Escape" || !dragging) return;
+    if (ev.key !== "Escape") {
+      setTimeout(() => {
+        if (!head.isConnected) finish(false);
+      }, 0);
+      return;
+    }
+    if (!dragging) return;
     ev.preventDefault();
     ev.stopPropagation();
     finish(false);
@@ -115,5 +129,9 @@ export function startTrackDrag(e: ReactPointerEvent<HTMLElement>, id: string): v
   grip.addEventListener("pointerup", up);
   grip.addEventListener("pointercancel", cancel);
   grip.addEventListener("lostpointercapture", cancel);
+  /* つかみ所ごと消えたとき（上の key 参照）は、指を離したことが grip に届かない。
+     window でも聴いておき、どの終わり方でも必ず片付ける。 */
+  addEventListener("pointerup", up, true);
+  addEventListener("pointercancel", cancel, true);
   addEventListener("keydown", key, true);
 }

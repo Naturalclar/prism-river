@@ -76,6 +76,7 @@ test("3 本目のヘッダを 1 本目の上へドラッグすると、ヘッダ
   await expect.poll(() => names(page)).toEqual(["ordC", "ordA", "ordB"]);
   expect(await laneNames(page)).toEqual(["ordC", "ordA", "ordB"]);
   await expect(page.locator("[data-drop], [data-dragging]")).toHaveCount(0);
+  await expect(page.getByTestId("log")).toContainText("ordC を 1 番目へ移動しました（全 3 本）。");
   /* 色はトラックに付いたまま動く（順番で塗り直さない）。 */
   expect(await colors(page)).toEqual(before);
   /* 並べ替えただけでは選択は変わらない（離したときの click を選択に回さない）。 */
@@ -106,6 +107,34 @@ test("3 本目のヘッダを 1 本目の上へドラッグすると、ヘッダ
   /* つかみ所を動かさずに押しただけなら、ヘッダの空いた所と同じく選択になる。 */
   await grip(page, "ordB").click();
   await expect(heads(page).nth(1)).toHaveClass(/selected/);
+});
+
+test("ドラッグ中につかんでいるトラックが消えても、線もキーの横取りも残らない", async ({ page }) => {
+  await load3(page);
+  await heads(page).nth(2).locator(".head-name").click();
+  await dragTo(page, "ordC", "ordA", 10);
+  await expect(heads(page).nth(0)).toHaveAttribute("data-drop", "before");
+
+  /* 離さずに Delete。つかんでいた行ごと消えるので、その場で片付く。 */
+  await page.keyboard.press("Delete");
+  await expect(heads(page)).toHaveCount(2);
+  await expect(page.locator("[data-drop], [data-dragging]")).toHaveCount(0);
+  await page.mouse.up();
+  await expect(page.locator("[data-drop], [data-dragging]")).toHaveCount(0);
+  expect(await names(page)).toEqual(["ordA", "ordB"]);
+
+  /* Escape の横取りが残っていない: Deck のメニューが 1 回目の Escape で閉じる。 */
+  await page.getByTestId("menu-add").click();
+  await expect(page.getByRole("menu")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("menu")).toHaveCount(0);
+
+  /* 戻したトラックは元の位置にあり、ふつうに並べ替えられる。 */
+  await page.keyboard.press("Control+z");
+  await expect.poll(() => names(page)).toEqual(["ordA", "ordB", "ordC"]);
+  await dragTo(page, "ordC", "ordA", 10);
+  await page.mouse.up();
+  await expect.poll(() => names(page)).toEqual(["ordC", "ordA", "ordB"]);
 });
 
 test("つかみ所は名前・ボタン・スライダーの当たり判定に重ならない", async ({ page }) => {
@@ -173,6 +202,29 @@ test("Alt+↑ / Alt+↓ で選択中のトラックが 1 つずつ動き、端�
   /* 末尾でもそれ以上動かない。 */
   await page.keyboard.press("Alt+ArrowDown");
   expect(await names(page)).toEqual(["ordA", "ordB", "ordC"]);
+
+  /* 結果はログ（role="status"）に出る。フォーカスが動かないので、読み上げはこれが頼り。 */
+  const status = page.getByTestId("log");
+  await expect(status).toHaveAttribute("role", "status");
+  await heads(page).nth(2).locator(".head-name").focus();
+  await page.keyboard.press("Alt+ArrowUp");
+  await expect(status).toContainText("ordC を 2 番目へ移動しました（全 3 本）。");
+  await page.keyboard.press("Alt+ArrowDown");
+  await expect(status).toContainText("ordC を 3 番目へ移動しました（全 3 本）。");
+  /* 端で動かなかったことも伝える。 */
+  await page.keyboard.press("Alt+ArrowDown");
+  await expect(status).toContainText("ordC はいちばん下です。");
+  expect(await names(page)).toEqual(["ordA", "ordB", "ordC"]);
+
+  /* Deck のメニューボタンにフォーカスがあるとき、矢印はメニューのもの。Alt+↑ でメニューは
+     開くが、トラックは動かない（1 回のキーで 2 つ起きない）。 */
+  await page.getByTestId("menu-add").focus();
+  await page.keyboard.press("Alt+ArrowUp");
+  await expect(page.getByRole("menu")).toBeVisible();
+  expect(await names(page)).toEqual(["ordA", "ordB", "ordC"]);
+  await expect(status).toContainText("ordC はいちばん下です。");
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("menu")).toHaveCount(0);
 
   /* スライダーにフォーカスがあっても並べ替えになり、スライダーの値は動かない。 */
   const vol = await page.getByLabel("ordC の音量").inputValue();
@@ -273,13 +325,16 @@ test("並べ替えの前後で、書き出した WAV が一致する（16bit の
   expect(after.byteLength).toBe(before.byteLength);
   /* ヘッダ（長さ・チャンネル数・サンプルレート）は完全に同じ。 */
   expect(after.subarray(0, 44).equals(before.subarray(0, 44))).toBe(true);
-  /* サンプルは 16bit の 1 段（±1）まで許す。ミックスは float32 の足し算で、足す順が変わると
-     最下位ビットが変わりうる——ブラウザが入力を足す順はこちらから決められず、手元の Chrome では
-     バイト単位で一致したが、CI の Chromium では一致しなかった。16bit へ丸める境目をまたいだ
-     サンプルだけが 1 段ずれる。トラックの取り違え・設定の付け替えなら桁違いにずれるので、
-     「順番が音に影響しない」はこの幅で見分けられる。 */
+  /* サンプルは 16bit の 1 段（±1）まで許す。バイト単位の一致は、並べ替えと関係なく成り立たない:
+     同じミックスを並べ替えずに 2 回書き出しても、数十サンプルが ±1 違うことがある（PR #264 の
+     レビューでの実測: 約 27 万サンプル中 12〜54 個＝0.02%）。3 本以上が同じノードに合流すると、
+     float32 で足す順がレンダーごとに変わり、16bit へ丸める境目にいたサンプルだけが 1 段動く。
+     並べ替えた順番でも差は同じ形だった。トラックの取り違え・設定の付け替えなら桁違いにずれる
+     （音量 0.5 → 0.51 で最大差 205）ので、「順番が音に影響しない」はこの幅で見分けられる。 */
   const diff = wavDiff(before, after);
   expect(diff.max, JSON.stringify(diff)).toBeLessThanOrEqual(1);
+  /* 違うサンプルはごく一部（実測 0.02%）。全体が 1 段ずれるような壊れ方はここで落とす。 */
+  expect(diff.differing / diff.samples, JSON.stringify(diff)).toBeLessThan(0.01);
   /* 念のため、無音どうしを比べていないことも見る。 */
   expect(diff.peak).toBeGreaterThan(1000);
 });
@@ -339,7 +394,7 @@ test("トラックを削除 → 別のトラックを並べ替え → 「元に�
   const undo = page.getByRole("button", { name: "delB の削除を元に戻す" });
   await expect(undo).toBeVisible();
 
-  /* 残りを並べ替える。ドラッグでもキーでも、「元に戻す」は消えない（ログに書かない操作）。 */
+  /* 残りを並べ替える。ドラッグでもキーでも、「元に戻す」は消えない（通知は取り消しを終えない report()）。 */
   await dragTo(page, "delD", "delA", 10);
   await page.mouse.up();
   await expect.poll(() => names(page)).toEqual(["delD", "delA", "delC"]);
@@ -348,7 +403,9 @@ test("トラックを削除 → 別のトラックを並べ替え → 「元に�
   await page.keyboard.press("Alt+ArrowUp");
   await expect.poll(() => names(page)).toEqual(["delD", "delC", "delA"]);
   await expect(undo).toBeVisible();
-  await expect(page.getByTestId("log")).toContainText("delB を削除しました");
+  /* ログの文は移動の通知に替わるが、削除の通知はボタンの脇に残る（#192）。 */
+  await expect(page.getByTestId("log")).toContainText("delC を 2 番目へ移動しました");
+  await expect(page.getByTestId("log-undo-note")).toHaveText("delB を削除しました。");
 
   /* 戻すと、消したときの番号（上から 2 本目）へ、設定も色もそのまま入る。
      並べ替えた 3 本の順番は崩れない。 */

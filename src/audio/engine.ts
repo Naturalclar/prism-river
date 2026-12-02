@@ -921,8 +921,10 @@ export class Engine {
    * レンダー結果は今のミックスのまま使える（float32 の足し算は足す順で最下位ビットが
    * 変わりうるが、16bit にして 1 段以内——e2e/reorder.spec.ts で見ている）。
    *
-   * ログには何も書かない。音量やパンと同じく「ログに書かない操作」なので、直前の
-   * 削除の「元に戻す」も終わらせない（消した後で残りを並べ替えても戻せる）。
+   * 結果は `report()` でログ（`role="status"`）に出す。フォーカスは動かしたトラックに
+   * 残り、並びを読み上げる手段がほかに無いので、文が無いとスクリーンリーダーには
+   * 動いたかどうかが伝わらない。`say()` にしないのは、直前の削除の「元に戻す」を
+   * 終わらせないため（消した後で残りを並べ替えても戻せる。Issue の確認方法）。
    * 録音先（`recLane`）・選択・開いているパネルは id で持っているので順番に依らない。
    * 削除の取り消しが覚えているのは番号（`trash.index`）で、戻すときは並べ替えた後の
    * 並びのその番号へ入る。
@@ -931,16 +933,24 @@ export class Engine {
     const from = this.tracks.findIndex((t) => t.id === id);
     const next = moveItem(this.tracks, from, toIndex);
     if (next === this.tracks) return false;
+    const t = this.tracks[from];
     this.tracks = [...next];
-    this.emit();
+    /* 画面の更新は report() の中の emit() に任せる。 */
+    this.report(`${t.name} を ${this.tracks.indexOf(t) + 1} 番目へ移動しました（全 ${this.tracks.length} 本）。`);
     this.notifyProjectChanged();
     return true;
   }
 
-  /** 1 つ上（-1）/ 下（+1）へ。端ではそれ以上動かない。右クリックメニューから。 */
+  /**
+   * 1 つ上（-1）/ 下（+1）へ。端ではそれ以上動かず、動かなかったこともログで伝える
+   * （押したのに何も読まれないと、効かなかったのか端なのかが分からない）。
+   */
   nudgeTrack(id: string, by: -1 | 1): boolean {
     const from = this.tracks.findIndex((t) => t.id === id);
-    return from >= 0 && this.moveTrack(id, from + by);
+    if (from < 0) return false;
+    if (this.moveTrack(id, from + by)) return true;
+    this.report(`${this.tracks[from].name} は${by < 0 ? "いちばん上" : "いちばん下"}です。`);
+    return false;
   }
 
   /** Alt+↑ / Alt+↓ から。選択が無ければ何もしない。 */

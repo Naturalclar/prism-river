@@ -305,8 +305,11 @@ export default function App() {
       }
       /* Alt+↑ / Alt+↓ で選択中トラックを 1 つ上 / 下へ（#254）。端ではそれ以上動かない。
          他の修飾キーつきは横取りしない。スライダーにフォーカスがあっても並べ替えを優先し
-         （ownsKeys は range を素通しにしない）、Alt+矢印で値が動かないよう止める。 */
+         （ownsKeys は range を素通しにしない）、Alt+矢印で値が動かないよう止める。
+         メニューを開くボタン（aria-haspopup。Deck のメニューは ↑↓ で開く）にフォーカスが
+         あるときは、矢印はそのボタンのもの——並べ替えると 1 回のキーで 2 つ起きる。 */
       if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
+        if (e.target instanceof Element && e.target.closest("[aria-haspopup]")) return;
         if (engine.getSnapshot().tracks.some((t) => t.selected)) {
           e.preventDefault();
           engine.nudgeSelected(e.key === "ArrowUp" ? -1 : 1);
