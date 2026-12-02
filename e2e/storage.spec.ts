@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { closeMenu, expect, load, makeTone, menu, openMenu, savedProject, setRange, setTempo, test, type Page } from "./helpers";
+import { closeMenu, expect, load, makeTone, menu, openMenu, savedProject, setGain, setRange, setTempo, test, type Page } from "./helpers";
 
 /** プロジェクトのローカル保存・復元・削除（#18）と、自動保存・自動復元（#80）。 */
 
@@ -19,13 +19,9 @@ async function waitAutoSaved(page: Page) {
 test("プロジェクトを保存してリロード後に復元できる", async ({ page }) => {
   await load(page, [makeTone("keep1.wav", 440), makeTone("keep2.wav", 330, 3)]);
 
-  /* 音量を 50 に変更（range は fill が効かないので setZoom と同じ手で入れる）。 */
-  await page.getByLabel("keep1 の音量").evaluate((el, v) => {
-    const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
-    set?.call(el, String(v));
-    el.dispatchEvent(new Event("input", { bubbles: true }));
-  }, 0.5);
-  await expect(page.getByTestId("track-head").first()).toContainText("50");
+  /* 音量を 0.5 倍（-6dB）に変更（range は fill が効かないので setZoom と同じ手で入れる）。 */
+  await setGain(page, "[aria-label='keep1 の音量']", 0.5);
+  await expect(page.getByLabel("keep1 のフェーダー（dB）")).toHaveValue("-6.0 dB");
 
   /* クリップを右へ 140px（既定ズーム 70px/s で 2 秒）動かす → 全長 4 秒。 */
   const box = await page.getByTestId("clip").first().boundingBox();
@@ -54,7 +50,7 @@ test("プロジェクトを保存してリロード後に復元できる", async
   await expect(page.getByTestId("track-head")).toHaveCount(2, { timeout: 15_000 });
   await expect(page.getByTestId("log")).toContainText("前回の続きから開きました");
   await expect(page.getByTestId("track-head").first()).toContainText("keep1");
-  await expect(page.getByTestId("track-head").first()).toContainText("50");
+  await expect(page.getByLabel("keep1 のフェーダー（dB）")).toHaveValue("-6.0 dB");
   await expect(
     page.getByTestId("track-head").first().getByTestId("bus-keys"),
   ).toHaveAttribute("aria-pressed", "true");
@@ -98,15 +94,15 @@ test("保存データを消すとリロード後は素の初期状態に戻る",
 /* #80 の本体: 保存を押していなくても、リロードで作業内容が戻る。 */
 test("保存を押さなくても、編集した内容がリロード後に残る", async ({ page }) => {
   await load(page, [makeTone("auto1.wav", 440), makeTone("auto2.wav", 330, 3)]);
-  await setRange(page, "[aria-label='auto1 の音量']", 0.5);
-  await expect(page.getByTestId("track-head").first()).toContainText("50");
+  await setGain(page, "[aria-label='auto1 の音量']", 0.5);
+  await expect(page.getByLabel("auto1 のフェーダー（dB）")).toHaveValue("-6.0 dB");
   await waitAutoSaved(page);
 
   /* 「プロジェクトを保存（この端末）」は一度も押していない。 */
   await page.reload();
   await expect(page.getByTestId("track-head")).toHaveCount(2, { timeout: 15_000 });
   await expect(page.getByTestId("track-head").first()).toContainText("auto1");
-  await expect(page.getByTestId("track-head").first()).toContainText("50");
+  await expect(page.getByLabel("auto1 のフェーダー（dB）")).toHaveValue("-6.0 dB");
 });
 
 /* 生成トラック（#54 / #55）は元ファイルが手元に無いので、失うと本当に戻せない。 */
@@ -156,13 +152,13 @@ test("自動保存を切ると、編集はリロード後に残らない", async
   await openMenu(page, "プロジェクト");
   await expect(page.getByTestId("autosave")).toHaveAttribute("aria-checked", "false");
   await closeMenu(page);
-  await setRange(page, "[aria-label='off の音量']", 0.5);
-  await expect(page.getByTestId("track-head").first()).toContainText("50");
+  await setGain(page, "[aria-label='off の音量']", 0.5);
+  await expect(page.getByLabel("off のフェーダー（dB）")).toHaveValue("-6.0 dB");
 
   /* 切ったあとの編集は書かれない（切る前の状態のまま戻る）。 */
   await page.reload();
   await expect(page.getByTestId("track-head")).toHaveCount(1, { timeout: 15_000 });
-  await expect(page.getByTestId("track-head").first()).toContainText("85");
+  await expect(page.getByLabel("off のフェーダー（dB）")).toHaveValue("-1.4 dB");
   /* 設定自体もリロードをまたいで残る。 */
   await openMenu(page, "プロジェクト");
   await expect(page.getByTestId("autosave")).toHaveAttribute("aria-checked", "false");
@@ -248,11 +244,12 @@ test("復元中にリロード・デコード失敗があっても元の保存�
   await menu(page, "プロジェクト", "前回を復元");
   await expect(page.getByTestId("track-head")).toHaveCount(2);
   await expect(page.getByTestId("track-head").nth(1)).toContainText("second");
-  await setRange(page, "[aria-label='first の音量']", 0.42);
+  await setGain(page, "[aria-label='first の音量']", 0.42);
   await expect.poll(saved).not.toEqual(original);
   const meta = (await saved())!;
   expect(meta.tracks).toHaveLength(2);
-  expect(meta.tracks[0].vol).toBe(0.42);
+  /* つまみの位置は刻みに丸まるので、入る倍率は 0.42 の近く（#241）。 */
+  expect(meta.tracks[0].vol).toBeCloseTo(0.42, 2);
 });
 
 test("保存が途中で失敗しても直前の2本を音声ごと復元できる", async ({ page }) => {
@@ -321,12 +318,12 @@ test("旧形式の保存を復元し、localStorageが満杯でも新形式で�
   await page.evaluate(() => {
     Storage.prototype.setItem = () => { throw new DOMException("full", "QuotaExceededError"); };
   });
-  await setRange(page, "#mVol", 0.42);
+  await setGain(page, "#mVol", 0.42);
   await save();
   await expect(page.getByTestId("log")).toContainText("プロジェクトを保存しました");
   await page.reload();
   await expect(page.getByTestId("track-head")).toHaveText([/legacy/]);
-  await expect(page.locator("#mVol")).toHaveValue("0.42");
+  await expect(page.getByTestId("master-db")).toHaveValue("-7.6 dB");
 });
 
 test("別タブが音声を入れ替えた後の自動保存でも、設定と同じ音声が残る", async ({ page, context }) => {
@@ -339,8 +336,8 @@ test("別タブが音声を入れ替えた後の自動保存でも、設定と�
     await expect(other.getByTestId("track-head")).toHaveCount(2);
     await other.getByRole("button", { name: "left を削除", exact: true }).click();
     await expect.poll(async () => (await savedProject(other))?.tracks.length).toBe(1);
-    await setRange(page, "#mVol", 0.4);
-    await expect.poll(async () => (await savedProject(page))?.masterVol).toBe(0.4);
+    await setGain(page, "#mVol", 0.4);
+    await expect.poll(async () => (await savedProject(page))?.masterVol).toBeCloseTo(0.4, 2);
     await page.reload();
     await expect(page.getByTestId("track-head")).toHaveText([/left/, /right/]);
   } finally {
@@ -363,9 +360,9 @@ test("空き容量の見積もりが音声より小さくても設定だけ手�
       return put.apply(this, args);
     };
   });
-  await setRange(page, "#mVol", 0.42);
+  await setGain(page, "#mVol", 0.42);
   await save();
-  await expect.poll(async () => (await savedProject(page))?.masterVol).toBe(0.42);
+  await expect.poll(async () => (await savedProject(page))?.masterVol).toBeCloseTo(0.42, 2);
   await page.reload();
-  await expect(page.locator("#mVol")).toHaveValue("0.42");
+  await expect(page.getByTestId("master-db")).toHaveValue("-7.6 dB");
 });

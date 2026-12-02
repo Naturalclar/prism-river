@@ -6,6 +6,7 @@ import { BusName } from "./BusName";
 import { Clock } from "./Clock";
 import { DeckMenu } from "./DeckMenu";
 import { BusMeter, MasterMeter } from "./LevelMeter";
+import { DbField, GainSlider } from "./Fader";
 import { MetronomeKey } from "./MetronomeKey";
 
 const PLAY = "M3 2l11 6-11 6z";
@@ -140,17 +141,12 @@ export function Deck({
 
       <Clock bpm={snap.bpm} tempo={snap.tempoMap} sig={snap.timeSig} display={snap.timeDisplay} tempoLocked={snap.tempoLocked} />
 
-      <div className="pot">
+      {/* dB の数字はラベル「Master」の下の段に置く（#241）。横に並べると Deck が伸びて 1 段に
+          収まらず、メーター（#242）の上はピークの数字で埋まっている。 */}
+      <div className="pot master-pot">
         <label htmlFor="mVol">Master</label>
-        <input
-          type="range"
-          id="mVol"
-          min={0}
-          max={1.4}
-          step={0.01}
-          value={snap.masterVol}
-          onChange={(e) => engine.setMaster(e.currentTarget.valueAsNumber)}
-        />
+        <DbField gain={snap.masterVol} label="Master のフェーダー（dB）" testId="master-db" onChange={(v) => engine.setMaster(v)} />
+        <GainSlider id="mVol" gain={snap.masterVol} label="Master の音量" onChange={(v) => engine.setMaster(v)} />
         <MasterMeter />
       </div>
 
@@ -166,15 +162,20 @@ export function Deck({
             </div>
             {/* バスの出口（busGain の後ろ）のレベル（#242）。名前とフェーダーの間の隙間に重ねる。 */}
             <BusMeter bus={b} />
-            <input
-              type="range"
+            <GainSlider
               id={`busvol-${b}`}
-              min={0}
-              max={1.4}
-              step={0.01}
-              value={snap.busVol[b]}
-              aria-label={`${snap.busNames[b]} の音量`}
-              onChange={(e) => engine.setBusVol(b, e.currentTarget.valueAsNumber)}
+              gain={snap.busVol[b]}
+              label={`${snap.busNames[b]} の音量`}
+              onChange={(v) => engine.setBusVol(b, v)}
+            />
+            {/* dB の数字は、フェーダーに触れている間（ホバー・フォーカス）だけフェーダーの下に出す（#241）。
+                常に出すと 1 本あたり 40px ほど Deck が伸び、1280〜1500 幅で 1 段に収まらない（#195）。 */}
+            <DbField
+              className="busdb"
+              gain={snap.busVol[b]}
+              label={`${snap.busNames[b]} のフェーダー（dB）`}
+              testId={`busdb-${b}`}
+              onChange={(v) => engine.setBusVol(b, v)}
             />
           </div>
         ))}

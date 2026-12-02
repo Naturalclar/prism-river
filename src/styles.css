@@ -275,6 +275,14 @@ input[type=range]::-moz-range-thumb{
 .meter .lm-read{width:100%}
 .meter .lm-read::before{top:-4px; bottom:-14px}
 .meter .lm{pointer-events:none}
+/* マスターの dB の数字（#241）はラベル「Master」の下の段。ラベル・数字の列の右に、フェーダーと
+   メーターが 2 段ぶんの高さで並ぶ。列の幅はラベルとほぼ同じ（48px）なので Deck は伸びない。
+   数字の箱（24px）は負のマージンで 14px に詰め、ラベル 16px ＋ 数字 14px で Deck の 38px に収める。 */
+.master-pot{display:grid; grid-template-columns:auto auto auto; grid-template-rows:auto auto; column-gap:8px; align-items:center}
+.master-pot > label{grid-column:1; grid-row:1; align-self:end}
+.master-pot > .db{grid-column:1; grid-row:2; align-self:start; margin-block:-5px; width:48px; text-align:left; padding-left:0}
+.master-pot > input[type=range]{grid-column:2; grid-row:1 / 3}
+.master-pot > .meter{grid-column:3; grid-row:1 / 3}
 /* バス: 名前（上の段）とフェーダーの間の隙間（#195 の 10px）に重ねる。押せない（リセットはマスターと一緒）。 */
 .buspot{position:relative}
 .lm-bus{position:absolute; left:0; right:0; top:18px; pointer-events:none}
@@ -565,6 +573,17 @@ input.head-name-edit{
    箱の上端（24−5）がちょうど接する——どちらの判定も削られない。 */
 .pot.buses{gap:8px}
 .buspot{display:flex; flex-direction:column; align-items:flex-start; gap:10px}
+/* バスの dB の数字（#241）。フェーダーに触れている間（ホバー・フォーカス）だけ、フェーダーの
+   真下に重ねて出す。流れの外に置くので Deck の幅は変わらない（常に横へ並べると 1 本 40px ほど
+   伸び、1280〜1500 幅で 2 段に折り返す）。箱の上端はフェーダーの箱の下端に付け、フェーダーから
+   数字へポインタを動かす間にホバーが切れないようにする。 */
+.buspot{position:relative}
+.buspot .busdb{
+  position:absolute; left:0; top:100%; z-index:30; width:56px; margin-top:5px;
+  background:var(--panel); border-color:var(--line-strong); color:var(--text-dim);
+  text-align:left; visibility:hidden;
+}
+.buspot:hover .busdb, .buspot:focus-within .busdb{visibility:visible}
 /* バス名の文字は --text、バス色は名前の前の小さな丸で示す（#156）。バス色（HUE）はダーク用の明るい色で、
    ライトテーマの地の上で文字色にすると 2.8〜3.0:1 しかない。 */
 .busname-row{position:relative; display:flex; align-items:center; gap:3px; height:14px}
@@ -604,6 +623,18 @@ button.busname:hover, button.busname:focus-visible{text-decoration-style:solid; 
    入るので避けた。そのぶん PAN のスライダーが 40px 短くなる。 */
 .head .lm-track{position:absolute; right:2px; top:4px; bottom:5px; width:6px; pointer-events:none}
 .head-pot .lm-read{width:36px; margin-left:-2px}
+/* フェーダーの dB の数字（#241）。押すと打てる欄（テンポと同じ作法）。ふだんは枠のない
+   数字に見せ、ホバー・フォーカスで枠を出す。箱の高さは当たり判定の 24px（#158）。
+   幅は「-12.5 dB」が収まる幅で、数字は等幅（値が変わるたびに字の幅で揺れないように）。 */
+/* .head-pot input の伸び縮みより強くする（数字の欄は縮めない）。 */
+.db, .head-pot .db{
+  box-sizing:border-box; flex:0 0 auto; width:50px; height:24px; margin:0; padding:0 2px;
+  border:1px solid transparent; border-radius:3px; background:transparent;
+  font:inherit; font-size:11px; line-height:22px; font-variant-numeric:tabular-nums;
+  color:var(--text-faint); text-align:right; cursor:text;
+}
+.db:hover{border-color:var(--line-strong)}
+.db:focus{border-color:var(--accent); background:var(--lane); color:var(--text); outline:none}
 
 /* lane */
 .lane{

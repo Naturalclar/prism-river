@@ -1,4 +1,4 @@
-import { expect, load, makeTone, menu, menuItem, savedProject, setRange, test, type Page } from "./helpers";
+import { expect, load, makeTone, menu, menuItem, savedProject, setGain, test, type Page } from "./helpers";
 import { putCopy } from "./fixture";
 
 /**
@@ -70,8 +70,8 @@ test("「プロジェクトを読み込む」は .prism だけを受け、書き
   await expect(page.getByTestId("project-picker")).toHaveAttribute("accept", ".prism");
 
   await load(page, [makeTone("np4.wav", 440), makeTone("np5.wav", 330, 3)]);
-  await setRange(page, '[aria-label="np4 の音量"]', 0.5);
-  await expect(page.getByTestId("track-head").first()).toContainText("50");
+  await setGain(page, '[aria-label="np4 の音量"]', 0.5);
+  await expect(page.getByLabel("np4 のフェーダー（dB）")).toHaveValue("-6.0 dB");
   const prism = await exportPrism(page, "newproject.prism");
 
   page.once("dialog", (d) => void d.accept());
@@ -83,6 +83,6 @@ test("「プロジェクトを読み込む」は .prism だけを受け、書き
   await expect(page.getByTestId("track-head")).toHaveCount(2, { timeout: 10_000 });
   await expect(page.getByTestId("log")).toContainText("newproject.prism を開きました");
   await expect(page.getByTestId("track-head").first()).toContainText("np4");
-  await expect(page.getByTestId("track-head").first()).toContainText("50");
+  await expect(page.getByLabel("np4 のフェーダー（dB）")).toHaveValue("-6.0 dB");
   await expect(page.locator(".clock i")).toHaveText("/ 00:03.00");
 });

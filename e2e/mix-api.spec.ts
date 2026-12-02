@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
-import { expect, failNextRender, load, makeTone, menu, savedProject, setRange, setTempo, stallRenders, test } from "./helpers";
+import { expect, failNextRender, load, makeTone, menu, savedProject, setGain, setTempo, stallRenders, test } from "./helpers";
 
 test("ブラウザAPIから2案を試聴し、採用・Undo・旧案の拒否を確認する", async ({ page }) => {
   await load(page, [makeTone("vocal.wav", 330, 3), makeTone("backing.wav", 550, 3)]);
@@ -64,12 +64,12 @@ test("ブラウザAPIから2案を試聴し、採用・Undo・旧案の拒否を
   expect(createHash("sha256").update(readFileSync(file!)).digest("hex")).toBe(plans.digest);
   await page.evaluate(() => window.prismRiver.undo());
   expect((await page.evaluate(() => window.prismRiver.inspect())).tracks).toEqual(original.tracks);
-  await setRange(page, "#mVol", 0.42);
+  await setGain(page, "#mVol", 0.42);
   const stale = await page.evaluate(ref => {
     try { window.prismRiver.apply(ref); } catch (e) { return (e as { code: string }).code; }
   }, plans.wet);
   expect(stale).toBe("stale_revision");
-  await expect.poll(async () => (await savedProject(page))?.masterVol).toBe(0.42);
+  await expect.poll(async () => (await savedProject(page))?.masterVol).toBeCloseTo(0.42, 2);
   await page.reload();
   await expect(page.getByTestId("track-head")).toHaveCount(2);
   expect((await page.evaluate(() => window.prismRiver.inspect())).tracks).toEqual(original.tracks);

@@ -1,7 +1,7 @@
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, load, makeTone, menu, savedProject, setRange, setTempo, test, type Page } from "./helpers";
+import { expect, load, makeTone, menu, savedProject, setGain, setRange, setTempo, test, type Page } from "./helpers";
 import { makeGarbage, putCopy } from "./fixture";
 import { buildZip, readZip } from "../src/lib/zip";
 
@@ -35,8 +35,8 @@ async function wipeAndReload(page: Page) {
 
 test("書き出した .prism を読み込むとトラックと設定が戻り、書き出しも通る", async ({ page }) => {
   await load(page, [makeTone("pf1.wav", 440), makeTone("pf2.wav", 330, 3)]);
-  await setRange(page, '[aria-label="pf1 の音量"]', 0.5);
-  await expect(page.getByTestId("track-head").first()).toContainText("50");
+  await setGain(page, '[aria-label="pf1 の音量"]', 0.5);
+  await expect(page.getByLabel("pf1 のフェーダー（dB）")).toHaveValue("-6.0 dB");
   await page.getByTestId("track-head").nth(1).getByTestId("bus-strings").click();
 
   await page.getByRole("button", { name: /pf1 のエフェクト$/ }).click();
@@ -53,7 +53,7 @@ test("書き出した .prism を読み込むとトラックと設定が戻り、
   await expect(page.getByTestId("track-head")).toHaveCount(2, { timeout: 10_000 });
   await expect(page.getByTestId("log")).toContainText("roundtrip.prism を開きました");
   await expect(page.getByTestId("track-head").first()).toContainText("pf1");
-  await expect(page.getByTestId("track-head").first()).toContainText("50");
+  await expect(page.getByLabel("pf1 のフェーダー（dB）")).toHaveValue("-6.0 dB");
   await expect(page.getByTestId("track-head").nth(1)).toContainText("pf2");
   await expect(
     page.getByTestId("track-head").nth(1).getByTestId("bus-strings"),

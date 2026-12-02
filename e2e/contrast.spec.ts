@@ -17,6 +17,9 @@ const TARGETS = [
   ".head:not(.selected) .head-pot span", // VOL / PAN（非選択）
   ".head:not(.selected) .head-pot em",
   ".lm-read", // メーターの数字（#242。トラックヘッダと Deck のマスター）
+  ".head.selected .head-pot .db", // フェーダーの dB（#241。押すと打てる欄）
+  ".head:not(.selected) .head-pot .db",
+  ".deck .master-pot .db", // マスターの dB（#241）
   '.head .tog:not([aria-pressed="true"])', // S / M / FX / 移調（非選択時）
   '.head .bus-seg:not([aria-pressed="true"])',
   ".rack-top", // Tracks
@@ -96,7 +99,9 @@ function collect(page: Page, sels: string[] = TARGETS) {
     for (const sel of targets) {
       for (const el of Array.from(document.querySelectorAll(sel))) {
         const r = el.getBoundingClientRect();
-        if (!r.width || !r.height || !el.textContent?.trim()) continue;
+        /* 入力欄（フェーダーの dB・#241）の文字は textContent ではなく value。 */
+        const text = (el instanceof HTMLInputElement ? el.value : el.textContent)?.trim();
+        if (!r.width || !r.height || !text) continue;
         const layers: string[] = [];
         for (let e: Element | null = el; e; e = e.parentElement) {
           const bg = getComputedStyle(e).backgroundColor;
@@ -106,7 +111,7 @@ function collect(page: Page, sels: string[] = TARGETS) {
           if (bg.startsWith("rgb(")) break;
         }
         const cs = getComputedStyle(el);
-        rows.push({ sel, text: el.textContent.trim().slice(0, 16), fontPx: parseFloat(cs.fontSize), color: cs.color, layers });
+        rows.push({ sel, text: text.slice(0, 16), fontPx: parseFloat(cs.fontSize), color: cs.color, layers });
       }
     }
     return rows;

@@ -84,7 +84,8 @@ test("roomの末尾、バス、再読み込み後のPCMが一致する", async (
   expect(wavWindowPeak(wet, 1.11, 1.2)).toBeGreaterThan(1);
   await setRange(page, "#busvol-strings", 0);
   expect(wavWindowPeak(await mix(), 0, 1.5)).toBe(0);
-  await setRange(page, "#busvol-strings", 1);
+  /* ちょうど 0dB（倍率 1）に戻す。スライダーの右端は +6dB（#241）なので、値 1 を入れると戻らない。 */
+  await page.locator("#busvol-strings").dblclick();
   await expect.poll(async () => (await savedProject(page))?.tracks[0]?.fx.room).toBe(1);
   await page.reload();
   await fx.click();

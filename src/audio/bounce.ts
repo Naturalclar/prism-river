@@ -45,29 +45,30 @@ export async function renderMix(
     const clipAt = t.offset - origin;
     const skip = Math.max(0, -clipAt);
     if (skip >= eff || (preview && t.offset >= dur)) continue;
+    /* 並びはリアルタイム側（`Engine.push` / `wireFx` / `syncRoom`）と同じ
+       `source → fade → FX の配列 → 音量（g）→ pan`（#241）。FX の入口は、フェードがあれば
+       フェードのノード、無ければ音源そのもの（オフラインは 1 回きりなので常設の入口は要らない）。 */
     const g = off.createGain();
     const p = off.createStereoPanner();
     const s = off.createBufferSource();
     g.gain.value = t.vol;
     p.pan.value = t.panv;
     s.buffer = t.buf;
+    let head: AudioNode = s;
     if (t.fadeIn > 0 || t.fadeOut > 0) {
       const f = off.createGain();
       scheduleFades(f.gain, clipAt, eff, t.fadeIn, t.fadeOut);
       s.connect(f);
-      f.connect(g);
-    } else {
-      s.connect(g);
+      head = f;
     }
     /* エフェクトはプレーンなデータからオフライン側のノードを組み直す。組み方は
        リアルタイムと同じ関数（#260）。素通しの要素（EQ 全バンド 0dB・コンプ OFF）は
        挟まれず、A/B 比較の「FX なし」側は空の配列を渡して直結にする。
-       #241 でフェーダーを FX の後ろへ移すときは、入力（g）・出力（p）に加えて、すぐ下の
-       Room の戻し先（p）も音量ノードへ移す。入力・出力だけ差し替えると Room が
-       フェーダーを通らなくなる（リアルタイム側は `Engine.wireFx` / `syncRoom`）。 */
+       Room は配列の末尾から取って音量ノードへ戻す（ポストフェーダー。フェーダーで残響も下がる）。 */
     const bypass = preview?.bypass === t.id;
-    const wire = insertFxChain(off, g, p, bypass ? [] : t.fx.chain);
-    if (!bypass && t.fx.room > 0) connectRoom(off, wire.tail, p, t.fx.room);
+    const wire = insertFxChain(off, head, g, bypass ? [] : t.fx.chain);
+    if (!bypass && t.fx.room > 0) connectRoom(off, wire.tail, g, t.fx.room);
+    g.connect(p);
     p.connect(t.bus ? busG[t.bus] : mg);
     s.start(Math.max(0, clipAt), t.trimStart + skip, eff - skip);
   }

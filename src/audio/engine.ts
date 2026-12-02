@@ -121,6 +121,7 @@ import {
 } from "../lib/takes";
 import type { MeterLevel } from "../lib/meter";
 import { clamp } from "../lib/time";
+import { clampGain } from "../lib/gain";
 import { MIN_CLIP, keepTrimOnResize, retimeTrim, trimEndTo, trimStartTo } from "../lib/trim";
 import { encodeWav } from "../lib/wav";
 import { deliverBlob, deliverWav, recordToWebm, renderMix, webmSupported } from "./bounce";
@@ -1122,14 +1123,18 @@ export class Engine {
 
   private push(name: string, srcName: string, srcBytes: Blob, buf: AudioBuffer, ms: number): Track {
     const ctx = this.audio();
+    const fxIn = ctx.createGain();
     const gain = ctx.createGain();
     const pan = ctx.createStereoPanner();
-    /* エフェクトは gain と pan の間に、配列（fx.chain）の並びで挟む（#260）。
+    /* 並びは `src → fade → fxIn → FX の配列 → gain（音量）→ pan`（#241）。フェーダーを FX の
+       後ろに置くので、コンプの掛かり方はフェーダーで変わらない。エフェクトは常設の入口
+       fxIn と gain の間に、配列（fx.chain）の並びで挟む（#260）。
        ON の要素は素通しの設定でも常設（ゲイン 0dB の棚/ピークは素通しなので、
        未使用でも音は変わらない）。OFF の要素（既定ではコンプ）は線ごと外れている。 */
     const fx = defaultFx();
     const fxUnits: Track["fxUnits"] = new Map();
-    const fxWire = insertFxChain(ctx, gain, pan, fx.chain, { units: fxUnits, keepFlat: true });
+    const fxWire = insertFxChain(ctx, fxIn, gain, fx.chain, { units: fxUnits, keepFlat: true });
+    gain.connect(pan);
     if (this.master) pan.connect(this.master);
     const t: Track = {
       id: `t${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`,
@@ -1144,6 +1149,7 @@ export class Engine {
       /* 等倍のうちは同じ実体。ストレッチをかけたときだけ2本になる（#25）。 */
       rawBuf: buf,
       stretch: null,
+      fxIn,
       gain,
       pan,
       src: null,
@@ -1403,6 +1409,7 @@ export class Engine {
     /* detach で外した配線を push() と同じ形に繋ぎ直す。
        ノード（EQ・コンプ）は fxUnits に残っているので、それを使い回す。 */
     this.wireFx(t);
+    t.gain.connect(t.pan);
     this.routeTrack(t);
     /* 消している間に返ってきたストレッチの結果は捨てられている。まだ計算中の
        ものが戻したあとに返っても被せないよう、世代を進めておく。 */
@@ -1443,6 +1450,7 @@ export class Engine {
     try {
       t.fxWire?.disconnect();
       t.fxWire = null;
+      t.fxIn.disconnect();
       t.gain.disconnect();
       t.pan.disconnect();
     } catch {
@@ -2149,7 +2157,8 @@ export class Engine {
       /* ストレッチはトリムより先にかける（#25）。保存されているトリム・フェードは
          ストレッチ後の秒数なので、順序を逆にすると二重に伸縮する。 */
       if (stretched) this.putStretched(t, stretched.buf, stretch, false);
-      t.vol = clamp(m.vol, 0, 1.4);
+      /* 上限は +6dB（#241）。前の上限 1.4 までで保存した値はそのまま読める。 */
+      t.vol = clampGain(m.vol);
       t.panv = clamp(m.panv, -1, 1);
       t.pan.pan.value = t.panv;
       t.mute = m.mute;
@@ -2181,13 +2190,13 @@ export class Engine {
     this.nextHue = this.tracks.length;
     for (const b of BUS_IDS) {
       /* バス導入前の保存には busVol が無い。その場合は素通し（1.0）。 */
-      this.busVol[b] = clamp(meta.busVol?.[b] ?? 1, 0, 1.4);
+      this.busVol[b] = clampGain(meta.busVol?.[b] ?? 1);
       if (this.busGain) this.busGain[b].gain.value = this.busVol[b];
       /* 改名（#209）より前の保存には busNames が無い。その場合は既定名。 */
       this.busNames[b] = normalizeBusName(meta.busNames?.[b] ?? "", b);
     }
     this.projectGen++;
-    this.masterVol = clamp(meta.masterVol, 0, 1.4);
+    this.masterVol = clampGain(meta.masterVol);
     if (this.master) this.master.gain.value = this.masterVol;
     this.pxPerSec = clamp(meta.pxPerSec, 8, 400);
     this.tempo = restoredTempo;
@@ -3950,9 +3959,11 @@ export class Engine {
     } else if (t.roomSend) {
       t.roomSend.gain.value = t.fx.room;
     } else {
-      /* 取り出し口は FX の配列の末尾、戻し先は pan。#241 で配列の出力を音量ノードに
-         変えるときは、戻し先も同じノードに揃える（`wireFx` の申し送りを参照）。 */
-      t.roomSend = connectRoom(this.audio(), t.fxWire?.tail ?? t.gain, t.pan, t.fx.room);
+      /* 取り出し口は FX の配列の末尾、戻し先は音量ノード（gain）。Room の枝もフェーダーを
+         通る（ポストフェーダー・#241）——フェーダーを下げると残響も一緒に下がる。#250 で
+         Room を寄せる先の Send A もポストフェーダーなので、それとそろえてある。
+         戻し先を pan にすると、フェーダーを絞っても残響だけが残る。 */
+      t.roomSend = connectRoom(this.audio(), t.fxWire?.tail ?? t.fxIn, t.gain, t.fx.room);
     }
   }
 
@@ -3964,23 +3975,18 @@ export class Engine {
   }
 
   /**
-   * gain と pan の間に fx.chain を張る（張ってあれば張り直す）。組み方は
-   * 書き出しと同じ `insertFxChain`。
+   * 常設の入口 fxIn と音量 gain の間に fx.chain を張る（張ってあれば張り直す）。組み方は
+   * 書き出しと同じ `insertFxChain`。並びは `src → fade → fxIn → FX の配列 → gain → pan`
+   * （#241。フェーダーは FX の後ろ）。gain → pan は常設で、ここでは触らない。
    *
-   * #241（フェーダーを FX の後ろへ: `source → fade → FX の配列 → 音量 → pan`）への
-   * 申し送り。ここと `bounce.ts` の入力・出力ノードを差し替えるだけでは足りない:
-   * - **FX の入力にする常設ノードが要る。** 今の入力は常設の `t.gain`（音量）だが、
-   *   その前にあるのは再生のたびに作られるノード（`t.src` / `t.fade`）だけ。配列の
-   *   入口になる常設ノードを 1 つ足し、再生ごとのノードはそこへ繋ぐ
-   * - **Room の戻し先も移す。** `syncRoom` は配列の末尾から取って `t.pan` へ戻している。
-   *   出力を音量ノードに変えたら、Room の戻し先も音量ノードにしないと、Room だけが
-   *   フェーダーを通らなくなる（`bounce.ts` も同じ）
-   * - ミュート / ソロは `t.gain` を 0 にして実現している（`balance`）。`syncRoom` の
-   *   「音量 0 なら Room を外す」もそれに依っている
+   * - fxIn は倍率 1 のまま動かさない。再生ごとに作るノード（`t.src` / `t.fade`）はここへ繋ぐ
+   * - Room（`syncRoom`）は配列の末尾から取って gain へ戻す（ポストフェーダー）。`bounce.ts` も同じ
+   * - ミュート / ソロは `t.gain` を 0 にして実現している（`balance`）。Room の枝も gain を
+   *   通るので一緒に黙るが、`syncRoom` は「音量 0 なら Room を外す」で畳み込みも止める
    */
   private wireFx(t: Track): void {
     t.fxWire?.disconnect();
-    t.fxWire = insertFxChain(this.audio(), t.gain, t.pan, t.fx.chain, { units: t.fxUnits, keepFlat: true });
+    t.fxWire = insertFxChain(this.audio(), t.fxIn, t.gain, t.fx.chain, { units: t.fxUnits, keepFlat: true });
   }
 
   /** 配列の形が変わった（ON / OFF・追加・削除・並べ替え）ときの繋ぎ直し。 */
@@ -4417,15 +4423,15 @@ export class Engine {
       if (local >= eff) continue;
       const s = ctx.createBufferSource();
       s.buffer = t.buf;
-      /* フェードは音量ミキサー（t.gain）とは別の GainNode に張る。 */
+      /* フェードは音量ミキサー（t.gain）とは別の GainNode に張り、FX の入口（t.fxIn）へ繋ぐ。 */
       if (t.fadeIn > 0 || t.fadeOut > 0) {
         const f = ctx.createGain();
         scheduleFades(f.gain, at - local, eff, t.fadeIn, t.fadeOut);
         s.connect(f);
-        f.connect(t.gain);
+        f.connect(t.fxIn);
         t.fade = f;
       } else {
-        s.connect(t.gain);
+        s.connect(t.fxIn);
       }
       /* トリムは非破壊なので、start の第2・第3引数でバッファ内の範囲を切る。 */
       if (local >= 0) s.start(at, t.trimStart + local, eff - local);

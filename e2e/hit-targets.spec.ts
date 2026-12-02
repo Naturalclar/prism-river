@@ -184,6 +184,7 @@ for (const width of [1440, 390]) {
        狭い画面では下のヘッダが画面外なので、1 本ずつ縦に送ってから測る。 */
     const buttons: Hit[] = [];
     const sliders: Hit[] = [];
+    const dbs: Hit[] = [];
     for (let i = 0; i < 3; i++) {
       /* 送る→測るを 1 本ずつ順に行う。 */
       // oxlint-disable-next-line no-await-in-loop
@@ -201,15 +202,22 @@ for (const width of [1440, 390]) {
       buttons.push(...(await measureHits(head.locator("button:not(.head-name)"))));
       // oxlint-disable-next-line no-await-in-loop
       sliders.push(...(await measureHits(head.locator('input[type="range"]'))));
+      /* VOL の dB の数字（#241）。押すと dB を打てる欄。 */
+      // oxlint-disable-next-line no-await-in-loop
+      dbs.push(...(await measureHits(head.locator(".db"))));
     }
     /* 3 本 ×（✕ S M FX 移調 ＋ バス 3 ＋ メーターの数字＝#242）＋ D ＋ R。 */
     expect(buttons).toHaveLength(3 * 9 + 2);
     expectAtLeast(buttons, 24);
     expect(sliders).toHaveLength(6);
     expectAtLeast(sliders, 24);
+    expect(dbs).toHaveLength(3);
+    expectAtLeast(dbs, 24);
     await page.locator(".reel").evaluate((el) => (el.scrollTop = 0));
     /* 上段のマスター音量などのスライダー。 */
     expectAtLeast(await measureHits(page.locator('.deck input[type="range"]')), 24);
+    /* マスターの dB の数字（#241。メーターの上の段）。 */
+    expectAtLeast(await measureHits(page.getByTestId("master-db")), 24);
     /* Deck のバス名（押すと改名・#209）。フェーダーの上の段にあり、判定どうしが接している。 */
     const busNames = await measureHits(page.locator(".deck .busname"));
     expect(busNames).toHaveLength(3);

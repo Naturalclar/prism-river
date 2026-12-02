@@ -7,6 +7,7 @@ import { semitoneLabel } from "../lib/stretch";
 import { TrackMeter } from "./LevelMeter";
 import { TrackName } from "./TrackName";
 import { startTrackDrag } from "./trackDrag";
+import { DbField, GainSlider } from "./Fader";
 
 export function TrackHead({
   t,
@@ -198,16 +199,9 @@ export function TrackHead({
 
       <div className="head-pot">
         <span>VOL</span>
-        <input
-          type="range"
-          min={0}
-          max={1.4}
-          step={0.01}
-          value={t.vol}
-          aria-label={`${t.name} の音量`}
-          onChange={(e) => engine.setVol(t.id, e.currentTarget.valueAsNumber)}
-        />
-        <em>{Math.round(t.vol * 100)}</em>
+        {/* 音量は dB で出し、数字を押せば dB を打てる（#241）。保存は線形倍率のまま。 */}
+        <GainSlider gain={t.vol} label={`${t.name} の音量`} onChange={(v) => engine.setVol(t.id, v)} />
+        <DbField gain={t.vol} label={`${t.name} のフェーダー（dB）`} onChange={(v) => engine.setVol(t.id, v)} />
       </div>
 
       <div className="head-pot">

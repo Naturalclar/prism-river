@@ -1,5 +1,5 @@
 import type { Locator } from "@playwright/test";
-import { expect, load, makeTone, menu, openMenu, peakMeter, savedProject, setRange, setTempo, test, wavWindowPeak, type Page } from "./helpers";
+import { expect, load, makeTone, menu, openMenu, peakMeter, savedProject, setGain, setRange, setTempo, test, wavWindowPeak, type Page } from "./helpers";
 
 /**
  * #159: トラックの削除を取り消す。消した直後のログに「元に戻す」が出て、
@@ -15,7 +15,7 @@ test("✕ で消したトラックを「元に戻す」と Ctrl+Z で同じ位�
   await load(page, [makeTone("undoA.wav", 440), makeTone("undoB.wav", 550, 4), makeTone("undoC.wav", 660)]);
 
   /* 真ん中のトラックに設定を載せる: 音量・パン・バス・ソロ・トリム・EQ。 */
-  await setRange(page, '[aria-label="undoB の音量"]', 0.5);
+  await setGain(page, '[aria-label="undoB の音量"]', 0.5);
   await setRange(page, '[aria-label="undoB のパン"]', 0.4);
   await page.getByRole("button", { name: "undoB を「バス 1」へ" }).click();
   await page.getByRole("button", { name: "undoB をソロ" }).click();
@@ -39,7 +39,7 @@ test("✕ で消したトラックを「元に戻す」と Ctrl+Z で同じ位�
     await expect(head(page, 0)).toContainText("undoA");
     await expect(head(page, 1)).toContainText("undoB");
     await expect(head(page, 2)).toContainText("undoC");
-    await expect(page.getByLabel("undoB の音量")).toHaveValue("0.5");
+    await expect(page.getByLabel("undoB のフェーダー（dB）")).toHaveValue("-6.0 dB");
     await expect(page.getByLabel("undoB のパン")).toHaveValue("0.4");
     await expect(page.getByRole("button", { name: "undoB を「バス 1」へ" })).toHaveAttribute("aria-pressed", "true");
     await expect(page.getByRole("button", { name: "undoB をソロ" })).toHaveAttribute("aria-pressed", "true");
@@ -87,7 +87,7 @@ test("✕ で消したトラックを「元に戻す」と Ctrl+Z で同じ位�
   await page.reload();
   await expect(heads(page)).toHaveCount(3, { timeout: 15_000 });
   await expect(head(page, 1)).toContainText("undoB");
-  await expect(page.getByLabel("undoB の音量")).toHaveValue("0.5");
+  await expect(page.getByLabel("undoB のフェーダー（dB）")).toHaveValue("-6.0 dB");
 });
 
 test("再生中に消して戻すと、コンプの配線ごと戻ってそのまま鳴り出す", async ({ page }) => {

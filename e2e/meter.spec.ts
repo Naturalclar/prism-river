@@ -1,6 +1,6 @@
 import { encodeWavBytes } from "../src/lib/wav";
 import { putBytes } from "./fixture";
-import { expect, load, makeTone, meterSwing, setRange, test, type Page } from "./helpers";
+import { expect, load, makeTone, meterSwing, setGain, test, type Page } from "./helpers";
 
 /**
  * トラック別・バス別のレベルメーター（#242）。測るのはポスト（実際に出ていく音）だけで、
@@ -92,8 +92,9 @@ test("マスターが 0dBFS を超えるとクリップの印が点き、止め�
   await expect(bars).not.toHaveAttribute("data-clip");
 
   /* トラック 1.4 × マスター 1.4 で、頭のピークは 0.7 × 1.96 ≈ +2.7dBFS。 */
-  await setRange(page, 'input[aria-label="hot の音量"]', 1.4);
-  await setRange(page, "#mVol", 1.4);
+  /* スライダーの値はつまみの位置なので、倍率で入れる（#241。右端は +6dB）。 */
+  await setGain(page, 'input[aria-label="hot の音量"]', 1.4);
+  await setGain(page, "#mVol", 1.4);
   await expect(read).toHaveAttribute("data-clip", "", { timeout: 5000 });
   await expect(bars).toHaveAttribute("data-clip", "");
   await expect(read).toHaveText(/^\+\d\.\d$/);
@@ -242,8 +243,9 @@ test("コンテキストが 96kHz でも、1 サンプルだけ 0dBFS を超え�
   await load(page, [wav]);
   await expect(page.getByTestId("probe-sr")).toContainText("96,000");
   /* モノラルの中央はパン則で −3dB。1.4 × 1.4 × 0.707 ≈ 1.39 で 0dBFS を超える。 */
-  await setRange(page, 'input[aria-label="spikes96k の音量"]', 1.4);
-  await setRange(page, "#mVol", 1.4);
+  /* スライダーの値はつまみの位置なので、倍率で入れる（#241。右端は +6dB）。 */
+  await setGain(page, 'input[aria-label="spikes96k の音量"]', 1.4);
+  await setGain(page, "#mVol", 1.4);
 
   /* マスターの L の帯に「いま超えている」（.over）が付いた回数を数える。 */
   await page.evaluate(() => {

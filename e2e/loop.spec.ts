@@ -1,7 +1,7 @@
 import { encodeWavBytes } from "../src/lib/wav";
 import { readFileSync } from "node:fs";
 import type { Page } from "@playwright/test";
-import { captureSpeakers, capturedSamples, closeMenu, expect, load, makeTone, menu, openMenu, savedProject, setRange, test } from "./helpers";
+import { captureSpeakers, capturedSamples, closeMenu, expect, load, makeTone, menu, openMenu, savedProject, setGain, setRange, test } from "./helpers";
 
 /** ループする範囲の指定（#88）。ルーラーの横ドラッグで区間を決める。 */
 
@@ -180,7 +180,7 @@ test("FX比較は同時刻に始まる2音を同音量で切り替え、保存�
   await page.getByTestId("picker").setInputFiles({ name: "level.wav", mimeType: "audio/wav", buffer: Buffer.from(bytes) });
   await page.getByRole("button", { name: /のエフェクト$/ }).click();
   await expect(page.getByRole("button", { name: /A.B比較には/ })).toBeDisabled();
-  await setRange(page, "#mVol", 0.4);
+  await setGain(page, "#mVol", 0.4);
   await setRange(page, "[data-testid=fx-low]", 12);
   await dragRuler(page, 1, 3);
   const downloadMix = async () => {

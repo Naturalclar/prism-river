@@ -9,6 +9,7 @@ import {
   menu,
   menuItem,
   openMenu,
+  setGain,
   setRange,
   setTempo,
   stallRenders,
@@ -87,7 +88,7 @@ test("編集するとレンダー結果は捨てられ、表示だけの変更�
   await openMenu(page, "書き出し");
   await expect(audition).toBeEnabled({ timeout: 15_000 });
   await second;
-  await setRange(page, "#mVol", 0.4);
+  await setGain(page, "#mVol", 0.4);
   await expect(audition).toBeDisabled();
 });
 
