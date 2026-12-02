@@ -22,7 +22,9 @@ const PX_PER_BPM = 3;
  * - クリックして数字を打ち、Enter か欄の外を押すと確定。Escape で取り消し
  * - フォーカス中は ↑↓ で ±1（Shift で ±10）。小数のテンポからは隣の整数へ
  *
- * - TAP を拍に合わせて 4 回以上叩く（`T` キーでも）と、その間隔から決まる（#217）
+ * - TAP を拍に合わせて 4 回以上叩く（`T` キーでも）と、その間隔から決まる（#217）。
+ *   叩いている間は 1 回目から TAP が点灯する（#235。見込みが出る 4 回目より前にも、
+ *   叩けていることが分かるように）
  *
  * 小数（92.5 など）も打てる。ドラッグと ↑↓、タップは整数刻み。
  *
@@ -74,6 +76,8 @@ export function Tempo({ bpm, tempo, locked }: { bpm: number; tempo: TempoMap; lo
 
   /* 叩いている途中の見込み（まだ Engine に入っていない）。表示だけの値。 */
   const tapped = useSyncExternalStore(tapper.subscribe, tapper.getEstimate);
+  /* 叩いている途中か（1 回目から。見込みはまだ出ていなくてもよい）。TAP の点灯に使う。 */
+  const tapping = useSyncExternalStore(tapper.subscribe, tapper.getTapping);
 
   const committed = fmt(multi ? engine.bpmAtPlayhead() : bpm);
   const shown = tapped === null ? committed : String(tapped);
@@ -240,6 +244,9 @@ export function Tempo({ bpm, tempo, locked }: { bpm: number; tempo: TempoMap; lo
         data-testid="tap"
         aria-label="タップテンポ"
         disabled={locked}
+        /* 叩いている途中の印（#235）。色を変えるだけで大きさは変えない（Deck の幅が詰まって
+           いるので、回数の表示などは足さない）。 */
+        data-tapping={tapping ? "" : undefined}
         title={locked ? LOCKED_TITLE : "拍に合わせて 4 回以上叩くとテンポになる（T キーでも）"}
         /* ポインタは押した瞬間に数える（click は離したときで、拍から遅れる）。キーボードや
            支援技術からの click（detail が 0）は、対になる pointerdown が無いのでそこで数える。 */
