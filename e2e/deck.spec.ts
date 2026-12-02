@@ -28,8 +28,9 @@ async function expectOneRow(page: Page) {
 /*
  * 右端の余り（.spacer の幅）の下限（#205）。#195 では E2E が代替フォントで描いていて、余りが
  * 手元と CI で 40px 近く違ったため下限を置けなかった。今は E2E のフォントを e2e/fonts/ に固定
- * したので、余りは手元でも CI でも同じ値になる（書き出し中で 1280: 115px / 1366: 104px /
- * 1440: 114px）。高さだけだと「あと数 px で折り返す」状態を素通りするので、余りで守る。
+ * したので、余りの差は 10px ほどに縮んだ（書き出し中で 1280 / 1366 / 1440 が 手元 115 / 104 / 114px、
+ * CI 104 / 93 / 105px）。残りの差はフォントではなく、CI の Chromium が字の送りを整数 px に丸める
+ * ことによる（Plex Mono 23px の「00:03.00」が手元 110.4px、CI 112px）。CI の方が狭く出る。
  * 下限の 24px は、テストの字形（Noto Sans JP・Symbols 2）と本番の端末のフォント（Mac の
  * Hiragino など）の差の分の、2文字ぶんほどの逃げ。
  */
@@ -53,14 +54,6 @@ test("書き出し中でも 1280 / 1366 / 1440 で Deck の右端に余りが残
       label.data = before;
       return result;
     });
-    console.log(`SLACK-PROBE ${width} ${spacer}`);
-    // oxlint-disable-next-line no-await-in-loop
-    if (width === 1280) console.log("SLACK-PROBE", JSON.stringify(await page.evaluate(() => {
-      const kids = [...document.querySelectorAll(".deck > *")].map((e) => `${e.className}:${e.getBoundingClientRect().width.toFixed(3)}`);
-      // oxlint-disable-next-line consistent-function-scoping
-      const m = (font: string, t: string) => { const s = document.createElement("span"); s.style.cssText = `position:absolute;white-space:nowrap;font:${font}`; s.textContent = t; document.body.append(s); const w = s.getBoundingClientRect().width; s.remove(); return `${font}|${t}=${w}`; };
-      return [kids, m('500 14px "IBM Plex Sans"', "書き出し中"), m('500 14px "IBM Plex Sans"', "Prism River FX"), m('500 14px "IBM Plex Sans"', "あいうえおかきくけこ"), m('500 14px "IBM Plex Sans"', "▾▾▾▾"), m('400 23px "IBM Plex Mono"', "00:03.00"), m('600 11px "IBM Plex Sans"', "バス 1"), m("13px sans-serif", "abc"), m("400 14px system-ui", "MASTER")];
-    })));
     expect(height, `${width}px の Deck の高さ`).toBeLessThan(80);
     expect(spacer, `${width}px の右端の余り`).toBeGreaterThanOrEqual(SLACK);
   }

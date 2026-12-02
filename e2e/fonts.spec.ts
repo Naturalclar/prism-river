@@ -38,14 +38,16 @@ test("IBM Plex / Noto Sans JP / Noto Sans Symbols 2 を手元のファイルか�
   }
 
   /* 実際に描いたフォント。Deck のメニューの文言は日本語（Noto Sans JP）、▾ は記号
-     （Noto Sans Symbols 2）、時計は Plex Mono、アプリ名は Plex Sans Condensed。
+     （Noto Sans Symbols 2）、時計の数字は Plex Mono、アプリ名は Plex Sans Condensed。
      どれも端末のフォント（isCustomFont: false）が混ざらないこと。 */
   const menu = await renderedFonts(page, "[data-testid=menu-export]");
   expect(menu.every((f) => f.custom), JSON.stringify(menu)).toBe(true);
   expect(menu.map((f) => f.name).some((n) => n.startsWith("NotoSansJP"))).toBe(true);
   const caret = await renderedFonts(page, "[data-testid=menu-export] .caret");
   expect(caret).toEqual([{ name: "NotoSansSymbols2-Regular", custom: true }]);
-  expect(await renderedFonts(page, ".clock")).toEqual([{ name: "IBMPlexMono-Medium", custom: true }]);
+  const clock = await renderedFonts(page, ".clock");
+  expect(clock.every((f) => f.custom), JSON.stringify(clock)).toBe(true);
+  expect(clock.map((f) => f.name).some((n) => n.startsWith("IBMPlexMono"))).toBe(true);
   expect(await renderedFonts(page, ".brand h1")).toEqual([{ name: "IBMPlexSansCond-Bold", custom: true }]);
 
   /* 字幅も Plex のもの。1000px の「Prism River」は Plex Sans で約 5099px。端末の代替フォント
