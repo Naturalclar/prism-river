@@ -66,7 +66,10 @@ export class Metronome {
   sync = (): void => {
     const c = this.read();
     if (!c) {
-      this.cancel(this.last?.ctx.currentTime ?? 0);
+      /* 止まった後の 2 回目からは何もしない。まだ鳴っていない予約は 1 回目で捨ててあり、
+         残っているのは鳴り出したもの。時刻 0 で捨て直すと、それを途中で切る
+         （鳴っている途中の stop() はプチッと鳴るうえ、捨てた予約と見分けがつかない）。 */
+      if (this.last) this.cancel(this.last.ctx.currentTime);
       this.last = null;
       if (this.timer !== null) clearInterval(this.timer);
       this.timer = null;

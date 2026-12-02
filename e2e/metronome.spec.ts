@@ -15,7 +15,7 @@ import { expect, load, makeTone, menu, peakMeter, test, wavWindowPeak, type Page
    積めていれば負。正なら、そのぶん遅れて鳴っている。 */
 type Tapped = { when: number; hz: number; cancelled: boolean; late: number };
 type Played = { when: number; offset: number };
-type Tap = Window & { metroClicks: Tapped[]; metroPlays: Played[] };
+type Tap = Window & { metroClicks: Tapped[]; metroPlays: Played[]; metroCtx?: AudioContext };
 
 const HI = 1600;
 const LO = 1000;
@@ -30,6 +30,7 @@ async function tapClicks(page: Page) {
     OscillatorNode.prototype.start = function (when = 0) {
       /* ドラムや MIDI の合成は OfflineAudioContext。鳴らすほうだけ数える。 */
       if (this.context instanceof AudioContext) {
+        Object.assign(window, { metroCtx: this.context });
         const c = { when, hz: this.frequency.value, cancelled: false, late: this.context.currentTime - when };
         clicks.push(c);
         byNode.set(this, c);
@@ -432,6 +433,46 @@ test("トラックが 0 本でも、録音中はクリックが鳴る（最初�
   expect((await liveClicks(page)).length).toBe(clicks.length);
   const left = await page.getByTestId("clip").evaluate((e) => Number.parseFloat((e as HTMLElement).style.left) || 0);
   expect(left).toBe(0);
+});
+
+/* #232: 録音だけのあいだも、時計はクリックと同じ時計で進む。クリックは鳴っているのに
+   時計が 00:00.00 のままだと、何小節録ったかが見えない。 */
+test("トラックが 0 本の録音中、時計はクリックの拍と同じ所を指す", async ({ page }) => {
+  await tapClicks(page);
+  await key(page).click();
+  await page.getByRole("button", { name: "マイクから録音", exact: true }).click();
+  await expect(page.getByTestId("log")).toContainText("録音中");
+  await expect.poll(async () => (await liveClicks(page)).length, { timeout: 10_000 }).toBeGreaterThanOrEqual(5);
+
+  /* 何フレームか、時計の表示とそのときのオーディオ時計を並べて取る。 */
+  const seen = await page.evaluate(
+    () =>
+      new Promise<{ t: string; now: number }[]>((resolve) => {
+        const ctx = (window as unknown as Tap).metroCtx;
+        const clock = document.querySelector<HTMLElement>("[data-testid=clock-pos]");
+        if (!ctx || !clock) throw new Error("clock / ctx not found");
+        const out: { t: string; now: number }[] = [];
+        const step = () => {
+          out.push({ t: clock.textContent ?? "", now: ctx.currentTime });
+          if (out.length < 20) requestAnimationFrame(step);
+          else resolve(out);
+        };
+        requestAnimationFrame(step);
+      }),
+  );
+  const clicks = await liveClicks(page);
+  await page.getByRole("button", { name: "録音を停止", exact: true }).click();
+  await expect(page.getByTestId("track-head")).toHaveCount(1, { timeout: 10_000 });
+
+  /* 最初のクリックは 0 秒（1 小節目の頭）。時計がそこから数えた秒を指していれば、
+     時計の拍とクリックの拍は一致する。フレームと表示の 1/100 秒ぶんだけ許す。 */
+  const zero = clicks[0].when;
+  for (const s of seen) {
+    const [m, sec] = s.t.split(":");
+    const shown = Number(m) * 60 + Number(sec);
+    expect(shown, JSON.stringify(s)).toBeGreaterThan(1.5);
+    expect(Math.abs(shown - (s.now - zero)), JSON.stringify(s)).toBeLessThan(0.05);
+  }
 });
 
 test("録音中に再生が曲の終わりを越えても、同じ間隔のまま鳴り続ける", async ({ page }) => {

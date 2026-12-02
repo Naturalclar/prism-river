@@ -139,3 +139,22 @@ test("手で先を見ている間に一時停止しても、プレイヘッド�
   const seen = await sample(page, 500);
   expect(seen.every((s) => s.left === 3200)).toBe(true);
 });
+
+/* #232: トラックが 0 本の録音は再生ではないので、追従が止まっていた。録音だけの
+   あいだもプレイヘッドは録っている所を指し、表示範囲から出ない。 */
+test("トラックが 0 本の録音中も、プレイヘッドを追ってページ送りする", async ({ page }) => {
+  await setRange(page, "#zoom", 400);
+  await page.getByRole("button", { name: "マイクから録音", exact: true }).click();
+  await expect(page.getByTestId("log")).toContainText("録音中");
+
+  const seen = await sample(page, 5000);
+  expect(Math.max(...seen.map((s) => s.t))).toBeGreaterThan(4);
+  expectAllVisible(seen);
+  expect(seen.some((s) => s.left > 0)).toBe(true);
+
+  /* 止めると、録り始めた位置（頭）を見せに戻る。 */
+  await page.getByRole("button", { name: "録音を停止", exact: true }).click();
+  await expect(page.getByTestId("clock-pos")).toHaveText("00:00.00");
+  await expect.poll(async () => page.getByTestId("reel").evaluate((el) => el.scrollLeft)).toBe(0);
+  await expect(page.getByTestId("track-head")).toHaveCount(1, { timeout: 10_000 });
+});
