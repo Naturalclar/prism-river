@@ -1,8 +1,9 @@
 import { readFileSync } from "node:fs";
+import type { Locator } from "@playwright/test";
 import { packProject } from "../src/lib/projectfile";
 import { PROJECT_VERSION, type ProjectMeta } from "../src/lib/store";
 import { putBytes } from "./fixture";
-import { captureSpeakers, capturedSamples, expect, load, makeTone, menu, savedProject, setRange, test, wavWindowPeak, type Page } from "./helpers";
+import { captureSpeakers, capturedSamples, closeMenu, expect, load, makeTone, menu, openMenu, savedProject, setRange, test, wavWindowPeak, type Page } from "./helpers";
 import { track } from "./take-fixture";
 
 /**
@@ -220,4 +221,116 @@ test("再生でも、コンプを強く掛けたトラックのフェーダー�
   /* 実効値の総和（√Σx²）で比べる。録れた長さが多少違っても、無音の部分は足されない。 */
   expect(quiet / loud).toBeGreaterThan(0.24);
   expect(quiet / loud).toBeLessThan(0.262);
+});
+
+/* レビュー（#290）: 欄を押して何も打たずに Enter を押しても、表示用に丸めた「-1.4 dB」を
+   読み直して書かない。書くと 0.85 が 0.8511… に変わり、レンダー結果も捨てられていた。 */
+test("dB の欄を押して何も打たずに Enter を押しても、倍率は変わらない", async ({ page }) => {
+  await load(page, [makeTone("keep-db.wav", 440, 1)]);
+  await exportWav(page);
+  const audition = page.getByRole("menuitem", { name: /レンダーを試聴/ });
+  await openMenu(page, "書き出し");
+  await expect(audition).toBeEnabled();
+  await closeMenu(page);
+
+  const enterUntyped = async (field: Locator) => {
+    await field.click();
+    await page.keyboard.press("Enter");
+    await expect(field).not.toBeFocused();
+    /* 欄の外を押して出ても同じ。 */
+    await field.click();
+    await page.mouse.click(700, 600);
+    await expect(field).not.toBeFocused();
+  };
+  await enterUntyped(page.getByLabel("keep-db のフェーダー（dB）"));
+  await enterUntyped(page.getByTestId("master-db"));
+  /* 音は変わっていないので、レンダー結果は捨てられていない。 */
+  await openMenu(page, "書き出し");
+  await expect(audition).toBeEnabled();
+  await closeMenu(page);
+
+  /* 別の編集で保存させて、倍率がそのままなのを見る。 */
+  await setRange(page, "[aria-label='keep-db のパン']", 0.2);
+  await expect.poll(async () => (await savedProject(page))?.tracks[0].panv).toBe(0.2);
+  const saved = (await savedProject(page))!;
+  expect(saved.tracks[0].vol).toBe(0.85);
+  expect(saved.masterVol).toBe(0.9);
+});
+
+/* レビュー（#290）: 欄は type="text" なので日本語入力が掛かる。ON のまま「-6」と打つと「ー６」になる。 */
+test("日本語入力のまま打った dB も読め、変換を確定する Enter では確定しない", async ({ page }) => {
+  await load(page, [makeTone("ime.wav", 440, 1)]);
+  const field = page.getByLabel("ime のフェーダー（dB）");
+  await field.click();
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("Input.imeSetComposition", { text: "ー６", selectionStart: 2, selectionEnd: 2 });
+  /* 変換中の Enter（isComposing）では確定しない。欄に残り、値も変わらない。 */
+  await field.evaluate((el) =>
+    el.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", isComposing: true, bubbles: true })),
+  );
+  await expect(field).toBeFocused();
+  await cdp.send("Input.insertText", { text: "ー６" });
+  await expect(field).toHaveValue("ー６");
+  await page.keyboard.press("Enter");
+  await expect(field).toHaveValue("-6.0 dB");
+
+  /* 確定したあとの全角も読む。 */
+  await field.click();
+  await cdp.send("Input.insertText", { text: "＋１．５" });
+  await page.keyboard.press("Enter");
+  await expect(field).toHaveValue("+1.5 dB");
+});
+
+test("キーは dB で刻む: ↑↓ で 1dB、Shift で 0.1dB、PageUp / PageDown で 6dB、Home で 0dB、End で -∞", async ({ page }) => {
+  await load(page, [makeTone("keys.wav", 440, 1)]);
+  const slider = page.getByRole("slider", { name: "keys の音量" });
+  const field = page.getByLabel("keys のフェーダー（dB）");
+  await slider.focus();
+  /* 既定の -1.4dB から、格子（整数の dB）へそろえて上がる。 */
+  await page.keyboard.press("ArrowUp");
+  await expect(field).toHaveValue("-1.0 dB");
+  await page.keyboard.press("ArrowRight");
+  await expect(field).toHaveValue("0.0 dB");
+  await page.keyboard.press("Shift+ArrowDown");
+  await expect(field).toHaveValue("-0.1 dB");
+  await page.keyboard.press("ArrowLeft");
+  await expect(field).toHaveValue("-1.0 dB");
+  await page.keyboard.press("PageDown");
+  await expect(field).toHaveValue("-6.0 dB");
+  await page.keyboard.press("PageUp");
+  await page.keyboard.press("PageUp");
+  await expect(field).toHaveValue("+6.0 dB");
+  await page.keyboard.press("End");
+  await expect(field).toHaveValue("-∞");
+  /* -∞ からの ↑ は -60dB。 */
+  await page.keyboard.press("ArrowUp");
+  await expect(field).toHaveValue("-60.0 dB");
+  await page.keyboard.press("ArrowDown");
+  await expect(field).toHaveValue("-∞");
+  await page.keyboard.press("Home");
+  await expect(field).toHaveValue("0.0 dB");
+  await expect.poll(async () => (await savedProject(page))?.tracks[0].vol).toBe(1);
+
+  /* 数字の欄も、打っていない間は ↑↓ で同じく刻む。 */
+  await field.click();
+  await page.keyboard.press("ArrowDown");
+  await expect(field).toHaveValue("-1.0 dB");
+  await page.keyboard.press("Shift+ArrowUp");
+  await expect(field).toHaveValue("-0.9 dB");
+});
+
+test.describe("タッチ端末", () => {
+  test.use({ hasTouch: true, isMobile: true, viewport: { width: 1024, height: 768 } });
+  test("ホバーの無い端末では、バスの dB の数字を常に出す", async ({ page }) => {
+    await load(page, [makeTone("touch.wav", 440, 1)]);
+    expect(await page.evaluate(() => matchMedia("(hover: none)").matches)).toBe(true);
+    await Promise.all(["strings", "winds", "keys"].map((b) => expect(page.getByTestId(`busdb-${b}`)).toBeVisible()));
+    await expect(page.getByTestId("busdb-strings")).toHaveValue("0.0 dB");
+    /* 数字は列の幅に収まり、フェーダーと重ならない。 */
+    const [fader, db] = await Promise.all([
+      page.locator("#busvol-strings").boundingBox(),
+      page.getByTestId("busdb-strings").boundingBox(),
+    ]);
+    expect(db!.y).toBeGreaterThanOrEqual(fader!.y + fader!.height - 0.5);
+  });
 });

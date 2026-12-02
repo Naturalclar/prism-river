@@ -1,5 +1,5 @@
-import { useRef, useState } from "react";
-import { faderToGain, formatDb, gainToFader, parseDb } from "../lib/gain";
+import { useRef, useState, type KeyboardEvent } from "react";
+import { faderToGain, formatDb, gainToFader, parseDb, stepDb } from "../lib/gain";
 
 /*
  * 音量のフェーダー（#241）。トラック・バス・マスターで共通。
@@ -9,13 +9,47 @@ import { faderToGain, formatDb, gainToFader, parseDb } from "../lib/gain";
  *   0dB 付近が広く、下が詰まる。最下端は −∞（無音）、最上端は +6dB
  * - ダブルクリック、または Alt + クリックで 0dB に戻す
  * - 数字（`DbField`）をクリックして dB を打ち、Enter で確定（テンポの欄と同じ作法）
+ * - キーは dB で刻む（`dbKey`）。つまみの位置の刻みのままだと、0dB 付近は 1 回 0.07dB で
+ *   1dB 動かすのに 15 回かかり、−60dB 付近では 1 回で 0.65dB 跳ぶ
  *
  * 動かすたびに `onChange` を 1 回呼ぶだけの形にしてある。「押して離すまで」を 1 件に
  * まとめるのは呼び出し先（Engine）の仕事なので、ここでは確定点を作らない。
  */
 
-/** つまみの刻み（位置）。0dB 付近で約 0.07dB、−20dB 付近で約 0.15dB。 */
+/** つまみの刻み（位置）。マウスで引くときの細かさ。0dB 付近で約 0.07dB、−20dB 付近で約 0.15dB。 */
 const STEP = 0.002;
+
+/**
+ * キー操作を dB の刻みに直す。扱ったキーなら次の倍率、扱わないキーなら null。
+ * - ↑ / → で +1dB、↓ / ← で −1dB（`Shift` で 0.1dB 刻み。細かく合わせる方を修飾キーに
+ *   した——大きく動かすのは PageUp / PageDown が受け持つ）
+ * - PageUp / PageDown で ±6dB
+ * - Home で 0dB、End で −∞
+ * 刻みは格子にそろえる（`-1.4 dB` の ↑ は `-1.0 dB`）。−∞ からの ↑ は −60dB（`stepDb`）。
+ * 押しっぱなしのリピートも 1 回ずつここを通る。
+ */
+export function dbKey(e: KeyboardEvent, gain: number): number | null {
+  if (e.altKey || e.ctrlKey || e.metaKey) return null;
+  const fine = e.shiftKey ? 0.1 : 1;
+  switch (e.key) {
+    case "ArrowUp":
+    case "ArrowRight":
+      return stepDb(gain, 1, fine);
+    case "ArrowDown":
+    case "ArrowLeft":
+      return stepDb(gain, -1, fine);
+    case "PageUp":
+      return stepDb(gain, 1, 6);
+    case "PageDown":
+      return stepDb(gain, -1, 6);
+    case "Home":
+      return 1;
+    case "End":
+      return 0;
+    default:
+      return null;
+  }
+}
 
 export function GainSlider({
   gain,
@@ -42,6 +76,13 @@ export function GainSlider({
       title={`${formatDb(gain)}（ダブルクリック / Alt + クリックで 0dB）`}
       onChange={(e) => onChange(faderToGain(e.currentTarget.valueAsNumber))}
       onDoubleClick={() => onChange(1)}
+      onKeyDown={(e) => {
+        const next = dbKey(e, gain);
+        if (next === null) return;
+        /* ブラウザ既定の位置の刻みでは動かさない。 */
+        e.preventDefault();
+        if (next !== gain) onChange(next);
+      }}
       onPointerDown={(e) => {
         if (e.button !== 0 || !e.altKey) return;
         /* 押した位置へつまみが跳ぶ既定の動きを止めてから 0dB にする。止めないと、
@@ -127,13 +168,28 @@ export function DbField({
         if (draftRef.current !== null) commit(e.currentTarget.value);
       }}
       onKeyDown={(e) => {
+        /* 日本語入力の変換を確定する Enter では確定しない（`TrackName.tsx` と同じ）。
+           ここで確定すると、変換中の「ー６」が読めずに黙って捨てられていた。 */
+        if (e.nativeEvent.isComposing || e.keyCode === 229) return;
         if (e.key === "Enter") {
-          commit(e.currentTarget.value);
+          /* 打っていなければ何も書かない。表示は丸めた値（`-1.4 dB`）なので、それを読み
+             直して書くと、押して Enter を押しただけで保存の倍率が変わってしまう
+             （0.85 → 0.8511…）。 */
+          if (draftRef.current !== null) commit(e.currentTarget.value);
           /* 確定したら欄を出る。入ったままだと Space が再生にならない（#151）。 */
           e.currentTarget.blur();
         } else if (e.key === "Escape") {
           cancelled.current = true;
           e.currentTarget.blur();
+        } else if (draftRef.current === null && e.key !== "Home" && e.key !== "End"
+          && e.key !== "ArrowLeft" && e.key !== "ArrowRight") {
+          /* 打っていない間は ↑↓・PageUp / PageDown でスライダーと同じく dB で刻む
+             （テンポの欄の ↑↓ と同じ）。打っている途中は文字の編集を優先する。
+             ←→・Home / End は欄の中のキャレットの移動のまま。 */
+          const next = dbKey(e, gain);
+          if (next === null) return;
+          e.preventDefault();
+          if (next !== gain) onChange(next);
         }
       }}
     />

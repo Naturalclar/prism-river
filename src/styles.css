@@ -584,6 +584,16 @@ input.head-name-edit{
   text-align:left; visibility:hidden;
 }
 .buspot:hover .busdb, .buspot:focus-within .busdb{visibility:visible}
+/* ホバーの無い端末（タッチ）では常に出す。タップしてもホバーもフォーカスも付かず、ツールチップも
+   出ないので、触れている間だけの表示では値を目で読めない。重ねずにフェーダーの下の段へ置く——
+   折り返した Deck では、重ねると下の段の部品を覆う。Deck の幅は変わらず、高さが 24px 増える。 */
+@media (hover:none){
+  /* 幅は 0 から列の幅いっぱいへ（自分の幅で列を広げない）。 */
+  .buspot .busdb{
+    position:static; visibility:visible; margin-top:0; margin-block:-5px; width:0; min-width:100%; padding:0;
+    background:transparent; border-color:transparent;
+  }
+}
 /* バス名の文字は --text、バス色は名前の前の小さな丸で示す（#156）。バス色（HUE）はダーク用の明るい色で、
    ライトテーマの地の上で文字色にすると 2.8〜3.0:1 しかない。 */
 .busname-row{position:relative; display:flex; align-items:center; gap:3px; height:14px}

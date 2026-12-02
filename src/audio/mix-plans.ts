@@ -1,5 +1,5 @@
 import { encodeWav } from "../lib/wav";
-import { addDb, GAIN_MAX } from "../lib/gain";
+import { applyDbDelta } from "../lib/gain";
 import type { LoopRange } from "../lib/loop";
 import { MAX_COMPARE_SECONDS, type CompareSide, type PreparedPair } from "./comparison";
 import type { Track } from "./types";
@@ -82,8 +82,8 @@ export class MixPlans {
       const delta = change.gainDbDelta === undefined ? 0 : change.gainDbDelta;
       const room = change.room === undefined ? track.fx.room : change.room;
       /* dB の計算と上限（+6dB）はフェーダーと同じもの（`lib/gain.ts`・#241）。 */
-      const vol = addDb(track.vol, delta);
-      if (!Number.isFinite(delta) || !Number.isFinite(vol) || vol > GAIN_MAX ||
+      const vol = applyDbDelta(track.vol, delta);
+      if (vol === null ||
         !Number.isFinite(room) || room < 0 || room > 1) mixError("invalid_value", "ゲインまたはリバーブが範囲外です。");
       updated.set(track.id, { track, vol, room });
     }

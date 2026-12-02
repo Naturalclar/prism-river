@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   addDb,
+  applyDbDelta,
   clampGain,
   dbToGain,
   FADER_UNITY,
@@ -11,6 +12,8 @@ import {
   gainToDb,
   gainToFader,
   parseDb,
+  STEP_FLOOR_DB,
+  stepDb,
 } from "./gain";
 
 describe("gainToDb / dbToGain", () => {
@@ -132,6 +135,18 @@ describe("parseDb", () => {
     expect(parseDb("−3")).toBeCloseTo(dbToGain(-3), 12);
   });
 
+  /* 日本語入力が ON のまま打った形（#241 のレビュー）。欄は type="text" なので IME が掛かる。 */
+  it("reads full-width and IME forms", () => {
+    expect(parseDb("－６")).toBeCloseTo(dbToGain(-6), 12);
+    expect(parseDb("ー6")).toBeCloseTo(dbToGain(-6), 12);
+    expect(parseDb("ー６")).toBeCloseTo(dbToGain(-6), 12);
+    expect(parseDb("＋１．５")).toBeCloseTo(dbToGain(1.5), 12);
+    expect(parseDb("−3")).toBeCloseTo(dbToGain(-3), 12);
+    expect(parseDb("－６ｄＢ")).toBeCloseTo(dbToGain(-6), 12);
+    expect(parseDb("ー∞")).toBe(0);
+    expect(parseDb("　-6　")).toBeCloseTo(dbToGain(-6), 12);
+  });
+
   it("reads silence", () => {
     expect(parseDb("-∞")).toBe(0);
     expect(parseDb("-inf")).toBe(0);
@@ -157,5 +172,60 @@ describe("parseDb", () => {
       const back = parseDb(formatDb(g))!;
       expect(formatDb(back)).toBe(formatDb(g));
     }
+  });
+});
+
+describe("applyDbDelta", () => {
+  /* ミックス操作 API の gainDbDelta の上限は +6dB（#241。前は倍率 1.4 ≈ +2.9dB）。 */
+  it("accepts results up to +6dB", () => {
+    /* 0.85 に +4.5dB は 1.427 倍。前の上限 1.4 では断っていた。 */
+    expect(applyDbDelta(0.85, 4.5)).toBeCloseTo(1.427, 3);
+    expect(applyDbDelta(1, 6)).toBe(GAIN_MAX);
+    expect(applyDbDelta(0.5, 0)).toBe(0.5);
+    expect(applyDbDelta(0.5, -200)).toBeGreaterThan(0);
+  });
+
+  it("rejects results just above +6dB", () => {
+    expect(applyDbDelta(1, 6.001)).toBeNull();
+    expect(applyDbDelta(GAIN_MAX, 0.001)).toBeNull();
+    expect(applyDbDelta(0.85, 40)).toBeNull();
+  });
+
+  it("rejects non-numbers", () => {
+    expect(applyDbDelta(1, Number.NaN)).toBeNull();
+    expect(applyDbDelta(1, Infinity)).toBeNull();
+    expect(applyDbDelta(1, -Infinity)).toBeNull();
+  });
+});
+
+describe("stepDb", () => {
+  it("moves to the next whole dB", () => {
+    expect(gainToDb(stepDb(0.85, 1, 1))).toBeCloseTo(-1, 9);
+    expect(gainToDb(stepDb(0.85, -1, 1))).toBeCloseTo(-2, 9);
+    expect(gainToDb(stepDb(1, 1, 1))).toBeCloseTo(1, 9);
+    expect(gainToDb(stepDb(1, -1, 1))).toBeCloseTo(-1, 9);
+  });
+
+  it("keeps stepping from values already on the grid", () => {
+    let g = 1;
+    for (let i = 0; i < 12; i++) g = stepDb(g, -1, 1);
+    expect(gainToDb(g)).toBeCloseTo(-12, 9);
+    for (let i = 0; i < 30; i++) g = stepDb(g, 1, 0.1);
+    expect(gainToDb(g)).toBeCloseTo(-9, 9);
+  });
+
+  it("stops at +6dB", () => {
+    expect(stepDb(dbToGain(5.5), 1, 1)).toBe(GAIN_MAX);
+    expect(stepDb(GAIN_MAX, 1, 6)).toBe(GAIN_MAX);
+    expect(gainToDb(stepDb(GAIN_MAX, -1, 6))).toBeCloseTo(0, 9);
+  });
+
+  it("goes between the floor and silence", () => {
+    expect(gainToDb(stepDb(0, 1, 1))).toBeCloseTo(STEP_FLOOR_DB, 9);
+    expect(stepDb(0, -1, 1)).toBe(0);
+    expect(stepDb(dbToGain(STEP_FLOOR_DB), -1, 1)).toBe(0);
+    /* マウスで床より下に置いた値も、↑ は床まで上がる（中途半端な −79dB には行かない）。 */
+    expect(gainToDb(stepDb(dbToGain(-80), 1, 1))).toBeCloseTo(STEP_FLOOR_DB, 9);
+    expect(stepDb(dbToGain(-80), -1, 1)).toBe(0);
   });
 });

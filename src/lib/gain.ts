@@ -36,9 +36,41 @@ export function dbToGain(db: number): number {
   return db === -Infinity ? 0 : 10 ** (db / 20);
 }
 
-/** 倍率に dB を足す（ミックス操作 API の `gainDbDelta`）。上限での丸めは呼び出し側が決める。 */
+/** 倍率に dB を足す。上限での丸めは呼び出し側が決める。 */
 export function addDb(g: number, deltaDb: number): number {
   return g * dbToGain(deltaDb);
+}
+
+/**
+ * ミックス操作 API の `gainDbDelta`。足した結果がフェーダーの範囲（0〜+6dB）に入れば
+ * その倍率、入らない・数でなければ null（API は `invalid_value` を返す）。丸めずに断るのは、
+ * 頼んだのと違う量を黙って適用しないため。
+ */
+export function applyDbDelta(g: number, deltaDb: number): number | null {
+  if (!Number.isFinite(deltaDb)) return null;
+  const v = addDb(g, deltaDb);
+  return Number.isFinite(v) && v >= 0 && v <= GAIN_MAX ? v : null;
+}
+
+/** キー操作の ↑ で −∞ から上がる先（dB）。ここより下へ ↓ で下げると −∞。 */
+export const STEP_FLOOR_DB = -60;
+
+/**
+ * キー操作の 1 刻み（#241）。今の値から `step` dB 上げる（`dir` が 1）か下げる（-1）。
+ * 刻みの格子（1dB 刻みなら整数の dB）にそろえる——`-1.4 dB` の ↑ は `-1.0 dB`、↓ は
+ * `-2.0 dB`（テンポの欄の「小数のテンポからは隣の整数へ」と同じ）。
+ * −∞ からの ↑ は `STEP_FLOOR_DB`、そこより下へ ↓ で下げると −∞。上は +6dB で止まる。
+ */
+export function stepDb(g: number, dir: 1 | -1, step: number): number {
+  const db = gainToDb(g);
+  if (db === -Infinity) return dir > 0 ? dbToGain(STEP_FLOOR_DB) : 0;
+  /* 倍率から戻した dB には小さな誤差が乗る（-1 が -0.9999999…）。格子の上に居るものは
+     格子の上として扱う。 */
+  const k = db / step;
+  const next = (dir > 0 ? Math.floor(k + 1e-6) + 1 : Math.ceil(k - 1e-6) - 1) * step;
+  if (dir < 0 && next < STEP_FLOOR_DB - 1e-9) return 0;
+  if (next >= GAIN_MAX_DB - 1e-9) return GAIN_MAX;
+  return dbToGain(Math.max(next, STEP_FLOOR_DB));
 }
 
 /** つまみの位置（0〜1）→ 倍率。範囲外の位置は端に丸める。 */
@@ -74,9 +106,18 @@ export function formatDb(g: number): string {
  * 打った文字列 → 倍率。読めなければ null（呼び出し側は元の値に戻す）。
  * `-6` / `-6 dB` / `+1.5db` / `−6`（U+2212 の負号）/ `-inf` / `-∞` を受ける。
  * 上限を超える値は上限に丸める（`+12` は `+6.0 dB`）。
+ *
+ * 日本語入力が ON のまま打った形も読む（欄は `type="text"` なので IME が掛かる）。
+ * NFKC で全角の数字・記号（`６` `＋` `．`）を半角に寄せ、負号に化けやすい長音記号
+ * `ー`（U+30FC）・全角の `－`・数学の `−`（U+2212）・各種ダッシュを `-` に読み替える。
  */
 export function parseDb(text: string): number | null {
-  const s = text.trim().replace(/−/g, "-").replace(/\s*db$/i, "").trim();
+  const s = text
+    .normalize("NFKC")
+    .replace(/[\u2212\u30fc\uff0d\u2010-\u2015]/g, "-")
+    .trim()
+    .replace(/\s*db$/i, "")
+    .trim();
   if (s === "") return null;
   if (/^-\s*(∞|inf|infinity)$/i.test(s)) return 0;
   /* `Number` は "0x10" や "1e3" も読むが、dB の欄で打つ形ではないので符号つきの小数に限る。 */
