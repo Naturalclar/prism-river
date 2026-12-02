@@ -240,6 +240,25 @@ test("名前の上の Escape で選択が外れ、修飾キーつきの Enter �
   await expect(page.locator(".head.selected")).toHaveCount(0);
   await expect(a).toBeFocused();
 
+  /* 改名を取り消す Escape を押しっぱなしにしても、リピートで選択は外れない。 */
+  await page.keyboard.press("Enter");
+  await expect(a).toHaveAttribute("aria-pressed", "true");
+  await page.keyboard.press("Enter");
+  await expect(input(page)).toBeFocused();
+  await page.keyboard.type("捨てる");
+  await page.keyboard.down("Escape");
+  await expect(input(page)).toHaveCount(0);
+  await expect(a).toBeFocused();
+  /* 戻ってきたボタンにリピートの keydown を届ける（keyboard.down は 2 回目から repeat: true）。 */
+  await page.keyboard.down("Escape");
+  await page.keyboard.down("Escape");
+  await page.keyboard.up("Escape");
+  await expect(a).toHaveAttribute("aria-pressed", "true");
+  await expect(a).toHaveText("escSelA");
+  /* 放してから押し直せば外れる。 */
+  await page.keyboard.press("Escape");
+  await expect(a).toHaveAttribute("aria-pressed", "false");
+
   /* 右クリックメニューを閉じる Escape では選択は外れない。次の Escape で外れる。 */
   await a.click({ button: "right" });
   await expect(page.getByTestId("ctxmenu")).toBeVisible();

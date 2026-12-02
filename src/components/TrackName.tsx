@@ -86,7 +86,9 @@ export function TrackName({
         if (e.key === "Escape") {
           if (!selected || e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
           e.preventDefault();
-          engine.select(null);
+          /* 押しっぱなしのリピートでは外さない——改名を取り消した Escape を押したままにすると、
+             戻ってきたボタンにリピートが届いて選択まで外れてしまう（Enter 側と同じ理由）。 */
+          if (!e.repeat) engine.select(null);
           return;
         }
         if (e.key !== "Enter") return;
