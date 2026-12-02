@@ -38,6 +38,7 @@ import {
 } from "../lib/rectake";
 import { DEFAULT_TIME_DISPLAY, isTimeDisplay, meterOf, snapGridSec, type TimeDisplay } from "../lib/bars";
 import { DEFAULT_BPM, normalizeBpm } from "../lib/grid";
+import { beatMover, type BeatMemo } from "../lib/beatpos";
 import { clampLoop, loopEnd, loopStart, makeLoop, type LoopRange } from "../lib/loop";
 import { gridReachSec, gridTargetsNear, SNAP_PX, snapEdge, snapMove } from "../lib/snap";
 import { isProjectFileName, packProject, PROJECT_FILE_NAME, unpackProject } from "../lib/projectfile";
@@ -291,6 +292,12 @@ export class Engine {
   private masterVol = DEFAULT_MASTER_VOL;
   /** プロジェクトのテンポ（BPM・#210）。曲全体で 1 つ。拍子は 4/4 固定（変更は #219）。 */
   private bpm = DEFAULT_BPM;
+  /**
+   * 直前のテンポ変更で動かした位置の控え（#215）。テンポを何度変えても誤差を重ねず、
+   * 元のテンポへ戻したら元の位置へちょうど戻すためのもの（`lib/beatpos.ts`）。
+   * 保存はしない——読み込み直した後は、その時点の位置が新しい元の値になる。
+   */
+  private beatMemo: BeatMemo | null = null;
   /** ルーラーと時計を小節・拍で出すか、分・秒で出すか（#211）。2 つで共通の 1 つの設定。 */
   private timeDisplay: TimeDisplay = DEFAULT_TIME_DISPLAY;
   /**
@@ -942,6 +949,10 @@ export class Engine {
    * Track をまるごと取ってあるので、音量・パン・ソロ / ミュート・バス・トリム・
    * フェード・FX・ストレッチ・パターン・テイクはそのまま。外した配線だけ
    * 組み直す。戻せたら true。
+   *
+   * 消している間にテンポが変わっていても、位置は消したときの拍に戻る（#215）。
+   * 取ってある Track / テイクの `offset` は `setBpm` が一緒に動かしているので、
+   * ここでは何もしない。
    */
   restoreRemoved(): boolean {
     const s = this.trash;
@@ -2549,32 +2560,83 @@ export class Engine {
    * プロジェクトのテンポを変える（#210）。範囲外は 40〜240 に丸め、数でない値は
    * 無視する。変わったら自動保存の対象にする（#104 のループ区間と同じ扱い）。
    *
-   * ドラム / 打ち込みはこのテンポで鳴るので、全部レンダーし直す（#214）。クリップの
-   * 長さ（`bars` 小節ぶん）も変わる。読み込んだ音声・録音・MIDI キーボードの録音
-   * （#56）・`.mid`（#46）は自分の時間を持っているので変えない。
+   * **位置は拍に付いて動く**（#215）。クリップの開始位置（`offset`。退避中のテイクと、
+   * 「元に戻す」用に取ってあるトラック / テイクも）・ループ区間・再生位置を、変える前の
+   * テンポでの拍の位置を保つように動かす（3 小節目の頭にあったものは 3 小節目の頭。
+   * `新しい秒 = 古い秒 × 古いBPM / 新しいBPM`）。動かすのは位置だけで、読み込んだ
+   * 音声・録音・MIDI キーボードの録音（#56）・`.mid`（#46）の中身と長さ、トリム、
+   * フェードは秒のまま変えない（速さも高さも変わらない）。
    *
-   * 作り直すものがあるときは `touched()` で締める: これから音が変わるので、今ある
-   * レンダー結果は古くなる。レンダーが終わるたびにもう一度 `touched()` が走る
-   * （`renderDrumsInto` / `renderRollInto`）。作り直すものが無ければ音は変わらない
-   * ので、レンダー結果は捨てずに `emit()` ＋保存の通知だけにする。
+   * ドラム / 打ち込みはこのテンポで鳴るので、全部レンダーし直す（#214）。こちらは
+   * クリップの長さ（`bars` 小節ぶん）も変わる。レンダーが載るまでの間も、全長は
+   * 載った後の長さで数える（`total()`）ので、ループ区間を古い全長で切り詰めない。
+   *
+   * 何かが動いた・作り直すものがあるときは `touched()` で締める（今あるレンダー結果は
+   * 古くなる）。作り直しはレンダーが終わるたびにもう一度 `touched()` が走る
+   * （`renderDrumsInto` / `renderRollInto`）。0 秒のクリップだけでループ区間も無い
+   * ときは何も動かず音も変わらないので、レンダー結果は捨てずに `emit()` ＋保存の
+   * 通知だけにする。
+   *
+   * 再生位置も拍に付ける（止めていれば、再生を押すと同じ小節から続く）。再生中は
+   * 組み直して、同じ拍から鳴らし続ける。組み直しは 1 回だけ: ドラム / 打ち込みが
+   * あれば、その作り直しが全部載った所（`rebuildAfterRetime`）で、無ければその場で。
+   * 音声は伸び縮みしないので、クリップの中で鳴っている場所は変わる（同じ拍に当たる
+   * 所へ飛ぶ）。
+   *
+   * **録音中は変えない。** 録音中は再生を組み直さない（#173）ので、クリップを動かしても
+   * 聴こえている伴奏は元の位置のままになり、録り始めの位置（秒で控えてある）に置く
+   * テイクが、聴いていた音からずれる。止めてからデコードが済むまでの間も同じ。
+   *
+   * 取り消し（Ctrl+Z）の対象ではない（取り消せるのは直前の削除だけ・#159）。元の
+   * テンポを入れ直せば、位置は元の値へちょうど戻る（`beatMemo`）。
    */
   setBpm(v: number): void {
     if (!Number.isFinite(v)) return;
     const next = normalizeBpm(v);
     if (next === this.bpm) return;
+    if (this.rec || this.take) {
+      /* 何も変えていないので、直前の削除の取り消しは終えない（`takeLocked` と同じ）。 */
+      this.report("録音中はテンポを変えられません。録音を止めてから変えてください。");
+      return;
+    }
+    /* 再生位置は、クリップを動かす前の全長で読む。 */
+    const at = this.now();
+    const mover = beatMover(this.beatMemo, this.bpm, next);
+    let moved = false;
+    const shift = (sec: number): number => {
+      const to = mover.move(sec);
+      if (to !== sec) moved = true;
+      return to;
+    };
+    for (const t of this.tracks) for (const k of eachTake<Take>(t)) k.offset = shift(k.offset);
+    if (this.loop) this.loop = { start: shift(this.loop.start), end: shift(this.loop.end) };
+    /* 消してあるものも一緒に動かす。戻したときに、消したときの拍の位置へ戻る（#159）。
+       音には効かないので `moved` には数えない。 */
+    if (this.trash?.kind === "track") {
+      for (const k of eachTake<Take>(this.trash.track)) k.offset = mover.move(k.offset);
+    } else if (this.trash) {
+      for (const { take } of this.trash.items) take.offset = mover.move(take.offset);
+    }
+    const seek = mover.move(at);
+    this.beatMemo = mover.memo;
     this.bpm = next;
-    /* #215 はここに入る: クリップの開始位置（`offset`、退避中のテイクも）とループ
-       区間を、変える前のテンポでの拍の位置を保つように動かす（3 小節目の頭に
-       あったものは 3 小節目の頭）。この PR では位置は秒のまま動かさず、下で
-       ドラム / 打ち込みの長さだけが変わる。
-
-       #215 への申し送り: `touched()` はループ区間を `total()` で切り詰める。下の
-       `touched()` の時点では `total()` はまだ**作り直す前の長さ**で、その後も
-       1 本載るたびの `touched()` が、途中の全長で切り詰める。一度切り詰めた区間は
-       戻らない（120 で 1〜4 秒の区間が、240 にすると 1〜2 秒になり、120 に戻しても
-       1〜2 秒のまま）。ループ区間を拍で動かすときは、切り詰めを全部の作り直しが
-       載った後（`rebuildAfterRetime` で待ちが無くなった所）に回すこと。 */
-    if (this.retimePatterns() > 0) {
+    const retimed = this.retimePatterns() > 0;
+    /* 音声は伸びないので、遅くすると再生位置の拍が曲の終わりより先になることがある。 */
+    this.seekAt = Math.min(this.total(), seek);
+    if (this.playing && retimed) {
+      /* 作り直しが載ったら全トラックぶんで 1 回組み直す（`rebuildAfterRetime`）ので、
+         ここでは組み直さない（2 回止まり直すことになる）。それまでは今鳴っている音が
+         そのまま続き、載った所で新しい位置・新しい長さの音へ 1 回で切り替わる。
+         再生位置の数え方だけ、いまこの瞬間から新しい秒に替える。鳴り出す前
+         （予約中）なら、鳴り出す時刻はそのまま。 */
+      this.startedAt = Math.max(this.startedAt, this.ctx?.currentTime ?? 0);
+      this.retimeRebuild = true;
+    } else if (this.playing) {
+      this.halt(true);
+      this.play();
+    }
+    /* プレイヘッドと時計の描き直しは、下の `touched()` / `emit()` に入っている。 */
+    if (moved || retimed) {
       this.touched();
       return;
     }
@@ -3119,7 +3181,20 @@ export class Engine {
   /* ── トランスポート ────────────────────────────────────────────────── */
 
   total(): number {
-    return this.tracks.reduce((m, t) => Math.max(m, t.offset + (t.trimEnd - t.trimStart)), 0);
+    return this.tracks.reduce((m, t) => Math.max(m, t.offset + this.lengthOf(t)), 0);
+  }
+
+  /**
+   * クリップの長さ（秒）。テンポを変えた直後、ドラム / 打ち込みの作り直しが載るまでは、
+   * トリムが「前のテンポの秒数」のまま残っている（#214）。位置とループ区間はもう
+   * 新しいテンポの秒へ動いている（#215）ので、長さも載った後の値（尺は BPM に
+   * 反比例）で数える。古い長さのまま全長を出すと、遅くしたときに、動かしたばかりの
+   * ループ区間や再生位置が「全長の外」として切り詰められ、戻らなくなる。
+   * 保存（`projectMetaOf`）が同じ比率を先に掛けているのと同じ考え方。
+   */
+  private lengthOf(t: Track): number {
+    const len = t.trimEnd - t.trimStart;
+    return t.patternBpm === null || t.patternBpm === this.bpm ? len : rescaleSeconds(len, this.bpm, t.patternBpm);
   }
 
   now(): number {
