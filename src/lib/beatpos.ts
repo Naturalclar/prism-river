@@ -14,7 +14,7 @@
  * DOM にも Engine にも依存しない。
  */
 
-import { moveSec, sameTempoMap, sameTiming, singleTempo, type TempoMap } from "./tempomap";
+import { moveSec, sameTempoMap, sameUpTo, singleTempo, stepAtSec, type TempoMap } from "./tempomap";
 
 const asMap = (t: number | TempoMap): TempoMap => (typeof t === "number" ? singleTempo(t) : t);
 
@@ -65,14 +65,22 @@ export function beatMover(memo: BeatMemo | null, from: number | TempoMap, to: nu
     move(sec) {
       if (!Number.isFinite(sec)) return sec;
       const origin = known?.get(sec) ?? { sec, tempo: fromMap };
-      /* 秒の数え方が同じ並び（同じテンポの点を足した・消しただけ）なら、どの位置も動かない。
-         控えの元の値から数え直すと、元の並びと区間の切り方が違うぶん 1ulp ずれることがある。
-         控えはそのまま持ち越す（元のテンポへ戻ったら元の値へちょうど戻るように）。 */
-      if (sameTiming(fromMap, toMap)) {
+      /* 控えの並びへ戻る変更（Undo など）なら、控えた元の値へちょうど戻す。下の「手前が
+         同じなら動かさない」より先に見る: 位置が今の並びの点の上にちょうどあるとき、
+         `sameUpTo` はその点を見ないので true になり、前の変更で 1ulp ずれた値のまま
+         残ってしまう（#291 のレビュー）。 */
+      const back = sameTempoMap(origin.tempo, toMap);
+      /* その位置より手前の区間のテンポが同じ並び（後ろの点を変えた・同じテンポの点を足した
+         か消した）なら、その位置は動かない（#291）。並び全体ではなく位置ごとに見る。控えの
+         元の値から数え直すと、控えの並びと今の並びで手前の区間の切り方が違うぶん、秒の
+         足し方が変わって 1ulp ずれることがある。控えはそのまま持ち越す（元のテンポへ
+         戻ったら元の値へちょうど戻るように）。位置は今の並び（`fromMap`）で拍に直して見る:
+         `moveSec` が手前の区間を見るのと同じ物差し。 */
+      if (!back && sameUpTo(fromMap, toMap, stepAtSec(fromMap, sec))) {
         if (!origins.has(sec)) origins.set(sec, origin);
         return sec;
       }
-      const at = sameTempoMap(origin.tempo, toMap) ? origin.sec : moveSec(origin.sec, origin.tempo, toMap);
+      const at = back ? origin.sec : moveSec(origin.sec, origin.tempo, toMap);
       /* 丸めで 2 つの位置が同じ値に落ちたら、先のものを残す（どちらも同じ拍）。 */
       if (!origins.has(at)) origins.set(at, origin);
       return at;
