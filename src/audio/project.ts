@@ -1,3 +1,4 @@
+import type { TimeDisplay } from "../lib/bars";
 import type { LoopRange } from "../lib/loop";
 import { rescaleSeconds } from "../lib/stretch";
 import { PROJECT_VERSION, type BusNames, type BusVols, type ProjectMeta, type TakeMeta } from "../lib/store";
@@ -43,6 +44,7 @@ export function projectMetaOf(
   busNames: BusNames,
   loop: LoopRange | null,
   bpm: number,
+  timeDisplay: TimeDisplay,
 ): ProjectMeta {
   return {
     version: PROJECT_VERSION,
@@ -53,6 +55,7 @@ export function projectMetaOf(
     busNames: { ...busNames },
     loop: loop ? { ...loop } : null,
     bpm,
+    timeDisplay,
     tracks: tracks.map((t) => ({
       id: t.id,
       name: t.name,
