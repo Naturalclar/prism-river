@@ -366,10 +366,15 @@ input[type=range]::-moz-range-thumb{
 .head-row{display:flex; align-items:center; gap:4px}
 .head-title{height:14px}
 .head-tools{height:20px; margin-bottom:4px}
+/* 名前はボタン（#236）。ボタンの既定（中央寄せ・余白）を外し、今までの名前と同じ見た目にする。
+   min-width:0 が無いとボタンは中身の幅より縮まず、長い名前で省略（#161 / #194）が効かない。
+   フォーカスリングは名前行の高さ 14px の内側に描き、上下のヘッダや行に食い込ませない。 */
 .head-name{
-  flex:1 1 auto; font-size:12.5px; line-height:14px; font-weight:500; overflow:hidden;
+  flex:1 1 auto; min-width:0; height:14px; padding:0; text-align:left;
+  font-size:12.5px; line-height:14px; font-weight:500; overflow:hidden;
   text-overflow:ellipsis; white-space:nowrap;
 }
+.head-name:focus-visible{outline-offset:-2px}
 /* 削除 ✕ は見た目 14px の高さで、当たり判定は上端から下へ 24px（#158）。
    上へ広げると 1 本目のヘッダでは列の上端で切れる。下はボタン行の右端の空きに入る。 */
 .head-title .tog{height:14px}
