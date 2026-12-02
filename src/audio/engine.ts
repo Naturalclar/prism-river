@@ -2663,6 +2663,10 @@ export class Engine {
     this.beatMemo = mover.memo;
     this.bpm = next;
     const retimed = this.retimePatterns() > 0;
+    /* 区間はここで全長に収める。下の `play()` はその場で `tick()` を回すので、区間の頭が
+       全長より先のまま鳴らし直すと、折り返し → 鳴らし直し → 折り返し…が止まらない
+       （`touched()` の切り詰めでは遅い）。 */
+    this.loop = clampLoop(want, this.total());
     /* 音声は伸びないので、遅くすると再生位置の拍が曲の終わりより先になることがある。 */
     this.seekAt = Math.min(this.total(), seek);
     if (this.playing && retimed) {
@@ -3505,13 +3509,19 @@ export class Engine {
     const dur = this.total();
     /* ループ中で区間があれば、折り返しは全長ではなく区間の終わりで起きる（#88）。
        区間の外から再生を始めた場合は、区間の終わりを通過した時点で頭へ入る。 */
-    const end = this.looping ? loopEnd(this.loop, dur) : dur;
+    /* 区間の頭が全長より先にあるなら、区間は無いものとして全体を繰り返す。そのまま頭へ
+       折り返すと、折り返した先がもう終わりの先なので、下の `play()` → `tick()` が同じ
+       判定に戻ってきて止まらない（スタックがあふれる）。区間は編集のたびに全長へ
+       切り詰めている（`touched()`）ので普段は起きないが、切り詰める前に鳴らし直す
+       経路が 1 つでもあると固まるので、ここでも守る（#215 のレビュー指摘）。 */
+    const range = this.loop && this.loop.start < dur - 0.001 ? this.loop : null;
+    const end = this.looping ? loopEnd(range, dur) : dur;
     this.emitFrame();
     if (dur > 0 && t >= end - 0.001) {
       if (this.looping) {
         /* 折り返しを検出した時刻。再生はここから予約ぶん止まる。 */
         const wrapAt = this.ctx?.currentTime ?? 0;
-        this.seekAt = loopStart(this.loop);
+        this.seekAt = loopStart(range);
         this.halt(true);
         this.play();
         this.markRecPass(wrapAt);

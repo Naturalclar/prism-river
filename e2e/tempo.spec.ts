@@ -425,6 +425,55 @@ test("曲の終わりにあるループ範囲は、テンポを動かして戻�
   await expect.poll(savedLoop(page), { timeout: 15_000 }).toEqual({ start: 1, end: 2 });
 });
 
+/* レビュー指摘（ブロッカー）: 区間をループ再生している最中にテンポを下げ、区間が曲の
+   終わりより先へ出ると、切り詰める前に鳴らし直して「折り返し → 鳴らし直し」が止まらず、
+   スタックがあふれていた（テンポだけ変わり、区間は切り詰められず、保存もされない）。 */
+for (const withDrums of [false, true]) {
+  test(`曲の終わりの区間をループ再生中にテンポを下げても固まらず、戻せば区間も戻る${withDrums ? "（ドラムあり）" : ""}（#215）`, async ({ page }) => {
+    const errors: string[] = [];
+    page.on("pageerror", (e) => errors.push(e.message));
+    await load(page, [makeTone("tempo-loop-play.wav", 440, 8)]);
+    if (withDrums) {
+      await menu(page, "追加", "ドラムを追加");
+      await expect(page.getByTestId("track-head")).toHaveCount(2, { timeout: 10_000 });
+    }
+    /* 6〜8 秒（曲の最後の小節）をループにして、その中から再生する。 */
+    await dragLoop(page, 6, 8);
+    await expect.poll(savedLoop(page), { timeout: 15_000 }).toEqual({ start: 6, end: 8 });
+    const ruler = await page.getByTestId("ruler").boundingBox();
+    if (!ruler) throw new Error("ruler not found");
+    await page.mouse.click(ruler.x + 6.2 * PPS, ruler.y + ruler.height / 2);
+    await page.keyboard.press("Space");
+    await expect(page.getByRole("button", { name: "一時停止", exact: true })).toBeVisible();
+    await page.waitForTimeout(300);
+
+    /* 120 → 80: 区間は 9〜12 秒で、曲（8 秒）の外。区間は消え、全体のループになる。 */
+    await typeBpm(page, "80");
+    await expect(bpm(page)).toHaveValue("80");
+    await waitSavedBpm(page, 80);
+    await expect.poll(savedLoop(page), { timeout: 15_000 }).toBeNull();
+    await expect(page.getByTestId("loop-band")).toBeHidden();
+    /* 再生は続いていて、位置は曲の中を進んでいる。 */
+    await expect(page.getByRole("button", { name: "一時停止", exact: true })).toBeVisible();
+    const read = async () => {
+      const [m, sec] = ((await page.getByTestId("clock-pos").textContent()) ?? "00:00.00").split(":");
+      return Number(m) * 60 + Number(sec);
+    };
+    const a = await read();
+    await expect.poll(async () => (await read()) !== a, { timeout: 5_000 }).toBe(true);
+    expect(await read()).toBeLessThanOrEqual(8);
+    expect(errors).toEqual([]);
+
+    /* 戻せば、区間は 6〜8 秒に戻る。 */
+    await typeBpm(page, "120");
+    await expect.poll(savedLoop(page), { timeout: 15_000 }).toEqual({ start: 6, end: 8 });
+    await expect(page.getByTestId("loop-band")).toBeVisible();
+    await expect(page.getByRole("button", { name: "一時停止", exact: true })).toBeVisible();
+    await page.waitForTimeout(500);
+    expect(errors).toEqual([]);
+  });
+}
+
 test("動いた位置は、リロードしてもプロジェクトファイル（.prism）で往復しても残る（#215）", async ({ page }) => {
   await load(page, [makeTone("tempo-keep-pos.wav", 440, 1), makeTone("tempo-keep-long.wav", 330, 8)]);
   await moveClip(page, 0, 4 * PPS);
