@@ -276,6 +276,8 @@ export type Snapshot = {
   webmBusy: boolean;
   /** MP3（WASM）の書き出し中。 */
   mp3Busy: boolean;
+  /** 書き出さずにラウドネスだけ測っている最中（#243）。 */
+  loudBusy: boolean;
   /** .prism（プロジェクトファイル）を書き出し中。閉じたメニューにも出す（#160）。 */
   projectBusy: boolean;
 };
