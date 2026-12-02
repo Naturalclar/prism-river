@@ -44,6 +44,13 @@ export function projectMetaOf(
   loop: LoopRange | null,
   bpm: number,
 ): ProjectMeta {
+  /* テンポを変えた直後、ドラム / 打ち込みの作り直しが終わるまでは、トラックの
+     トリムとフェードが「前のテンポの秒数」のまま残っている（#214）。そのまま書くと
+     「新しいテンポ＋古い秒数」という食い違った保存になり、読み戻すとクリップが
+     途中で切れる（読んだ側には、秒数が古いと知る手がかりが無い）。作り直しが
+     掛ける比率（尺は BPM に反比例）を先に掛けて、いつ書いても辻褄の合う値にする。 */
+  const sec = (t: Track, v: number) =>
+    t.patternBpm === null || t.patternBpm === bpm ? v : rescaleSeconds(v, bpm, t.patternBpm);
   return {
     version: PROJECT_VERSION,
     savedAt: Date.now(),
@@ -62,10 +69,10 @@ export function projectMetaOf(
       mute: t.mute,
       solo: t.solo,
       offset: t.offset,
-      trimStart: t.trimStart,
-      trimEnd: t.trimEnd,
-      fadeIn: t.fadeIn,
-      fadeOut: t.fadeOut,
+      trimStart: sec(t, t.trimStart),
+      trimEnd: sec(t, t.trimEnd),
+      fadeIn: sec(t, t.fadeIn),
+      fadeOut: sec(t, t.fadeOut),
       fx: { room: t.fx.room, eq: { ...t.fx.eq }, comp: { ...t.fx.comp } },
       color: t.color,
       bus: t.bus,

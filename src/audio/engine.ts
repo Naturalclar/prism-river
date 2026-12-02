@@ -317,6 +317,8 @@ export class Engine {
    * ときはトリムとフェードを捨てずに比率で保つ。
    */
   private readonly retime = <P,>(p: P): P => p;
+  /** テンポの作り直しが載ったが、再生の組み直しをまだしていない（`rebuildAfterRetime`）。 */
+  private retimeRebuild = false;
   private auditionSrc: AudioBufferSourceNode | null = null;
   private bouncing = false;
   private webmBusy = false;
@@ -1605,7 +1607,7 @@ export class Engine {
     this.report(
       `${t.name} — ${bpm}BPM / ${pattern.bars}小節 / ${hits}発 / ${buf.duration.toFixed(2)}s（レンダー ${ms.toFixed(0)}ms）`,
     );
-    this.rebuildIfPlaying();
+    this.rebuildAfterPattern(edited);
     this.touched();
   }
 
@@ -1745,17 +1747,47 @@ export class Engine {
    */
   private retimePatterns(): number {
     let n = 0;
+    /* 成功しても失敗しても、番が終わったら再生の組み直しを見る（`rebuildAfterRetime`）。 */
+    const settle = (t: Track, render: Promise<void>) => render.finally(() => this.rebuildAfterRetime(t));
     for (const t of this.tracks) {
       if (t.patternBpm === null || t.patternBpm === this.bpm) continue;
       if (t.drums) {
-        this.schedulePatternChanges(t, this.pendingDrumChanges, () => t.drums, this.retime<DrumPattern>, (p, edited) => this.renderDrumsInto(t, p, edited));
+        this.schedulePatternChanges(t, this.pendingDrumChanges, () => t.drums, this.retime<DrumPattern>, (p, edited) => settle(t, this.renderDrumsInto(t, p, edited)));
         n++;
       } else if (t.roll) {
-        this.schedulePatternChanges(t, this.pendingRollChanges, () => t.roll, this.retime<RollPattern>, (p, edited) => this.renderRollInto(t, p, edited));
+        this.schedulePatternChanges(t, this.pendingRollChanges, () => t.roll, this.retime<RollPattern>, (p, edited) => settle(t, this.renderRollInto(t, p, edited)));
         n++;
       }
     }
     return n;
+  }
+
+  /**
+   * パターンの音を載せ替えたあとの、再生の組み直し。格子の編集はその場で組み直す。
+   * テンポだけの作り直し（#214）は全トラックぶんが続けて載るので、1 本ごとに
+   * 組み直すと本数ぶん再生が止まり直す。印だけ付けて `rebuildAfterRetime` に任せる。
+   */
+  private rebuildAfterPattern(edited: boolean): void {
+    if (edited) this.rebuildIfPlaying();
+    else this.retimeRebuild = true;
+  }
+
+  /**
+   * テンポの作り直しが 1 本終わるたびに呼ぶ。まだ古いテンポの音のまま順番を待って
+   * いるトラックが他にあれば見送り、最後の 1 本で 1 回だけ組み直す。
+   *
+   * 数を数えずに今の状態だけを見る: 待っているトラックが消された・失敗した・
+   * 途中でまたテンポが変わった、のどれでも数え間違いが起きない。消されたトラックは
+   * `tracks` に居ないので待ちに数えず、失敗した番もここを通る（`finally`）。
+   */
+  private rebuildAfterRetime(done: Track): void {
+    if (!this.retimeRebuild) return;
+    const waiting = this.tracks.some(
+      t => t !== done && t.patternBpm !== null && t.patternBpm !== this.bpm && this.patternEdits.has(t),
+    );
+    if (waiting) return;
+    this.retimeRebuild = false;
+    this.rebuildIfPlaying();
   }
 
   /* ── ピアノロール（#55） ───────────────────────────────────────────── */
@@ -1793,7 +1825,7 @@ export class Engine {
     this.report(
       `${t.name} — ${bpm}BPM / ${roll.bars}小節 / ${roll.notes.length}音 / ${buf.duration.toFixed(2)}s（レンダー ${r.ms.toFixed(0)}ms）`,
     );
-    this.rebuildIfPlaying();
+    this.rebuildAfterPattern(edited);
     this.touched();
   }
 
@@ -2510,7 +2542,14 @@ export class Engine {
     /* #215 はここに入る: クリップの開始位置（`offset`、退避中のテイクも）とループ
        区間を、変える前のテンポでの拍の位置を保つように動かす（3 小節目の頭に
        あったものは 3 小節目の頭）。この PR では位置は秒のまま動かさず、下で
-       ドラム / 打ち込みの長さだけが変わる。 */
+       ドラム / 打ち込みの長さだけが変わる。
+
+       #215 への申し送り: `touched()` はループ区間を `total()` で切り詰める。下の
+       `touched()` の時点では `total()` はまだ**作り直す前の長さ**で、その後も
+       1 本載るたびの `touched()` が、途中の全長で切り詰める。一度切り詰めた区間は
+       戻らない（120 で 1〜4 秒の区間が、240 にすると 1〜2 秒になり、120 に戻しても
+       1〜2 秒のまま）。ループ区間を拍で動かすときは、切り詰めを全部の作り直しが
+       載った後（`rebuildAfterRetime` で待ちが無くなった所）に回すこと。 */
     if (this.retimePatterns() > 0) {
       this.touched();
       return;

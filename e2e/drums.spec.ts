@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { expect, menu, setRange, setTempo, test, wavWindowPeak } from "./helpers";
+import { expect, menu, savedProject, setRange, setTempo, stallRenders, test, wavWindowPeak } from "./helpers";
 
 /**
  * アプリ内で作るドラムループ（#54）。読み込むファイルが1つも無くても
@@ -290,4 +290,89 @@ test("個別TS後のドラムは最新の格子を使い、再編集と復元で
   await page.reload();
   await expect(page.getByTestId("track-head")).toHaveCount(1);
   expect(readFileSync(await wav()).equals(readFileSync(edited))).toBe(true);
+});
+
+/* ── #214 レビュー指摘: レンダーを待っている間の操作 ─────────────────────── */
+
+const clipWidths = (page: import("@playwright/test").Page) =>
+  page.getByTestId("clip").evaluateAll((els) => els.map((el) => Math.round(el.getBoundingClientRect().width)));
+
+test("テンポを変えた直後（作り直しの前）の保存も、新しいテンポの秒数で書かれる（#214）", async ({ page }) => {
+  await menu(page, "追加", "ドラムを追加");
+  await expect.poll(async () => (await savedProject(page))?.tracks[0]?.trimEnd, { timeout: 15_000 }).toBeCloseTo(4, 2);
+
+  /* 作り直しを止めておく。画面のクリップは 4 秒のまま、テンポだけ 90 になる。 */
+  await stallRenders(page, 8000);
+  await setTempo(page, 90);
+  await expect
+    .poll(async () => (await savedProject(page))?.bpm, { timeout: 15_000 })
+    .toBe(90);
+  await expect(page.locator(".clock i")).toHaveText("/ 00:04.00");
+  /* 「90BPM なのに 4 秒で切る」保存になっていない。2小節＝5.33 秒。 */
+  const saved = await savedProject(page);
+  expect(saved?.tracks[0].trimStart).toBe(0);
+  expect(saved?.tracks[0].trimEnd).toBeCloseTo(16 / 3, 3);
+
+  /* 作り直しが載る前に閉じても、読み戻したクリップは全長ある。 */
+  await page.reload();
+  await expect(page.getByTestId("track-head")).toHaveCount(1, { timeout: 15_000 });
+  await expect(page.getByTestId("bpm")).toHaveValue("90");
+  await expect(page.locator(".clock i")).toHaveText("/ 00:05.33");
+});
+
+test("トリムとフェードも、作り直しの前の保存で新しいテンポの秒数になる（#214）", async ({ page }) => {
+  await menu(page, "追加", "ドラムを追加");
+  const before = await page.getByTestId("clip").boundingBox();
+  if (!before) throw new Error("clip not found");
+  /* 右端を 140px（2 秒）左へ → 前半の 1小節だけ残す。 */
+  const y = before.y + before.height / 2;
+  await page.mouse.move(before.x + before.width - 4, y);
+  await page.mouse.down();
+  await page.mouse.move(before.x + before.width - 4 - 140, y, { steps: 5 });
+  await page.mouse.up();
+  await expect(page.locator(".clock i")).toHaveText("/ 00:02.00");
+
+  /* 速くする側でも食い違う（秒のままだと、1小節で切ったはずが 2小節ぶん鳴る）。 */
+  await stallRenders(page, 8000);
+  await setTempo(page, 240);
+  await expect.poll(async () => (await savedProject(page))?.bpm, { timeout: 15_000 }).toBe(240);
+  await expect(page.locator(".clock i")).toHaveText("/ 00:02.00");
+  expect((await savedProject(page))?.tracks[0].trimEnd).toBeCloseTo(1, 3);
+
+  await page.reload();
+  await expect(page.getByTestId("track-head")).toHaveCount(1, { timeout: 15_000 });
+  /* 240BPM の 1小節＝1 秒で切れたまま。 */
+  await expect(page.locator(".clock i")).toHaveText("/ 00:01.00");
+});
+
+test("ドラムの追加を待っている間にテンポを変えても、新しいテンポで出来上がる（#214）", async ({ page }) => {
+  await stallRenders(page, 1500);
+  await menu(page, "追加", "ドラムを追加");
+  /* まだトラックは無い（120BPM でレンダー中）。ここでテンポを変える。 */
+  await expect(page.getByTestId("track-head")).toHaveCount(0);
+  await setTempo(page, 60);
+  await expect(page.getByTestId("track-head")).toHaveCount(0);
+  await stallRenders(page, 0);
+
+  await expect(page.getByTestId("track-head")).toHaveCount(1, { timeout: 10_000 });
+  await expect(page.locator(".clock i")).toHaveText("/ 00:08.00", { timeout: 10_000 });
+  await expect(page.getByTestId("log")).toContainText("60BPM / 2小節");
+});
+
+test("作り直しを待っているドラムを複製しても、両方とも新しいテンポになる（#214）", async ({ page }) => {
+  await menu(page, "追加", "ドラムを追加");
+  await expect.poll(() => clipWidths(page)).toEqual([280]);
+
+  await stallRenders(page, 1500);
+  await setTempo(page, 60);
+  /* 元はまだ 120BPM の音。その音を写した複製も、同じく作り直しが要る。
+     追加した直後なので、ドラム 1 が選択されている。 */
+  await page.keyboard.press("Control+d");
+  await expect(page.getByTestId("track-head")).toHaveCount(2);
+  await expect.poll(() => clipWidths(page)).toEqual([280, 280]);
+  await stallRenders(page, 0);
+
+  await expect.poll(() => clipWidths(page), { timeout: 15_000 }).toEqual([560, 560]);
+  await page.waitForTimeout(800);
+  expect(await clipWidths(page)).toEqual([560, 560]);
 });

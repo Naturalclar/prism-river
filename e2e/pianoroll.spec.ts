@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { expect, menu, setTempo, test, wavWindowHz, wavWindowPeak } from "./helpers";
+import { expect, menu, setTempo, stallRenders, test, wavWindowHz, wavWindowPeak } from "./helpers";
 
 /**
  * ピアノロールでの打ち込み（#55）。ドラム（#54）と同じく手ぶらで始められるので、
@@ -329,4 +329,64 @@ test("ストレッチを掛けた打ち込みも、テンポを変えると掛�
   const hit = wavWindowPeak(file, 4.1, 4.6);
   expect(hit).toBeGreaterThan(2000);
   expect(wavWindowPeak(file, 1.0, 3.5)).toBeLessThan(hit / 5);
+});
+
+test("打ち込みの追加を待っている間にテンポを変えても、新しいテンポで出来上がる（#214）", async ({ page }) => {
+  await stallRenders(page, 1500);
+  await menu(page, "追加", "打ち込みを追加");
+  await expect(page.getByTestId("track-head")).toHaveCount(0);
+  await setTempo(page, 60);
+  await expect(page.getByTestId("track-head")).toHaveCount(0);
+  await stallRenders(page, 0);
+
+  await expect(page.getByTestId("track-head")).toHaveCount(1, { timeout: 10_000 });
+  await expect(page.locator(".clock i")).toHaveText("/ 00:04.00", { timeout: 10_000 });
+  await expect(page.getByTestId("log")).toContainText("60BPM / 1小節");
+});
+
+/** 鳴らし始めた音の、いちばん短い尺といちばん長い尺。 */
+const lengths = (list: { duration: number }[]) => [
+  Math.min(...list.map((s) => s.duration)).toFixed(2),
+  Math.max(...list.map((s) => s.duration)).toFixed(2),
+];
+
+test("再生中にテンポを変えると、新しい長さの音で 1 回だけ組み直され、ドラムと打ち込みは揃ったまま（#214）", async ({ page }) => {
+  /* スピーカー側（オフラインでない AudioContext）で鳴らし始めた音を全部控える。 */
+  await page.addInitScript(() => {
+    const starts: { duration: number; when: number; offset: number }[] = [];
+    Object.assign(window, { liveStarts: starts });
+    const start = AudioBufferSourceNode.prototype.start;
+    AudioBufferSourceNode.prototype.start = function (...args) {
+      if (this.context instanceof AudioContext && this.buffer) {
+        starts.push({ duration: this.buffer.duration, when: args[0] ?? 0, offset: args[1] ?? 0 });
+      }
+      return start.apply(this, args);
+    };
+  });
+  await page.reload();
+  const liveStarts = () =>
+    page.evaluate(() => (window as Window & { liveStarts?: { duration: number; when: number; offset: number }[] }).liveStarts ?? []);
+
+  await menu(page, "追加", "ドラムを追加");
+  await menu(page, "追加", "打ち込みを追加");
+  await putC4(page, 0);
+  await expect(page.getByTestId("log")).toContainText("1音", { timeout: 10_000 });
+
+  await page.keyboard.press("Space");
+  await expect.poll(async () => (await liveStarts()).length).toBe(2);
+  /* 120BPM: ドラム 2小節＝4 秒、打ち込み 1小節＝2 秒。 */
+  expect(lengths(await liveStarts())).toEqual(["2.00", "4.00"]);
+
+  await setTempo(page, 60);
+  await expect(page.locator(".clock i")).toHaveText("/ 00:08.00", { timeout: 10_000 });
+  /* 2 本ぶんの作り直しが載っても、組み直しは 1 回（＝鳴らし直しは 2 本ぶんだけ）。 */
+  await expect.poll(async () => (await liveStarts()).length, { timeout: 10_000 }).toBe(4);
+  await page.waitForTimeout(800);
+  const after = (await liveStarts()).slice(2);
+  expect(after).toHaveLength(2);
+  /* 新しい長さの音で鳴っている。 */
+  expect(lengths(after)).toEqual(["4.00", "8.00"]);
+  /* どちらも同じ時刻に、同じ再生位置から鳴らし直す＝拍が揃ったまま。 */
+  expect(after[0].when).toBeCloseTo(after[1].when, 6);
+  expect(after[0].offset).toBeCloseTo(after[1].offset, 6);
 });
