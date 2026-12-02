@@ -6,19 +6,21 @@ import {
   type Dispatch,
   type SetStateAction,
 } from "react";
-import { engine } from "./audio/instance";
+import { engine, tapper } from "./audio/instance";
 import { Deck } from "./components/Deck";
 import { Dock } from "./components/Dock";
 import { Probe } from "./components/Probe";
 import { ContextMenu, type MenuAt } from "./components/ContextMenu";
 import { Reel } from "./components/Reel";
-import { TrackHead } from "./components/TrackHead";
+import { Rack } from "./components/Rack";
 import {
   autoSaveOn,
   clearProject,
   loadProject,
+  rackOpenSaved,
   saveProject,
   setAutoSaveOn,
+  setRackOpenSaved,
 } from "./lib/store";
 
 /**
@@ -36,6 +38,16 @@ const AUTOSAVE_DELAY = 1200;
    実行なので、メニュー内のキーはメニューに任せる。 */
 const KEY_PASSTHROUGH_INPUTS = new Set(["range", "button", "submit", "reset", "file", "color", "image"]);
 
+/* ヘッダ列を畳む幅（#225）。ドックの 1 枚表示（styles.css の 680px）と同じ境目。 */
+const NARROW = "(max-width:680px)";
+
+/* 開閉を自分で選んだことが無ければ、開いた時点の幅で決める（#225）。狭い画面は畳む。
+   開いた後の幅の変化には付いていかない——ウィンドウの幅を変えている最中に列が開いたり
+   閉じたりすると、見ていた所が横に動く。一度押せば、その選択をこの端末で覚える。 */
+function initialRackOpen(): boolean {
+  return rackOpenSaved() ?? !matchMedia(NARROW).matches;
+}
+
 function ownsKeys(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
   if (target.isContentEditable) return true;
@@ -45,11 +57,11 @@ function ownsKeys(target: EventTarget | null): boolean {
   return false;
 }
 
-/* Z キーか（#159）。文字で見るので QWERTZ 配列（Z と Y の位置が逆）でも Z で効く。
+/* その文字のキーか（#159）。文字で見るので QWERTZ 配列（Z と Y の位置が逆）でも Z で効く。
    ラテン文字が取れない配列（キリル文字など）や IME 中は、物理キーの位置で見る。 */
-function isZ(e: KeyboardEvent): boolean {
-  if (/^[a-z]$/i.test(e.key)) return e.key.toLowerCase() === "z";
-  return e.code === "KeyZ";
+function isLetter(e: KeyboardEvent, letter: string): boolean {
+  if (/^[a-z]$/i.test(e.key)) return e.key.toLowerCase() === letter;
+  return e.code === `Key${letter.toUpperCase()}`;
 }
 
 export default function App() {
@@ -65,6 +77,13 @@ export default function App() {
   const autoTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   /* 自動保存の失敗を伝えるのは一度だけ。毎回出すとログが埋まる。 */
   const autoFailed = useRef(false);
+  /* ヘッダ列の開閉（#225）。この端末の表示設定なので Engine ではなくここに持つ。 */
+  const [rackOpen, setRackOpen] = useState(initialRackOpen);
+  const toggleRack = () => {
+    const next = !rackOpen;
+    setRackOpenSaved(next);
+    setRackOpen(next);
+  };
   /* 右クリックメニュー（#78）。表示だけの状態なのでここに置く。 */
   const [menu, setMenu] = useState<MenuAt | null>(null);
 
@@ -234,7 +253,7 @@ export default function App() {
     );
   };
 
-  /* Space で再生／一時停止、Delete / Backspace で選択中トラックの削除。
+  /* Space で再生／一時停止、Delete / Backspace で選択中トラックの削除、T でタップテンポ。
      文字を打つ欄（数値・テキスト入力、select 等）のキー入力だけは横取りしない。
      ボタンやスライダーはクリックするとフォーカスが残るので、以前のように
      input / button 全部を素通しにすると、ミュートを押した直後の Space が
@@ -259,7 +278,7 @@ export default function App() {
          汎用のアンドゥではない。ログに削除の通知と「元に戻す」が出ている間だけ効く。
          Shift 付き（やり直し）は扱わない。文字入力欄の Ctrl+Z は ownsKeys で上に
          素通しになり、ブラウザ標準の取り消しのまま。 */
-      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && isZ(e)) {
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && isLetter(e, "z")) {
         if (engine.restoreRemoved()) e.preventDefault();
         return;
       }
@@ -268,6 +287,14 @@ export default function App() {
       if ((e.key === "," || e.key === ".") && !e.ctrlKey && !e.metaKey && !e.altKey) {
         e.preventDefault();
         engine.stepTakeOfSelected(e.key === "," ? -1 : 1);
+        return;
+      }
+      /* T でタップテンポ（#217）。Space は再生のままにして、聴きながら叩けるようにする。
+         押しっぱなしのリピートは叩いた回数に数えない。修飾キーつきは横取りしない
+         （Ctrl+T などブラウザのもの）。 */
+      if (isLetter(e, "t") && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey) {
+        e.preventDefault();
+        if (!e.repeat) tapper.tap(e.timeStamp);
         return;
       }
       if (e.code !== "Space") return;
@@ -307,7 +334,7 @@ export default function App() {
       />
 
       <div
-        className={`stage${armed ? " armed" : ""}`}
+        className={`stage${armed ? " armed" : ""}${rackOpen ? "" : " rack-folded"}`}
         onContextMenu={(e) => {
           /* クリップ / ヘッダ（data-track-id 持ち）の上でだけ自前メニューを出す。
              委譲にしてあるのは、Reel → Clip とプロップを掘らないため。 */
@@ -340,22 +367,7 @@ export default function App() {
           if (e.dataTransfer.files.length) void engine.ingest(e.dataTransfer.files);
         }}
       >
-        <div className="rack">
-          <div className="rack-top">Tracks</div>
-          <div className="rack-list" ref={rackList}>
-            {snap.tracks.map((t) => (
-              <TrackHead
-                t={t}
-                fxOpen={snap.fxId === t.id}
-                drumsOpen={snap.drumsId === t.id}
-                rollOpen={snap.rollId === t.id}
-                stretchOpen={snap.stretchId === t.id}
-                busNames={snap.busNames}
-                key={t.id}
-              />
-            ))}
-          </div>
-        </div>
+        <Rack snap={snap} open={rackOpen} onToggle={toggleRack} list={rackList} />
 
         <Reel snap={snap} rack={rackList} />
 

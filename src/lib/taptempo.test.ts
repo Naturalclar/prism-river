@@ -1,0 +1,146 @@
+import { describe, expect, it } from "vitest";
+import { TAP_INTERVALS, TAP_MIN, TAP_RESET_MS, tapSeries, tapTempo } from "./taptempo";
+
+/** `gap` ms おきに `n` 回叩いた時刻。 */
+const every = (gap: number, n: number, from = 1000) => Array.from({ length: n }, (_, i) => from + i * gap);
+
+/** 間隔の並びから時刻の並びを作る。 */
+function fromIntervals(intervals: number[]): number[] {
+  const ts = [1000];
+  for (const v of intervals) ts.push(ts[ts.length - 1] + v);
+  return ts;
+}
+
+describe("tapTempo", () => {
+  it("500ms 間隔は 120、600ms 間隔は 100", () => {
+    expect(tapTempo(every(500, 5))).toBe(120);
+    expect(tapTempo(every(600, 5))).toBe(100);
+    expect(tapTempo(every(500, 12))).toBe(120);
+  });
+
+  it("4 回に満たないうちは出さない", () => {
+    expect(tapTempo([])).toBeNull();
+    for (let n = 1; n < TAP_MIN; n++) expect(tapTempo(every(500, n))).toBeNull();
+    expect(tapTempo(every(500, TAP_MIN))).toBe(120);
+  });
+
+  it("各タップが ±20ms ぶれても ±1 BPM に収まる", () => {
+    /* 決まった乱数列（LCG）で何通りか。 */
+    let seed = 12345;
+    const rand = () => {
+      seed = (seed * 1103515245 + 12345) & 0x7fffffff;
+      return seed / 0x7fffffff;
+    };
+    for (let round = 0; round < 200; round++) {
+      const taps = every(500, TAP_INTERVALS + 1).map((t) => t + (rand() * 2 - 1) * 20);
+      const bpm = tapTempo(taps)!;
+      expect(Math.abs(bpm - 120)).toBeLessThanOrEqual(1);
+    }
+    /* いちばん不利な並び: 最初だけ早く、最後だけ遅い（とその逆）。 */
+    const base = every(500, TAP_INTERVALS + 1);
+    const wide = base.map((t, i) => t + (i === 0 ? -20 : i === base.length - 1 ? 20 : 0));
+    const narrow = base.map((t, i) => t + (i === 0 ? 20 : i === base.length - 1 ? -20 : 0));
+    expect(Math.abs(tapTempo(wide)! - 120)).toBeLessThanOrEqual(1);
+    expect(Math.abs(tapTempo(narrow)! - 120)).toBeLessThanOrEqual(1);
+  });
+
+  it("2 秒以上あいたらやり直す", () => {
+    /* 600ms で 5 回 → 2 秒あけて 500ms で叩き直す。 */
+    const first = every(600, 5);
+    const again = (n: number) => every(500, n, first[4] + TAP_RESET_MS);
+    expect(tapTempo(first)).toBe(100);
+    /* 叩き直して 4 回そろうまでは、前の 100 も引きずらない。 */
+    expect(tapTempo([...first, ...again(1)])).toBeNull();
+    expect(tapTempo([...first, ...again(3)])).toBeNull();
+    expect(tapTempo([...first, ...again(4)])).toBe(120);
+    /* 2 秒にわずかに届かない間隔は、やり直しにしない（40 BPM＝1500ms は叩ける）。 */
+    expect(tapTempo(every(1500, 4))).toBe(40);
+  });
+
+  it("押しそこね（1 回抜け / 二度押し）の間隔は捨てる", () => {
+    /* 500ms おきの途中で 1 回抜かした（1000ms あいた）。 */
+    expect(tapTempo([0, 500, 1000, 2000, 2500, 3000])).toBe(120);
+    /* 途中で二度押し（500 が 80 と 420 に割れた）。80 は捨て、420 は残るので少し速く出る。 */
+    const doubled = tapTempo([0, 500, 1000, 1080, 1500, 2000, 2500, 3000])!;
+    expect(doubled).toBeGreaterThanOrEqual(120);
+    expect(doubled).toBeLessThanOrEqual(123);
+    /* 捨てなければ 1000ms が平均を引き下げて 100 になる。 */
+    expect(tapTempo([0, 500, 1000, 2000, 2500])).toBe(120);
+  });
+
+  it("間隔が 2 つの山に同数で割れても数を返す（山の間に中央値が落ちても全部は捨てない）", () => {
+    /* 毎回の二度押し: 1 拍が 500 と 80 に割れる。拍は長いほうで、240 ではない。 */
+    expect(tapTempo(fromIntervals([500, 80, 500, 80]))).toBe(120);
+    expect(tapTempo(fromIntervals([400, 100, 400, 100, 400, 100, 400, 100]))).toBe(150);
+    /* 長いほうが短いほうのほぼ 2 倍・3 倍なら、拍を抜かした間隔。短いほうが拍。 */
+    expect(tapTempo(fromIntervals([500, 1000, 500, 1000]))).toBe(120);
+    expect(tapTempo(fromIntervals([500, 1040, 480, 960]))).toBe(122);
+    expect(tapTempo(fromIntervals([400, 1200, 400, 1200]))).toBe(150);
+    expect(tapTempo(fromIntervals([500, 500, 1600, 1600]))).toBe(120);
+    /* 倍数から離れていれば、途中で速さを変えたものとして長いほう。 */
+    expect(tapTempo(fromIntervals([500, 500, 1300, 1300]))).toBe(46);
+    expect(tapTempo(fromIntervals([300, 300, 1400, 1400]))).toBe(43);
+    /* 同数でなければ多いほう。 */
+    expect(tapTempo(fromIntervals([500, 500, 500, 1600, 1600]))).toBe(120);
+    expect(tapTempo(fromIntervals([80, 500, 80, 80, 500, 80, 80]))).toBe(240);
+  });
+
+  it("どんな並びでも NaN や無限大を返さない", () => {
+    let seed = 2024;
+    const rand = () => {
+      seed = (seed * 1103515245 + 12345) & 0x7fffffff;
+      return seed / 0x7fffffff;
+    };
+    /* 極端に短い・長い・0・負（時刻が戻る）の間隔を混ぜる。 */
+    const pick = () => {
+      const r = rand();
+      if (r < 0.1) return 0;
+      if (r < 0.15) return -rand() * 500;
+      if (r < 0.3) return rand() * 5;
+      if (r < 0.45) return 1500 + rand() * 600;
+      return 50 + rand() * 1500;
+    };
+    for (let round = 0; round < 5000; round++) {
+      const n = Math.floor(rand() * 14);
+      const taps = fromIntervals(Array.from({ length: n }, pick));
+      const bpm = tapTempo(taps);
+      if (bpm === null) continue;
+      expect(Number.isInteger(bpm), JSON.stringify(taps)).toBe(true);
+      expect(bpm).toBeGreaterThanOrEqual(40);
+      expect(bpm).toBeLessThanOrEqual(240);
+    }
+    expect(tapTempo([Number.NaN, 1, 2, 3])).toBeNull();
+  });
+
+  it("直近 8 個の間隔だけを見る（叩きながら速さを変えると追いつく）", () => {
+    const slow = every(600, 6);
+    const fast = every(500, TAP_INTERVALS + 1, slow[5] + 500);
+    expect(tapTempo([...slow, ...fast])).toBe(120);
+  });
+
+  it("整数に丸め、40〜240 に収める", () => {
+    expect(tapTempo(every(130, 6))).toBe(240); // 461 BPM 相当
+    expect(tapTempo(every(1900, 4))).toBe(40); // 31.6 BPM 相当
+    expect(tapTempo(every(460, 5))).toBe(130); // 130.43…
+    expect(Number.isInteger(tapTempo(every(333, 5)))).toBe(true);
+  });
+
+  it("同じ時刻が並んでも壊れない", () => {
+    expect(tapTempo([100, 100, 100, 100])).toBeNull();
+  });
+});
+
+describe("tapSeries", () => {
+  it("最後に 2 秒以上あいた所より後ろだけを残す", () => {
+    expect(tapSeries([0, 500, 1000, 3000, 3500])).toEqual([3000, 3500]);
+    expect(tapSeries([0, 500, 2499])).toEqual([0, 500, 2499]);
+    expect(tapSeries([0, 500, 2500])).toEqual([2500]);
+    expect(tapSeries([])).toEqual([]);
+  });
+
+  it("間隔 8 個ぶん（時刻 9 個）までに切り詰める", () => {
+    const kept = tapSeries(every(500, 20));
+    expect(kept).toHaveLength(TAP_INTERVALS + 1);
+    expect(kept.at(-1)).toBe(1000 + 19 * 500);
+  });
+});

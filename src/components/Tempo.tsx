@@ -1,5 +1,11 @@
-import { useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
-import { engine } from "../audio/instance";
+import {
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type PointerEvent as ReactPointerEvent,
+} from "react";
+import { engine, tapper } from "../audio/instance";
 import { BPM_MAX, BPM_MIN, clampBpm } from "../lib/grid";
 
 /** これ以下の移動はクリック（＝入力欄へのフォーカス）と見なす。 */
@@ -14,11 +20,15 @@ const PX_PER_BPM = 3;
  * - クリックして数字を打ち、Enter か欄の外を押すと確定。Escape で取り消し
  * - フォーカス中は ↑↓ で ±1（Shift で ±10）。小数のテンポからは隣の整数へ
  *
- * 小数（92.5 など）も打てる。ドラッグと ↑↓ は整数刻み。
+ * - TAP を拍に合わせて 4 回以上叩く（`T` キーでも）と、その間隔から決まる（#217）
+ *
+ * 小数（92.5 など）も打てる。ドラッグと ↑↓、タップは整数刻み。
  *
  * 正本は Engine（`snap.bpm`）。打っている途中の文字列だけをここで持ち、確定まで
  * Engine には渡さない——「96」を打つ途中の「9」で 40 に丸められないように。
  * ドラッグ中もクリップの移動と同じく DOM を直に書き、離したときだけ渡す。
+ * タップも同じで、叩いている間は見込みを欄に出すだけにして、叩き終わりに 1 回渡す
+ * （`src/audio/tapper.ts`）。欄を触ったらその場で確定し、見えている値から続ける。
  */
 export function Tempo({ bpm }: { bpm: number }) {
   /** 打っている途中の文字列。null なら Engine の値をそのまま出す。 */
@@ -34,7 +44,13 @@ export function Tempo({ bpm }: { bpm: number }) {
   /* Escape で欄を出るときの blur では確定しない。 */
   const cancelled = useRef(false);
 
-  const shown = String(Math.round(bpm * 100) / 100);
+  /* 叩いている途中の見込み（まだ Engine に入っていない）。表示だけの値。 */
+  const tapped = useSyncExternalStore(tapper.subscribe, tapper.getEstimate);
+
+  const committed = String(Math.round(bpm * 100) / 100);
+  const shown = tapped === null ? committed : String(tapped);
+  /* TAP にフォーカスして Enter を押しっぱなしにしているか。リピートの click は数えない。 */
+  const held = useRef(false);
 
   /* ドラッグ中は欄を DOM に直に書いている。その間に別の理由（再生の開始など）で
      描き直しが入ると React が確定値で上書きするので、描画のたびに書き戻す。 */
@@ -56,7 +72,11 @@ export function Tempo({ bpm }: { bpm: number }) {
     /* 数字を打っている途中はドラッグにしない。キャレットを置こうとした指のぶれで
        値が動いたり、打ちかけが確定されたりしないように。 */
     if (draftRef.current !== null) return;
-    drag.current = { y0: e.clientY, from: bpm, to: bpm, moved: false };
+    /* 叩いた見込みが出ていれば先に確定し、その値からドラッグを始める。この描画の
+       `bpm` は確定前の値なので、Engine から読み直す。 */
+    tapper.flush();
+    const from = engine.getSnapshot().bpm;
+    drag.current = { y0: e.clientY, from, to: from, moved: false };
     e.currentTarget.setPointerCapture(e.pointerId);
   };
 
@@ -84,61 +104,102 @@ export function Tempo({ bpm }: { bpm: number }) {
     if (!d.moved) return;
     /* 値が変わらなかった（端で止まった等）ときは React が value を書き直さないので、
        直書きした分は自分で戻す。 */
-    e.currentTarget.value = shown;
+    /* ドラッグ中に `T` で叩いた分は捨てる。あとから確定して、いま離した値を上書きしない。
+       取り消し（pointercancel）でも、ドラッグを始めた時点の値に戻すのでそろえて捨てる。 */
+    tapper.cancel();
+    e.currentTarget.value = String(Math.round(engine.getSnapshot().bpm * 100) / 100);
     if (apply) engine.setBpm(d.to);
   };
 
   return (
-    <label className="tempo">
-      <input
-        ref={input}
-        type="number"
-        inputMode="decimal"
-        min={BPM_MIN}
-        max={BPM_MAX}
-        /* 小数のテンポも正当な値にする（step=1 だと 92.5 が不正な入力扱いになる）。 */
-        step="any"
-        data-testid="bpm"
-        aria-label="テンポ（BPM）"
-        title="テンポ（上下にドラッグ、または数字を打って Enter）"
-        /* 桁数に合わせて広げる。固定幅だと 133.33 のような小数が欄からはみ出して切れる。
-           6 桁（240.00 まで）で頭打ちにする——長く打ち続けても Deck を折り返させない。 */
-        style={{ width: `${Math.min(6, Math.max(3, (draft ?? shown).length)) + 1.2}ch` }}
-        value={draft ?? shown}
-        onChange={(e) => setDraft(e.currentTarget.value)}
-        onFocus={(e) => e.currentTarget.select()}
-        onBlur={(e) => {
-          if (cancelled.current) {
-            cancelled.current = false;
-            setDraft(null);
-            return;
-          }
-          if (draftRef.current !== null) commit(e.currentTarget.value);
+    <span className="tempo-line">
+      <label className="tempo">
+        <input
+          ref={input}
+          type="number"
+          inputMode="decimal"
+          min={BPM_MIN}
+          max={BPM_MAX}
+          /* 小数のテンポも正当な値にする（step=1 だと 92.5 が不正な入力扱いになる）。 */
+          step="any"
+          data-testid="bpm"
+          aria-label="テンポ（BPM）"
+          title="テンポ（上下にドラッグ、または数字を打って Enter）"
+          /* 桁数に合わせて広げる。固定幅だと 133.33 のような小数が欄からはみ出して切れる。
+             6 桁（240.00 まで）で頭打ちにする——長く打ち続けても Deck を折り返させない。 */
+          style={{ width: `${Math.min(6, Math.max(3, (draft ?? shown).length)) + 1.2}ch` }}
+          value={draft ?? shown}
+          /* 叩いている途中（まだ確定していない値）の印。 */
+          data-tapping={tapped === null ? undefined : ""}
+          onChange={(e) => setDraft(e.currentTarget.value)}
+          onFocus={(e) => {
+            /* 叩いた見込みが出ていれば確定してから入る（↑↓ が見えている値から動くように）。
+               確定する値は欄に出ている見込みと同じなので、全選択は外れない。 */
+            tapper.flush();
+            e.currentTarget.select();
+          }}
+          onBlur={(e) => {
+            if (cancelled.current) {
+              cancelled.current = false;
+              setDraft(null);
+              return;
+            }
+            if (draftRef.current !== null) commit(e.currentTarget.value);
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              commit(e.currentTarget.value);
+              /* 確定したら欄を出る。入ったままだと Space が再生にならない（#151）。 */
+              e.currentTarget.blur();
+            } else if (e.key === "Escape") {
+              cancelled.current = true;
+              e.currentTarget.blur();
+            } else if (e.key === "ArrowUp" || e.key === "ArrowDown") {
+              /* ブラウザ任せだと打ちかけの文字列から増減する。確定値から ±1 にそろえる。
+                 小数のテンポからは隣の整数へ（92.5 の ↑ は 93、↓ は 92）。 */
+              e.preventDefault();
+              setDraft(null);
+              const up = e.key === "ArrowUp";
+              const n = e.shiftKey ? 10 : 1;
+              engine.setBpm(up ? Math.floor(bpm) + n : Math.ceil(bpm) - n);
+            }
+          }}
+          onPointerDown={onPointerDown}
+          onPointerMove={onPointerMove}
+          onPointerUp={(e) => endDrag(e, true)}
+          onPointerCancel={(e) => endDrag(e, false)}
+        />
+        <span>BPM</span>
+      </label>
+      <button
+        type="button"
+        className="tap"
+        data-testid="tap"
+        aria-label="タップテンポ"
+        title="拍に合わせて 4 回以上叩くとテンポになる（T キーでも）"
+        /* ポインタは押した瞬間に数える（click は離したときで、拍から遅れる）。キーボードや
+           支援技術からの click（detail が 0）は、対になる pointerdown が無いのでそこで数える。 */
+        onPointerDown={(e) => {
+          if (e.button === 0) tapper.tap(e.timeStamp);
         }}
+        onClick={(e) => {
+          if (e.detail === 0 && !held.current) tapper.tap(e.timeStamp);
+        }}
+        /* Enter を押しっぱなしにすると、リピートのたびに click が来る（33ms おき＝240 に
+           なってしまう）。`T` キーと同じく、叩いた数には入れない。 */
         onKeyDown={(e) => {
-          if (e.key === "Enter") {
-            commit(e.currentTarget.value);
-            /* 確定したら欄を出る。入ったままだと Space が再生にならない（#151）。 */
-            e.currentTarget.blur();
-          } else if (e.key === "Escape") {
-            cancelled.current = true;
-            e.currentTarget.blur();
-          } else if (e.key === "ArrowUp" || e.key === "ArrowDown") {
-            /* ブラウザ任せだと打ちかけの文字列から増減する。確定値から ±1 にそろえる。
-               小数のテンポからは隣の整数へ（92.5 の ↑ は 93、↓ は 92）。 */
-            e.preventDefault();
-            setDraft(null);
-            const up = e.key === "ArrowUp";
-            const n = e.shiftKey ? 10 : 1;
-            engine.setBpm(up ? Math.floor(bpm) + n : Math.ceil(bpm) - n);
-          }
+          held.current = e.repeat;
         }}
-        onPointerDown={onPointerDown}
-        onPointerMove={onPointerMove}
-        onPointerUp={(e) => endDrag(e, true)}
-        onPointerCancel={(e) => endDrag(e, false)}
-      />
-      <span>BPM</span>
-    </label>
+        onKeyUp={() => {
+          held.current = false;
+        }}
+        /* 押したままフォーカスが移ると keyup はここへ来ない。残さない。 */
+        onBlur={() => {
+          held.current = false;
+        }}
+      >
+        TAP
+      </button>
+    </span>
   );
 }
