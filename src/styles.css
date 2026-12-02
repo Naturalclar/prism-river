@@ -508,6 +508,16 @@ input.head-name-edit{
 .head-row .tog{flex:none}
 .transpose-toggle{display:block; width:auto; flex-shrink:0; padding:0 5px; white-space:nowrap}
 .tog.x[aria-pressed="true"]{background:var(--danger); border-color:var(--danger); color:var(--danger-ink)}
+/* コンプが効いている間の FX ボタン（#247）。ヘッダに要素を足さず、ボタンの見た目で示す。
+   色だけに頼らない: 右上に --good の小さな点（形の手がかり）を付ける。押下中（--accent の塗り）は
+   --good の枠と塗りの明るさがほぼ同じ（輝度比 1.1〜1.2）なので、枠の内側に --bg の輪を挟んで
+   明暗の差で縁取る。点は ::after（::before は当たり判定の拡張）で、押す判定には加わらない。 */
+.fx-toggle[data-comp-active]{border-color:var(--good); box-shadow:inset 0 0 0 1px var(--good)}
+.fx-toggle[data-comp-active][aria-pressed="true"]{box-shadow:inset 0 0 0 1px var(--bg)}
+.fx-toggle[data-comp-active]::after{
+  content:""; position:absolute; top:-3px; right:-3px; width:6px; height:6px; border-radius:50%;
+  background:var(--good); box-shadow:0 0 0 1.5px var(--panel); pointer-events:none;
+}
 /* グループバスの割り当て（3択トグル）。--bc は各バスの色。 */
 .bus-pick{display:flex; gap:4px; height:20px; margin-bottom:2px}
 .bus-seg{
@@ -726,6 +736,15 @@ button.busname:hover, button.busname:focus-visible{text-decoration-style:solid; 
 .fxpanel .head-pot span{width:40px}
 .stretchpanel .head-pot span{width:auto}
 .fxpanel .head-pot em{width:48px}
+/* コンプの列だけ「MAKEUP」（#247）が入る幅にする。EQ の列は短いラベルのまま、スライダーを広く。 */
+.fx-col:has(> .fx-gr) .head-pot span{width:50px}
+/* ゲインリダクションのメーター（#247）。スライダーと同じ行の高さに、細い横棒で 0〜-20dB を出す。
+   振れは左から（掛かった量が伸びる）。幅は onFrame が直に書く。 */
+/* GR の行は押す物が無いので、スライダーの行（当たり判定の 24px）より低くてよい。コンプの列が
+   2 段（KNEE / MAKEUP）伸びたぶん、1440×900 で FX パネルが中でスクロールし始めないよう詰める。 */
+.dock .head-pot.fx-gr{min-height:14px}
+.gr-meter{flex:1 1 auto; min-width:0; height:6px; border-radius:3px; background:var(--lane); box-shadow:inset 0 0 0 1px var(--line-strong); overflow:hidden}
+.gr-meter i{display:block; height:100%; width:0; background:var(--accent)}
 .fxpanel input[type=range]:disabled{opacity:.35; cursor:default}
 /* FX パネルの .ghost は小さい版（#153）。同じ .fxpanel を土台にする移調・テンポパネル
    （.stretchpanel）は押しやすさを保つため除く。 */

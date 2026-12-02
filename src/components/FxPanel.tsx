@@ -1,9 +1,9 @@
-import type { CSSProperties, ReactNode } from "react";
+import { useEffect, useRef, type CSSProperties, type ReactNode } from "react";
 import { MAX_COMPARE_SECONDS } from "../audio/comparison";
 import { PitchPanel } from "./PitchPanel";
 import { engine } from "../audio/instance";
 import type { FxTarget, Snapshot } from "../audio/engine";
-import { findFx, FX_RANGES, type FxItem } from "../lib/fx";
+import { findFx, FX_RANGES, GR_FLOOR_DB, grReading, type FxItem } from "../lib/fx";
 
 const BANDS = [
   ["low", "LOW"],
@@ -11,16 +11,19 @@ const BANDS = [
   ["high", "HIGH"],
 ] as const;
 
+/* 並びは Logic の Compressor に寄せる（掛かり方 → 時間 → 戻し）。MAKEUP は最後（#247）。 */
 const COMP: readonly {
-  key: "threshold" | "ratio" | "attack" | "release";
+  key: "threshold" | "ratio" | "knee" | "attack" | "release" | "makeup";
   label: string;
   step: number;
   show: (v: number) => string;
 }[] = [
   { key: "threshold", label: "THR", step: 1, show: (v) => `${v} dB` },
   { key: "ratio", label: "RATIO", step: 0.5, show: (v) => `${v}:1` },
+  { key: "knee", label: "KNEE", step: 1, show: (v) => `${v} dB` },
   { key: "attack", label: "ATK", step: 0.001, show: (v) => `${Math.round(v * 1000)} ms` },
   { key: "release", label: "REL", step: 0.01, show: (v) => `${Math.round(v * 1000)} ms` },
+  { key: "makeup", label: "MAKEUP", step: 0.5, show: (v) => (v > 0 ? `+${v} dB` : "0 dB") },
 ];
 
 /**
@@ -160,9 +163,58 @@ export function FxChainEditor({ name, chain, target, children }: {
                 <em>{c.show(comp.params[c.key])}</em>
               </div>
             ))}
+
+            <GrMeter name={name} target={target} />
           </div>
         )}
       </div>
     </>
+  );
+}
+
+/**
+ * コンプのゲインリダクション（#247）。0〜-20dB の細いメーターと数字。値は毎フレーム
+ * 変わるので、ほかのメーターと同じく `engine.onFrame` で DOM を直に書く（React の
+ * 再描画に乗せない）。停止中・コンプ OFF は Engine が 0 を返す。
+ */
+function GrMeter({ name, target }: { name: string; target: FxTarget }) {
+  const meter = useRef<HTMLDivElement>(null);
+  const bar = useRef<HTMLElement>(null);
+  const label = useRef<HTMLElement>(null);
+  const { kind, id } = target;
+
+  useEffect(() => {
+    let last = "";
+    const draw = () => {
+      const r = grReading(engine.compReduction({ kind, id }));
+      /* 表示が変わらないフレームでは DOM に触らない（停止中も onFrame は来る）。 */
+      if (r.label === last) return;
+      last = r.label;
+      if (bar.current) bar.current.style.width = `${r.fill * 100}%`;
+      if (label.current) label.current.textContent = r.label;
+      meter.current?.setAttribute("aria-valuenow", Math.max(GR_FLOOR_DB, r.db).toFixed(1));
+      meter.current?.setAttribute("aria-valuetext", r.label);
+    };
+    /* 数字と aria-valuenow は React に持たせず、ここだけが書く（最初の 1 回もここで）。 */
+    draw();
+    return engine.onFrame(draw);
+  }, [kind, id]);
+
+  return (
+    <div className="head-pot fx-gr">
+      <span>GR</span>
+      <div
+        ref={meter}
+        className="gr-meter"
+        role="meter"
+        aria-label={`${name} のコンプのゲインリダクション`}
+        aria-valuemin={GR_FLOOR_DB}
+        aria-valuemax={0}
+        data-testid="fx-gr"
+      >
+        <i ref={bar} />
+      </div>
+      <em ref={label} data-testid="fx-gr-value" />
+    </div>
   );
 }

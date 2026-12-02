@@ -44,7 +44,7 @@ const track: TrackMeta = {
   fx: {
     chain: [
       { id: "eq3", type: "eq3", on: true, params: { low: -6, mid: 2, high: 0 } },
-      { id: "comp", type: "comp", on: true, params: { threshold: -30, ratio: 8, attack: 0.01, release: 0.4 } },
+      { id: "comp", type: "comp", on: true, params: { threshold: -30, ratio: 8, attack: 0.01, release: 0.4, knee: 30, makeup: 0 } },
     ],
   },
   color: "#6E8FD4",
@@ -129,14 +129,15 @@ describe("decodeMeta", () => {
   it("パラメータが欠けた要素は、既定値で補って読める（知らないパラメータは落ちる）", () => {
     const chain = [
       { id: "eq3", type: "eq3", on: true, params: { low: -6 } },
-      { id: "comp", type: "comp", on: true, params: { threshold: -30, knee: 12 } },
+      /* lookahead はどの版にも無いパラメータ（ここでは「知らないパラメータ」の代表）。 */
+      { id: "comp", type: "comp", on: true, params: { threshold: -30, lookahead: 12 } },
     ];
     const decoded = decodeMeta(JSON.stringify({ ...meta, tracks: [{ ...track, fx: { room: 0.1, chain } }] }));
     expect(decoded?.tracks[0].fx).toEqual({
       room: 0.1,
       chain: [
         { id: "eq3", type: "eq3", on: true, params: { low: -6, mid: 0, high: 0 } },
-        { id: "comp", type: "comp", on: true, params: { threshold: -30, ratio: 4, attack: 0.003, release: 0.25 } },
+        { id: "comp", type: "comp", on: true, params: { threshold: -30, ratio: 4, attack: 0.003, release: 0.25, knee: 30, makeup: 0 } },
       ],
     });
   });
@@ -325,6 +326,21 @@ describe("テイクの保存", () => {
 
   it("v2 にテイクが付いていたら null（テイクは v3 から）", () => {
     expect(decodeMeta(JSON.stringify({ ...withTakes, version: 2 }))).toBeNull();
+  });
+
+  /* #247 で v4 に上げた。v3（テイクあり・コンプに knee / makeup の無い）保存はそのまま読め、
+     knee / makeup は足す前と同じ音になる既定値（30 / 0）で補われる。 */
+  it("v3 の保存は、テイクも含めてそのまま読め、コンプの knee / makeup は既定値で補う", () => {
+    const v3chain = track.fx.chain.map((x) => {
+      if (x.type !== "comp") return x;
+      const { knee: _knee, makeup: _makeup, ...params } = x.params;
+      return { ...x, params };
+    });
+    const v3 = { ...withTakes, version: 3, tracks: withTakes.tracks.map((t) => ({ ...t, fx: { chain: v3chain } })) };
+    const decoded = decodeMeta(JSON.stringify(v3));
+    expect(decoded?.version).toBe(PROJECT_VERSION);
+    expect(decoded?.tracks[0].takes).toEqual(retaken.takes);
+    expect(decoded?.tracks.map((t) => t.fx.chain)).toEqual([track.fx.chain, track.fx.chain]);
   });
 
   it("使っているテイクの枠（null）がちょうど1つでなければ null", () => {

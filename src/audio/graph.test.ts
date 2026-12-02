@@ -30,7 +30,9 @@ function fakeCtx() {
   };
   const ctx = {
     createBiquadFilter: () => make("biquad", ["frequency", "gain", "Q"]),
-    createDynamicsCompressor: () => make("comp", ["threshold", "ratio", "attack", "release"]),
+    createDynamicsCompressor: () => make("comp", ["threshold", "ratio", "attack", "release", "knee"]),
+    /* コンプのユニットの中のメイクアップ（#247）。今のところ GainNode を作るのはここだけ。 */
+    createGain: () => make("makeup", ["gain"]),
   };
   return { ctx: ctx as unknown as BaseAudioContext, made };
 }
@@ -55,17 +57,17 @@ const value = (node: FakeNode, param: string) => (node[param] as { value: number
 const eq = (over: Partial<FxItem> = {}): FxItem =>
   ({ id: "eq3", type: "eq3", on: true, params: { low: -6, mid: 2, high: 1 }, ...over }) as FxItem;
 const comp = (over: Partial<FxItem> = {}): FxItem =>
-  ({ id: "comp", type: "comp", on: true, params: { threshold: -30, ratio: 8, attack: 0.01, release: 0.4 }, ...over }) as FxItem;
+  ({ id: "comp", type: "comp", on: true, params: { threshold: -30, ratio: 8, attack: 0.01, release: 0.4, knee: 30, makeup: 0 }, ...over }) as FxItem;
 
 describe("insertFxChain", () => {
   it("配列の並びどおりに、入力と出力の間へ挿す", () => {
     const { ctx } = fakeCtx();
     const a = ends();
     wire(ctx, a, [eq(), comp()]);
-    expect(path(a.input, a.output)).toEqual(["in", "biquad", "biquad", "biquad", "comp", "out"]);
+    expect(path(a.input, a.output)).toEqual(["in", "biquad", "biquad", "biquad", "comp", "makeup", "out"]);
     const b = ends();
     wire(ctx, b, [comp(), eq()]);
-    expect(path(b.input, b.output)).toEqual(["in", "comp", "biquad", "biquad", "biquad", "out"]);
+    expect(path(b.input, b.output)).toEqual(["in", "comp", "makeup", "biquad", "biquad", "biquad", "out"]);
   });
 
   it("空の配列・全部 OFF なら直結で、tail は入力ノード", () => {
@@ -94,7 +96,7 @@ describe("insertFxChain", () => {
     const { ctx } = fakeCtx();
     const e = ends();
     const { tail } = wire(ctx, e, [eq(), comp()]);
-    expect((tail as unknown as FakeNode).kind).toBe("comp");
+    expect((tail as unknown as FakeNode).kind).toBe("makeup");
     expect((tail as unknown as FakeNode).outs).toEqual([e.output]);
   });
 
@@ -102,7 +104,8 @@ describe("insertFxChain", () => {
     const { ctx, made } = fakeCtx();
     wire(ctx, ends(), [eq(), comp()]);
     expect(made.slice(0, 3).map((n) => value(n, "gain"))).toEqual([-6, 2, 1]);
-    expect(["threshold", "ratio", "attack", "release"].map((p) => value(made[3], p))).toEqual([-30, 8, 0.01, 0.4]);
+    expect(["threshold", "ratio", "attack", "release", "knee"].map((p) => value(made[3], p))).toEqual([-30, 8, 0.01, 0.4, 30]);
+    expect(value(made[4], "gain")).toBe(1);
   });
 
   it("units を渡すと、張り直してもノードを使い回す（OFF にしても捨てない）", () => {
@@ -111,15 +114,15 @@ describe("insertFxChain", () => {
     const units = new Map<string, FxUnit>();
     const opts = { units, keepFlat: true };
     let w = wire(ctx, e, [eq(), comp()], opts);
-    expect(made).toHaveLength(4);
+    expect(made).toHaveLength(5);
     for (const on of [false, true, false, true]) {
       w.disconnect();
       w = wire(ctx, e, [eq(), comp({ on })], opts);
       expect(path(e.input, e.output)).toEqual(
-        on ? ["in", "biquad", "biquad", "biquad", "comp", "out"] : ["in", "biquad", "biquad", "biquad", "out"],
+        on ? ["in", "biquad", "biquad", "biquad", "comp", "makeup", "out"] : ["in", "biquad", "biquad", "biquad", "out"],
       );
     }
-    expect(made).toHaveLength(4);
+    expect(made).toHaveLength(5);
     expect([...units.keys()]).toEqual(["eq3", "comp"]);
   });
 
@@ -128,9 +131,11 @@ describe("insertFxChain", () => {
     const e = ends();
     const units = new Map<string, FxUnit>();
     wire(ctx, e, [comp({ on: true })], { units }).disconnect();
-    wire(ctx, e, [{ ...comp(), params: { threshold: -50, ratio: 2, attack: 0.05, release: 0.1 } } as FxItem], { units });
-    expect(made).toHaveLength(1);
+    wire(ctx, e, [{ ...comp(), params: { threshold: -50, ratio: 2, attack: 0.05, release: 0.1, knee: 6, makeup: 6 } } as FxItem], { units });
+    expect(made).toHaveLength(2);
     expect(value(made[0], "threshold")).toBe(-50);
+    expect(value(made[0], "knee")).toBe(6);
+    expect(value(made[1], "gain")).toBeCloseTo(1.995, 3);
   });
 
   /* PR #268 のレビュー指摘 1。既定の配列で作った EQ のノード（id "eq3"）を持った
@@ -145,9 +150,9 @@ describe("insertFxChain", () => {
     expect(units.get("eq3")?.type).toBe("eq3");
 
     wire(ctx, e, [comp({ id: "eq3" })], opts);
-    expect(path(e.input, e.output)).toEqual(["in", "comp", "out"]);
+    expect(path(e.input, e.output)).toEqual(["in", "comp", "makeup", "out"]);
     expect(units.get("eq3")?.type).toBe("comp");
-    const node = made.at(-1)!;
+    const node = made.at(-2)!;
     expect(node.kind).toBe("comp");
     expect(value(node, "threshold")).toBe(-30);
 
@@ -155,6 +160,27 @@ describe("insertFxChain", () => {
     const off = ends();
     wire(ctx, off, [comp({ id: "eq3" })]);
     expect(path(off.input, off.output)).toEqual(path(e.input, e.output));
+  });
+
+  /* #247: メイクアップはコンプのユニットの中にあるので、コンプを OFF にすると線ごと外れ、
+     効かない。動かすのは GainNode の値だけで、繋ぎ直さない。 */
+  it("メイクアップはコンプの直後に入り、コンプが OFF なら一緒に外れる", () => {
+    const { ctx, made } = fakeCtx();
+    const e = ends();
+    const units = new Map<string, FxUnit>();
+    const on = comp({ params: { threshold: -30, ratio: 8, attack: 0.01, release: 0.4, knee: 30, makeup: 6 } } as Partial<FxItem>);
+    wire(ctx, e, [on], { units }).disconnect();
+    expect(value(made[1], "gain")).toBeCloseTo(1.995, 3);
+    wire(ctx, e, [{ ...on, on: false } as FxItem], { units });
+    expect(path(e.input, e.output)).toEqual(["in", "out"]);
+
+    /* 値を動かすだけなら、同じノードの値が変わるだけ（繋ぎ先は変わらない）。 */
+    const unit = units.get("comp")!;
+    const outs = [...made[0].outs];
+    unit.set({ ...on, params: { ...(on.params as object), makeup: 12 } } as FxItem);
+    expect(value(made[1], "gain")).toBeCloseTo(3.981, 3);
+    expect(made[0].outs).toEqual(outs);
+    expect(made).toHaveLength(2);
   });
 
   it("配列から消えた id のノードは units から捨てる", () => {

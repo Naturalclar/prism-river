@@ -1,5 +1,5 @@
 import { clampFades, rampSegment, type Ramp } from "../lib/fade";
-import { fxIsFlat, type FxItem } from "../lib/fx";
+import { dbToGain, fxIsFlat, type FxItem } from "../lib/fx";
 
 /* EQ の固定周波数。まずは3バンドで十分（低棚 / ピーキング / 高棚）。 */
 export const EQ_LOW_HZ = 200;
@@ -74,6 +74,8 @@ export type FxUnit = {
   output: AudioNode;
   /** データの値をノードへ写す。値を書くだけで、繋ぎ直さない（再生中でも途切れない）。 */
   set(item: FxItem): void;
+  /** いまのゲインリダクション（dB）。コンプだけが持つ（#247）。画面が毎フレーム読む。 */
+  reduction?(): number;
 };
 
 export function makeFxUnit(ctx: BaseAudioContext, item: FxItem): FxUnit {
@@ -97,18 +99,27 @@ export function makeFxUnit(ctx: BaseAudioContext, item: FxItem): FxUnit {
       };
     }
     case "comp": {
+      /* メイクアップ（#247）はコンプの直後の GainNode。ユニットの中に入れておくので、
+         コンプが OFF（ユニットごと線から外れる）ならメイクアップも効かず、再生と書き出しの
+         両方に insertFxChain の配線のまま乗る。0dB でも挟んだまま（倍率 1 は素通しで、
+         動かした瞬間に繋ぎ直すとプチっと言う）。 */
       const c = ctx.createDynamicsCompressor();
+      const makeup = ctx.createGain();
+      c.connect(makeup);
       const unit: FxUnit = {
         type: "comp",
         input: c,
-        output: c,
+        output: makeup,
         set(x) {
           if (x.type !== "comp") return;
           c.threshold.value = x.params.threshold;
           c.ratio.value = x.params.ratio;
           c.attack.value = x.params.attack;
           c.release.value = x.params.release;
+          c.knee.value = x.params.knee;
+          makeup.gain.value = dbToGain(x.params.makeup);
         },
+        reduction: () => c.reduction,
       };
       unit.set(item);
       return unit;
