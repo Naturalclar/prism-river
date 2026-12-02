@@ -277,6 +277,45 @@ test("隣とテンポが大きく違う点を左右にドラッグしても、�
   expect((after?.x ?? 0) + (after?.width ?? 0) / 2).toBeCloseTo(x + 70, 0);
 });
 
+test("テンポの点の編集は Undo / Redo できる。点の値を戻すと、後ろのクリップの位置も戻る（#289）", async ({ page }) => {
+  await load(page, [makeTone("tt-u-a.wav", 440, 1), makeTone("tt-u-b.wav", 330, 1)]);
+  await moveClip(page, 1, 12 * PPS);
+  await expect.poll(offset(page, 1), { timeout: 15_000 }).toBe(12);
+  await openLane(page);
+  await addPointAt(page, 8);
+  await pointTo(page, 1, 120, 60);
+  await expect.poll(offset(page, 1), { timeout: 15_000 }).toBe(16);
+
+  /* 点のテンポの変更を戻しきると 120 に戻り、クリップも 12 秒へちょうど戻る。
+     ↑↓ を押した回数ぶん積まれるので、点の値が 120 になるまで戻す。 */
+  for (let i = 0; i < 10; i++) {
+    // oxlint-disable-next-line no-await-in-loop
+    if ((await point(page, 1).getAttribute("aria-label"))?.endsWith(": 120 BPM")) break;
+    // oxlint-disable-next-line no-await-in-loop
+    await page.keyboard.press("Control+z");
+  }
+  await expect(point(page, 1)).toHaveAccessibleName(/: 120 BPM$/);
+  await expect.poll(offset(page, 1), { timeout: 15_000 }).toBe(12);
+  /* もう 1 つ戻すと、点を足したことも戻る。 */
+  await page.keyboard.press("Control+z");
+  await expect(page.getByTestId("tempo-point")).toHaveCount(1);
+  /* やり直すと点が戻り、続けてやり直すと値も戻ってクリップが 16 秒へ。 */
+  await page.keyboard.press("Control+Shift+z");
+  await expect(page.getByTestId("tempo-point")).toHaveCount(2);
+  for (let i = 0; i < 10; i++) {
+    // oxlint-disable-next-line no-await-in-loop
+    if ((await point(page, 1).getAttribute("aria-label"))?.endsWith(": 60 BPM")) break;
+    // oxlint-disable-next-line no-await-in-loop
+    await page.keyboard.press("Control+Shift+z");
+  }
+  await expect(point(page, 1)).toHaveAccessibleName(/: 60 BPM$/);
+  await expect.poll(offset(page, 1), { timeout: 15_000 }).toBe(16);
+  await expect.poll(savedMap(page), { timeout: 15_000 }).toEqual([
+    { beat: 0, bpm: 120 },
+    { beat: 16, bpm: 60 },
+  ]);
+});
+
 /* ── 位置・メトロノーム・パターン ───────────────────────────────────── */
 
 test("変わり目より後ろのクリップは、点のテンポを変えても同じ小節の頭にある", async ({ page }) => {

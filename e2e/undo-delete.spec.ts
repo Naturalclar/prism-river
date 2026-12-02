@@ -69,9 +69,11 @@ test("✕ で消したトラックを「元に戻す」と Ctrl+Z で同じ位�
   await page.keyboard.press("Control+z");
   await expectRestored();
 
-  /* 戻したあとは取り消す対象が無いので、もう一度押しても増えない。 */
+  /* もう一度押しても増えない（#251: 次に戻るのは削除より前の編集＝EQ で、トラックの数は変わらない）。
+     下の書き出しと保存の確認が見る音量・ソロはそのままにしたいので、やり直しておく。 */
   await page.keyboard.press("Control+z");
   await expect(heads(page)).toHaveCount(3);
+  await page.keyboard.press("Control+Shift+z");
 
   /* 戻したトラックは書き出しにも乗る（ソロなので鳴るのは undoB だけ）。 */
   const download = page.waitForEvent("download");
@@ -143,18 +145,33 @@ test("消したトラックは、テンポを変えたあとに戻しても同�
 
   await page.getByRole("button", { name: "beatA を削除", exact: true }).click();
   await expect(heads(page)).toHaveCount(1);
-  /* テンポの変更はログに何も書かないので、取り消しは終わらない。 */
+  /* #251 で期待値を変えた: テンポの変更も履歴に載るので、Ctrl+Z はテンポ → 削除の順に戻す。
+     削除を戻すときにはテンポも消したときのものに戻っている。 */
   await setTempo(page, 100);
+  await page.getByTestId("bpm").blur();
+  await expect(undoButton(page)).toHaveCount(0);
+  await page.keyboard.press("Control+z");
+  await expect(page.getByTestId("bpm")).toHaveValue("120");
   await expect(undoButton(page)).toBeVisible();
   await page.keyboard.press("Control+z");
   await expect(heads(page)).toHaveCount(2);
   await expect(head(page, 0)).toContainText("beatA");
-  /* 100BPM の 3 小節目の頭＝4.8 秒。 */
-  await expect.poll(async () => (await offsets())[0], { timeout: 15_000 }).toBeCloseTo(4.8, 9);
-
-  /* 元のテンポへ戻せば、元の位置にちょうど戻る。 */
-  await setTempo(page, 120);
   await expect.poll(offsets, { timeout: 15_000 }).toEqual([4, 0]);
+
+  /* 消してある間にテンポが変わる道筋（やり直し）: 削除 → 100BPM をやり直すと、消してある
+     トラックも拍に付いて動き、テンポ → 削除と戻せば元の位置にちょうど戻る。 */
+  await page.keyboard.press("Control+Shift+z");
+  await page.keyboard.press("Control+Shift+z");
+  await expect(heads(page)).toHaveCount(1);
+  await expect(page.getByTestId("bpm")).toHaveValue("100");
+  await page.keyboard.press("Control+z");
+  await page.keyboard.press("Control+z");
+  await expect(heads(page)).toHaveCount(2);
+  await expect.poll(offsets, { timeout: 15_000 }).toEqual([4, 0]);
+
+  /* 戻したトラックは、その後のテンポにも付いて動く: 100BPM の 3 小節目の頭＝4.8 秒。 */
+  await setTempo(page, 100);
+  await expect.poll(async () => (await offsets())[0], { timeout: 15_000 }).toBeCloseTo(4.8, 9);
 });
 
 /* レビュー指摘: パターン編集が前の処理（ストレッチ）の後ろで待っている間に消して
@@ -186,7 +203,9 @@ test("編集待ちのあいだに消して戻したドラムも、そのあと�
   await expect(page.getByTestId("drum-kick-3")).toHaveAttribute("aria-pressed", "true", { timeout: 15_000 });
 });
 
-test("通知が別の文に替わったあとは、Ctrl+Z でも戻らない", async ({ page }) => {
+/* #251: バスの割り当ても履歴に載るので、Ctrl+Z 1 回で戻るのはバスの割り当て。
+   削除はその次（2 回目）に戻る——下の「削除のあとに別のトラックを消す」と undo.spec.ts。 */
+test("削除のあとに別の編集をすると、「元に戻す」ボタンは引っ込み、Ctrl+Z 1 回では削除は戻らない", async ({ page }) => {
   await load(page, [makeTone("lateA.wav", 440), makeTone("lateB.wav", 550)]);
   await page.getByRole("button", { name: "lateA を削除", exact: true }).click();
   await expect(undoButton(page)).toBeVisible();
@@ -196,6 +215,9 @@ test("通知が別の文に替わったあとは、Ctrl+Z でも戻らない", a
   await expect(undoButton(page)).toHaveCount(0);
   await page.keyboard.press("Control+z");
   await expect(heads(page)).toHaveCount(1);
+  await expect(page.getByRole("button", { name: "lateB を「バス 1」へ" })).toHaveAttribute("aria-pressed", "false");
+  /* 次に戻るのが削除になったので、ボタンがまた出る。 */
+  await expect(undoButton(page)).toBeVisible();
 });
 
 test("新規プロジェクトのあとは、前のプロジェクトで消したトラックを戻せない", async ({ page }) => {
@@ -259,7 +281,7 @@ test("ストレッチの計算中に消したトラックは、完了の通知�
   await expect(undoNote(page)).toHaveCount(0);
 });
 
-test("WAV の書き出し中に消したトラックは、完了の通知のあとも Ctrl+Z で戻せ、次の操作で終わる", async ({
+test("WAV の書き出し中に消したトラックは、完了の通知のあとも Ctrl+Z で戻せ、次の編集で「元に戻す」ボタンは引っ込む", async ({
   page,
 }) => {
   await load(page, [makeTone("wavA.wav", 440), makeTone("wavB.wav", 550), makeTone("wavC.wav", 660)]);
@@ -283,7 +305,8 @@ test("WAV の書き出し中に消したトラックは、完了の通知のあ�
   await expect(heads(page)).toHaveCount(3);
   await expect(head(page, 1)).toContainText("wavB");
 
-  /* 裏の通知のあとでも、ユーザーの次の操作（ここではバスの割り当て）で取り消しは終わる。 */
+  /* 裏の通知のあとでも、ユーザーの次の編集（ここではバスの割り当て）をすると、次に戻るのは
+     その編集になる（#251）。削除を戻すボタンと脇の通知は引っ込み、Ctrl+Z 1 回では削除は戻らない。 */
   const download2 = page.waitForEvent("download");
   /* 書き出しはメニューの項目（#160）。開いておき、項目と削除を同じタスクで押す。 */
   await openMenu(page, "書き出し");
@@ -303,7 +326,9 @@ test("WAV の書き出し中に消したトラックは、完了の通知のあ�
   await expect(heads(page)).toHaveCount(2);
 });
 
-test("裏の通知のあとに別のトラックを消すと、前の取り消しは終わる", async ({ page }) => {
+/* #251 で期待値を変えた: 以前は取っておくのが直前の 1 件だけで、2 回目の削除が 1 件目を
+   置き換えていた。いまは履歴に両方残り、Ctrl+Z 2 回で順に戻る。 */
+test("裏の通知のあとに別のトラックを消すと、「元に戻す」は後の削除から順に戻す", async ({ page }) => {
   await load(page, [makeTone("nxA.wav", 440, 6), makeTone("nxB.wav", 550), makeTone("nxC.wav", 660)]);
   await page.getByRole("button", { name: "nxA の移調・テンポ", exact: true }).click();
   await clickTogether(
@@ -314,16 +339,19 @@ test("裏の通知のあとに別のトラックを消すと、前の取り消�
   await expect(page.getByTestId("log")).toContainText("nxA — テンポ 0.5x", { timeout: 30_000 });
   await expect(undoButton(page)).toBeVisible();
 
-  /* 2回目の削除は1件目を置き換える（#159）。戻るのは nxC だけ。 */
+  /* ボタンが戻すのは、後から消した nxC。 */
   await page.getByRole("button", { name: "nxC を削除", exact: true }).click();
   await expect(page.getByRole("button", { name: "nxC の削除を元に戻す" })).toBeVisible();
   await expect(undoNote(page)).toHaveCount(0);
   await page.keyboard.press("Control+z");
   await expect(heads(page)).toHaveCount(2);
   await expect(head(page, 1)).toContainText("nxC");
+  /* 次は nxB の削除。ボタンも nxB のものに替わり、もう一度押すと元の位置（真ん中）へ戻る。 */
+  await expect(page.getByRole("button", { name: "nxB の削除を元に戻す" })).toBeVisible();
   await page.keyboard.press("Control+z");
-  await expect(heads(page)).toHaveCount(2);
-  await expect(page.getByRole("button", { name: "nxB を削除", exact: true })).toHaveCount(0);
+  await expect(heads(page)).toHaveCount(3);
+  await expect(head(page, 1)).toContainText("nxB");
+  await expect(head(page, 2)).toContainText("nxC");
 });
 
 /* #192 のレビュー: 狭い画面で長い裏の通知が来ても、削除の通知と「元に戻す」は

@@ -685,7 +685,9 @@ test("組み直しを待っている間に押した列は、見えていた格�
   await expect.poll(() => kicksOn(page)).toEqual([0, 4, 8, 12, 13]);
 });
 
-test("消したドラムを、拍子を変えたあとで元に戻しても、今の拍子の格子になる", async ({ page }) => {
+/* #251 で期待値を変えた: 拍子の変更も履歴に載るので、Ctrl+Z は拍子 → 削除の順に戻し、
+   戻したドラムは消したときの 4/4 のまま。その後で拍子を変えれば、戻したドラムも組み直す。 */
+test("消したドラムを、拍子を変えたあとで元に戻すと、拍子ごと消す前に戻り、その後の拍子に付いてくる", async ({ page }) => {
   await menu(page, "追加", "ドラムを追加");
   await onlyKickAt(page, 0, 3);
   await expect(page.locator(".clock i")).toHaveText("/ 00:04.00");
@@ -693,8 +695,12 @@ test("消したドラムを、拍子を変えたあとで元に戻しても、�
   await expect(page.getByTestId("track-head")).toHaveCount(0);
   await setTimeSig(page, 3, 4);
   await page.keyboard.press("Control+z");
+  await expect(sig(page)).toHaveText("4/4");
+  await expect(page.getByTestId("track-head")).toHaveCount(0);
+  await page.keyboard.press("Control+z");
   await expect(page.getByTestId("track-head")).toHaveCount(1);
-  /* 戻した格子は 4/4 のときのもの。プロジェクトは 3/4 なので組み直す。 */
+  await expect(page.locator(".clock i")).toHaveText("/ 00:04.00");
+  await setTimeSig(page, 3, 4);
   await expect(page.locator(".clock i")).toHaveText("/ 00:04.50", { timeout: 10_000 });
   await page.getByRole("button", { name: /のドラム$/ }).click();
   await expect(kickRow(page)).toHaveCount(36);

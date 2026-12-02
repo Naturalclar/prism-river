@@ -192,7 +192,7 @@ test("使っているテイクを消すと直前のテイクに切り替わり�
   const hz = await exportHz(page);
   expect(hz).toBeGreaterThan(540);
   expect(hz).toBeLessThan(560);
-  /* 2回目の Ctrl+Z は何もしない（戻すのは削除1件だけ）。 */
+  /* 2回目の Ctrl+Z は何もしない（開いてからの編集は削除の 1 件だけ）。 */
   await undo(page);
   await expect(badge(page)).toHaveText(/テイク 2 \/ 3/);
 });
@@ -233,8 +233,9 @@ test("「使っているテイク以外をすべて削除」で表示が消え�
   await expect(badge(page)).toHaveText(/テイク 2 \/ 3/);
 });
 
-/* トラックの削除と同じ規則（#177）: 次の操作をしたら、前の削除はもう戻せない。 */
-test("消したあとに別の操作をすると、「元に戻す」は終わる", async ({ page }) => {
+/* #251 で期待値を変えた: 以前は次の操作（テイクの切り替え）で削除の取り消しが終わっていた。
+   いまは切り替えも履歴に載るので、Ctrl+Z は切り替え → 削除の順に戻す。 */
+test("消したあとにテイクを切り替えると、Ctrl+Z は切り替え、削除の順に戻す", async ({ page }) => {
   noDialogs(page);
   await open(page, "ui-undo-ends.prism");
   await badge(page).click();
@@ -245,12 +246,54 @@ test("消したあとに別の操作をすると、「元に戻す」は終わ�
   await badge(page).click();
   await page.getByTestId("take-pick-2").click();
   await expect(badge(page)).toHaveText(/テイク 2 \/ 2/);
+  /* 次に戻るのは切り替えなので、削除を戻すボタンは引っ込む。 */
   await expect(undoButton(page)).toHaveCount(0);
   await undo(page);
+  await expect(badge(page)).toHaveText(/テイク 1 \/ 2/);
+  await expect(undoButton(page)).toBeVisible();
+  await undo(page);
+  await expect(badge(page)).toHaveText(/テイク 2 \/ 3/);
+  await expect.poll(() => savedTakes(page)).toEqual(["take1.wav", null, "take3.wav"]);
+
+  /* やり直すと、削除 → 切り替えの順にもう一度起きる。 */
+  const redo = () => page.keyboard.press(process.platform === "darwin" ? "Meta+Shift+z" : "Control+Shift+z");
+  await redo();
+  await expect(badge(page)).toHaveText(/テイク 1 \/ 2/);
+  await redo();
   await expect(badge(page)).toHaveText(/テイク 2 \/ 2/);
+  await expect.poll(() => savedTakes(page)).toEqual(["take2.wav", null]);
 });
 
-/* 取っておくのは直前の1件。テイクを消したあとにトラックを消すと、戻るのはトラック。 */
+/* #251 のレビュー: ミックス操作 API の undo() は同期で続けて呼べる。テイクの切り替えを
+   戻す 1 件が「まだ切り替わっていない」うちに次の 1 件（トリム）へ進むと、対象のテイクが
+   違うと見てトリムの 1 件を捨てていた。 */
+test("トリム → テイクの切り替えのあと、undo() を同じタスクで 2 回呼んでも、両方戻る", async ({ page }) => {
+  await open(page, "ui-undo-sync.prism");
+  const clip = page.getByTestId("clip").first();
+  const b = await clip.boundingBox();
+  if (!b) throw new Error("clip not found");
+  const y = b.y + b.height / 2;
+  await page.keyboard.down("Shift");
+  await page.mouse.move(b.x + b.width - 4, y);
+  await page.mouse.down();
+  await page.mouse.move(b.x + b.width - 4 - 70, y, { steps: 5 });
+  await page.mouse.up();
+  await page.keyboard.up("Shift");
+  expect(await clipWidth(page)).toBe(140);
+  await badge(page).click();
+  await page.getByTestId("take-pick-3").click();
+  await expect(badge(page)).toHaveText(/テイク 3 \/ 3/);
+
+  await page.evaluate(() => {
+    window.prismRiver.undo();
+    window.prismRiver.undo();
+  });
+  await expect(badge(page)).toHaveText(/テイク 2 \/ 3/);
+  expect(await clipWidth(page)).toBe(210);
+  await expect(page.getByTestId("log")).toContainText("元に戻しました: トリム（録音 1）");
+});
+
+/* テイクを消したあとにトラックを消すと、先に戻るのは後から消したトラック。 */
 test("テイクを消したあとにトラックを消すと、「元に戻す」はトラックのほうを戻す", async ({ page }) => {
   noDialogs(page);
   await open(page, "ui-undo-replace.prism");
@@ -452,13 +495,31 @@ test("消したテイクは、テンポを変えたあとに戻しても同じ�
   await expect(badge(page)).toHaveCount(0);
   await expect.poll(() => takeOffsets(page), { timeout: 15_000 }).toEqual([]);
 
-  /* テンポの変更はログに何も書かないので、取り消しは終わらない。 */
+  /* #251 で期待値を変えた: テンポの変更も履歴に載るので、Ctrl+Z はテンポ → 削除の順に戻す。 */
   await setTempo(page, 60);
   await expect.poll(async () => (await savedProject(page))?.tracks[0].offset, { timeout: 15_000 }).toBe(2);
+  await page.getByTestId("bpm").blur();
+  await expect(undoButton(page)).toHaveCount(0);
+  await undo(page);
+  await expect(page.getByTestId("bpm")).toHaveValue("120");
   await expect(undoButton(page)).toBeVisible();
   await undo(page);
   await expect(badge(page)).toHaveText(/テイク 2 \/ 3/);
-  /* 戻したテイクも 2.0 秒（消したときと同じ拍）。1.0 秒のまま戻ってはいない。 */
+  await expect.poll(() => takeOffsets(page), { timeout: 15_000 }).toEqual([1, 1, 1]);
+
+  /* 消してある間にテンポが変わる道筋（やり直し: 削除 → 60BPM）。消してあるテイクも拍に付いて
+     動き、テンポ → 削除と戻せば 1.0 秒（消したときと同じ拍）に戻る。 */
+  const redo = () => page.keyboard.press(process.platform === "darwin" ? "Meta+Shift+z" : "Control+Shift+z");
+  await redo();
+  await redo();
+  await expect(badge(page)).toHaveCount(0);
+  await expect(page.getByTestId("bpm")).toHaveValue("60");
+  await undo(page);
+  await undo(page);
+  await expect(badge(page)).toHaveText(/テイク 2 \/ 3/);
+  await expect.poll(() => takeOffsets(page), { timeout: 15_000 }).toEqual([1, 1, 1]);
+  /* 戻したテイクはその後のテンポにも付いて動く。 */
+  await setTempo(page, 60);
   await expect.poll(() => takeOffsets(page), { timeout: 15_000 }).toEqual([2, 2, 2]);
 });
 
