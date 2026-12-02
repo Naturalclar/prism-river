@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { limitTrackName, nextNumber, normalizeTrackName, TRACK_NAME_MAX } from "./naming";
+import { limitTrackName, nextNumber, normalizeTrackName, TRACK_NAME_MAX, trackNameIsCut } from "./naming";
 
 describe("nextNumber", () => {
   it("何も無ければ 1 から", () => {
@@ -90,8 +90,19 @@ describe("normalizeTrackName", () => {
 });
 
 describe("limitTrackName", () => {
-  it("上限で切るだけで、空白は触らない（入力の途中の空白を消さない）", () => {
+  it("上限で切るだけで、空白は触らない", () => {
     expect(limitTrackName(" a ")).toBe(" a ");
     expect(limitTrackName(`ab${"🥁".repeat(60)}`)).toBe(`ab${"🥁".repeat(TRACK_NAME_MAX - 2)}`);
+  });
+});
+
+describe("trackNameIsCut", () => {
+  it("整えたあとで上限を超えるときだけ true（前後の空白ぶんは数えない）", () => {
+    expect(trackNameIsCut("a".repeat(TRACK_NAME_MAX))).toBe(false);
+    expect(trackNameIsCut(`  ${"a".repeat(TRACK_NAME_MAX)}   `)).toBe(false);
+    expect(trackNameIsCut(`a${"  b".repeat(3)}`)).toBe(false);
+    expect(trackNameIsCut("a".repeat(TRACK_NAME_MAX + 1))).toBe(true);
+    expect(trackNameIsCut("🥁".repeat(TRACK_NAME_MAX))).toBe(false);
+    expect(trackNameIsCut("🥁".repeat(TRACK_NAME_MAX + 1))).toBe(true);
   });
 });

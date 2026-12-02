@@ -366,6 +366,9 @@ export default function App() {
         onContextMenu={(e) => {
           /* クリップ / ヘッダ（data-track-id 持ち）の上でだけ自前メニューを出す。
              委譲にしてあるのは、Reel → Clip とプロップを掘らないため。 */
+          /* 文字を打つ欄（ヘッダの改名の入力欄・#253）の上では、ブラウザのメニュー
+             （貼り付け / コピー）をそのまま出す。 */
+          if (ownsKeys(e.target)) return;
           const hit = (e.target as Element).closest?.("[data-track-id]");
           if (!hit) return;
           e.preventDefault();

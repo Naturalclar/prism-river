@@ -17,7 +17,7 @@ import { graphemes } from "./store";
  */
 export const TRACK_NAME_MAX = 40;
 
-/** 上限の文字数で切る（それ以外は変えない）。入力欄では打つたびにこれを通す。 */
+/** 上限の文字数で切る（それ以外は変えない）。 */
 export function limitTrackName(raw: string): string {
   const parts = graphemes ? graphemes(raw) : Array.from(raw);
   return parts.length <= TRACK_NAME_MAX ? raw : parts.slice(0, TRACK_NAME_MAX).join("");
@@ -33,6 +33,12 @@ export function limitTrackName(raw: string): string {
 export function normalizeTrackName(raw: string, fallback: string): string {
   const s = limitTrackName(raw.replace(/\s+/g, " ").trim()).trim();
   return s.replace(/[\s\p{Cf}]/gu, "") === "" ? fallback : s;
+}
+
+/** `normalizeTrackName` が上限で後ろを切るか（空白を整えたあとの長さで見る）。切ったことを伝えるのに使う。 */
+export function trackNameIsCut(raw: string): boolean {
+  const s = raw.replace(/\s+/g, " ").trim();
+  return limitTrackName(s) !== s;
 }
 
 function escapeRe(s: string): string {

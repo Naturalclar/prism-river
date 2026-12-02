@@ -1,10 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import { engine } from "../audio/instance";
-import { limitTrackName } from "../lib/naming";
 
 /**
  * トラックヘッダの名前（#236 / #253）。ふだんはトラックを選ぶボタンで、ダブルクリックか、
- * 選択中の Enter でその場の入力欄になる。作法はバス名（BusName.tsx・#209）と同じ:
+ * 選択中の Enter でその場の入力欄になる。選択中の Escape は選択を外す。作法はバス名（BusName.tsx・#209）と同じ:
  * Enter / フォーカスが外れたら確定、Escape で取り消し、空で確定したら元の名前のまま
  * （整えるのは Engine.renameTrack）。名前の正本は Engine で、ここが持つのは下書きだけ。
  *
@@ -66,24 +65,42 @@ export function TrackName({
       title={name}
       aria-label={name}
       aria-pressed={selected}
-      aria-description="ダブルクリック、または選択中に Enter で名前を変更"
+      aria-description="ダブルクリック、または選択中に Enter で名前を変更。Escape で選択を外す"
       onClick={(e) => {
-        /* ダブルクリックの 2 回目では選択を切り替えない——1 回目で選んだものを 2 回目で
-           外してから改名に入ると、選択がちらつく。Enter の click は detail が 0。 */
+        /* ダブルクリックの 2 回目では選択を切り替えない——選んでいないトラックなら、1 回目で
+           選んだまま改名に入る。Enter の click は detail が 0。 */
         if (e.detail > 1) return;
         engine.select(selected ? null : id);
       }}
       onDoubleClick={() => {
-        /* 1 回目のクリックで選択が外れた（元から選んでいた）場合も、改名するトラックは選んでおく。 */
+        /* 改名するトラックは選んでおく。元から選んでいたトラックは 1 回目のクリックで選択が
+         外れているので、ここで選び直す（ダブルクリックの間だけ選択の表示が消える。
+         1 回目のクリックを遅らせずにこれを消す方法は無い）。 */
         engine.select(id);
         onEdit(true);
       }}
       onKeyDown={(e) => {
+        /* 選択中の Escape は選択を外す（#253）。Enter を改名に使ったので、キーボードで外す
+           手段をここに置く。開いているメニューが閉じるのに使った Escape（ContextMenu が
+           preventDefault で印を付ける）では外さない。 */
+        if (e.key === "Escape") {
+          if (!selected || e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
+          e.preventDefault();
+          engine.select(null);
+          return;
+        }
+        if (e.key !== "Enter") return;
+        /* 修飾キーつきの Enter は何もしない。素通しにすると Shift+Enter だけがボタンの既定の
+           click になり、選択が切り替わる「偶然の抜け道」になっていた。 */
+        if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) {
+          e.preventDefault();
+          return;
+        }
         /* 選択中の Enter は改名（#253）。ボタンの既定動作（click ＝選択を外す）は止める。
            選んでいないトラックの Enter は今まで通り選択で、もう一度 Enter で改名に入る。
-           選択を外すのはクリックで。押しっぱなしのリピートでは開かない——確定の Enter を
-           押したままにすると、戻ってきたボタンの上でまた開いてしまう。 */
-        if (e.key !== "Enter" || !selected || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
+           押しっぱなしのリピートでは開かない——確定の Enter を押したままにすると、
+           戻ってきたボタンの上でまた開いてしまう。 */
+        if (!selected) return;
         e.preventDefault();
         if (!e.repeat) onEdit(true);
       }}
@@ -143,13 +160,10 @@ function TrackNameInput({
       aria-label={`${name} の新しい名前（空で元の名前のまま）`}
       data-testid="trackname-input"
       onFocus={(e) => e.currentTarget.select()}
-      /* 上限は書記素で数える（lib/naming.ts の limitTrackName）。maxLength は UTF-16 の
-         単位なので使わない。変換中は切らない（IME の下書きを壊さない）。 */
-      onChange={(e) => {
-        const v = e.currentTarget.value;
-        setDraft((e.nativeEvent as InputEvent).isComposing ? v : limitTrackName(v));
-      }}
-      onCompositionEnd={(e) => setDraft(limitTrackName(e.currentTarget.value))}
+      /* 入力中は上限で切らない。40 文字より長い既存の名前（長いファイル名）を少し直す
+         だけでも、1 文字打った時点で後ろが黙って消えてキャレットが末尾へ飛んでいた。
+         切るのは確定のとき（Engine.renameTrack）で、切ったことはログに出す。 */
+      onChange={(e) => setDraft(e.currentTarget.value)}
       onKeyDown={(e) => {
         /* 日本語入力の変換確定の Enter では確定しない。 */
         if (e.nativeEvent.isComposing || e.keyCode === 229) return;

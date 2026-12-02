@@ -35,7 +35,7 @@ import {
 } from "../lib/pianoroll";
 import { MP3_KBPS } from "../lib/mp3";
 import { formatLoudness, overshootNote } from "../lib/loudness";
-import { nextNumber, normalizeTrackName } from "../lib/naming";
+import { nextNumber, normalizeTrackName, TRACK_NAME_MAX, trackNameIsCut } from "../lib/naming";
 import { computePeaks, type Peaks } from "../lib/peaks";
 import {
   chosenPass,
@@ -2622,7 +2622,9 @@ export class Engine {
     t.name = after;
     this.notifyProjectChanged();
     /* 画面の更新は say() の中の emit() に任せている（setBusName と同じ）。 */
-    this.say(`トラック名を「${before}」から「${after}」に変えました`);
+    /* 入力欄は打っている間は切らないので、上限で切ったときはここで伝える。 */
+    const cut = trackNameIsCut(name) ? `（${TRACK_NAME_MAX} 文字を超えた分は切りました）` : "";
+    this.say(`トラック名を「${before}」から「${after}」に変えました${cut}`);
   }
 
   setBusVol(bus: BusId, v: number): void {

@@ -140,11 +140,125 @@ test("Escape で取り消すと元の名前のまま、フォーカスを外す�
   await page.keyboard.insertText("  Lead  Vo  ");
   await page.keyboard.press("Enter");
   await expect(page.locator(".head-name")).toHaveText("Lead Vo");
+  await expect(page.getByTestId("log")).not.toContainText("切りました");
+  /* 打っている間は切らず、確定のときに切ってログで伝える。 */
   await nameButton(page, "Lead Vo").dblclick();
   await page.keyboard.insertText("🥁".repeat(50));
-  await expect(input(page)).toHaveValue("🥁".repeat(40));
+  await expect(input(page)).toHaveValue("🥁".repeat(50));
+  await page.keyboard.press("Enter");
+  await expect(page.locator(".head-name")).toHaveText("🥁".repeat(40));
+  await expect(page.getByTestId("log")).toContainText("（40 文字を超えた分は切りました）");
+});
+
+/* 40 文字より長い名前（長いファイル名）を少しだけ直す。入力中に後ろが消えたりキャレットが
+   飛んだりせず、打ち直さずに確定すれば名前は変わらない。 */
+test("上限より長い既存の名前を直しても、入力中は切れない", async ({ page }) => {
+  const long = "audio_final_v3_(2)_mixdown_master_take_07_really_final_copy";
+  expect(long.length).toBeGreaterThan(40);
+  await load(page, [makeTone(`${long}.wav`, 440, 1)]);
+
+  /* 開いて何も変えずに確定 → そのまま。 */
+  await nameButton(page, long).dblclick();
+  await expect(input(page)).toHaveValue(long);
+  await page.keyboard.press("Enter");
+  await expect(page.locator(".head-name")).toHaveText(long);
+  await expect(page.getByTestId("log")).not.toContainText("トラック名を");
+
+  /* 頭に 1 文字足す → 後ろは残り、キャレットは打った場所のまま。 */
+  await nameButton(page, long).dblclick();
+  await page.keyboard.press("Home");
+  await page.keyboard.type("X");
+  await expect(input(page)).toHaveValue(`X${long}`);
+  expect(await input(page).evaluate((el: HTMLInputElement) => el.selectionStart)).toBe(1);
+  /* 確定で上限に切り、切ったことをログに出す。 */
+  await page.keyboard.press("Enter");
+  await expect(page.locator(".head-name")).toHaveText(`X${long}`.slice(0, 40));
+  await expect(page.getByTestId("log")).toContainText("（40 文字を超えた分は切りました）");
+});
+
+/* 入力欄はヘッダ（data-track-id）の中にあるが、右クリックはトラックのメニューではなく
+   ブラウザのメニュー（貼り付け / コピー）に任せる。 */
+test("改名の入力欄の右クリックではトラックのメニューが出ず、下書きとフォーカスが残る", async ({ page }) => {
+  await load(page, [makeTone("pasteA.wav", 440, 1)]);
+  await nameButton(page, "pasteA").dblclick();
+  await page.keyboard.type("draft");
+  await page.evaluate(() => {
+    addEventListener("contextmenu", (e) => ((window as unknown as { ctxPrevented: boolean }).ctxPrevented = e.defaultPrevented), {
+      once: true,
+    });
+  });
+  await input(page).click({ button: "right" });
+  expect(await page.evaluate(() => (window as unknown as { ctxPrevented: boolean }).ctxPrevented)).toBe(false);
+  await expect(page.getByTestId("ctxmenu")).toHaveCount(0);
+  await expect(input(page)).toBeFocused();
+  await expect(input(page)).toHaveValue("draft");
+  /* 続けて打って確定できる（Escape でメニューと下書きが一緒に消える、も起きない）。 */
+  await page.keyboard.press("End");
+  await page.keyboard.type("2");
+  await page.keyboard.press("Enter");
+  await expect(page.locator(".head-name")).toHaveText("draft2");
+  /* 入力欄でなければ、名前の右クリックは今まで通りトラックのメニュー。 */
+  await nameButton(page, "draft2").click({ button: "right" });
+  await expect(page.getByTestId("ctxmenu")).toBeVisible();
+});
+
+test("名前の上の Escape で選択が外れ、修飾キーつきの Enter は何もしない", async ({ page }) => {
+  await load(page, [makeTone("escSelA.wav", 440, 1), makeTone("escSelB.wav", 330, 1)]);
+  const a = nameButton(page, "escSelA");
+  await a.focus();
+  await expect(a).toHaveAttribute("aria-description", /Escape で選択を外す/);
+
+  /* 選んでいないトラック: 修飾キーつきの Enter では選ばれず、Escape も何もしない。 */
+  for (const key of ["Shift+Enter", "Control+Enter", "Alt+Enter", "Escape"]) {
+    // oxlint-disable-next-line no-await-in-loop
+    await page.keyboard.press(key);
+    // oxlint-disable-next-line no-await-in-loop
+    await expect(a).toHaveAttribute("aria-pressed", "false");
+  }
+  await page.keyboard.press("Enter");
+  await expect(a).toHaveAttribute("aria-pressed", "true");
+
+  /* 選択中: 修飾キーつきの Enter では外れず、入力欄も開かない。 */
+  for (const key of ["Shift+Enter", "Control+Enter", "Alt+Enter"]) {
+    // oxlint-disable-next-line no-await-in-loop
+    await page.keyboard.press(key);
+    // oxlint-disable-next-line no-await-in-loop
+    await expect(a).toHaveAttribute("aria-pressed", "true");
+    // oxlint-disable-next-line no-await-in-loop
+    await expect(input(page)).toHaveCount(0);
+  }
+
+  /* 改名中の Escape は取り消すだけで、選択は残る。もう一度の Escape で選択が外れる。 */
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("捨てる");
   await page.keyboard.press("Escape");
-  await expect(page.locator(".head-name")).toHaveText("Lead Vo");
+  await expect(input(page)).toHaveCount(0);
+  await expect(a).toBeFocused();
+  await expect(a).toHaveAttribute("aria-pressed", "true");
+  await page.keyboard.press("Escape");
+  await expect(a).toHaveAttribute("aria-pressed", "false");
+  await expect(page.locator(".head.selected")).toHaveCount(0);
+  await expect(a).toBeFocused();
+
+  /* 右クリックメニューを閉じる Escape では選択は外れない。次の Escape で外れる。 */
+  await a.click({ button: "right" });
+  await expect(page.getByTestId("ctxmenu")).toBeVisible();
+  await expect(a).toHaveAttribute("aria-pressed", "true");
+  /* フォーカスが名前のボタンにあっても（右クリックでは移らないブラウザもあるので明示する）。 */
+  await a.focus();
+  await expect(page.getByTestId("ctxmenu")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.getByTestId("ctxmenu")).toHaveCount(0);
+  await expect(a).toHaveAttribute("aria-pressed", "true");
+  await a.focus();
+  await page.keyboard.press("Escape");
+  await expect(a).toHaveAttribute("aria-pressed", "false");
+
+  /* 別のトラックを選んでいるとき、選んでいないトラックの名前の上の Escape は何もしない。 */
+  await nameButton(page, "escSelB").click();
+  await a.focus();
+  await page.keyboard.press("Escape");
+  await expect(nameButton(page, "escSelB")).toHaveAttribute("aria-pressed", "true");
 });
 
 test("改名中は Space / Delete / T / K / , . / Ctrl+D / Ctrl+Z が文字入力のままで、再生も削除も起きない", async ({

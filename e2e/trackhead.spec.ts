@@ -113,7 +113,7 @@ test("トラック名に Tab で止まり、Enter で選び、Delete で消せ�
   await expect(nameB).toBeFocused();
 
   /* Enter で選ぶ。選択中のもう一度の Enter は改名の入力欄を開く（#253。それまでは選択が
-     外れた）ので、選択を外すのは名前のクリックで。改名の通しは e2e/trackname.spec.ts。 */
+     外れた）ので、選択を外すのは名前のクリックか Escape で。改名の通しは e2e/trackname.spec.ts。 */
   await page.keyboard.press("Enter");
   await expect(nameB).toHaveAttribute("aria-pressed", "true");
   await expect(heads.nth(1)).toHaveClass(/selected/);

@@ -36,7 +36,11 @@ export function ContextMenu({
       if (!box.current?.contains(e.target as Node)) onClose();
     };
     const key = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+      if (e.key !== "Escape") return;
+      /* この Escape はメニューが使った、という印。フォーカスの残っている部品（トラック名の
+         ボタンは Escape で選択を外す・#253）が同じキーでもう一つ動かないように。 */
+      e.preventDefault();
+      onClose();
     };
     addEventListener("pointerdown", down, true);
     addEventListener("keydown", key, true);
