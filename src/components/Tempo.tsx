@@ -101,8 +101,9 @@ export function Tempo({ bpm }: { bpm: number }) {
         data-testid="bpm"
         aria-label="テンポ（BPM）"
         title="テンポ（上下にドラッグ、または数字を打って Enter）"
-        /* 桁数に合わせて広げる。固定幅だと 133.33 のような小数が欄からはみ出して切れる。 */
-        style={{ width: `${Math.max(3, (draft ?? shown).length) + 1.2}ch` }}
+        /* 桁数に合わせて広げる。固定幅だと 133.33 のような小数が欄からはみ出して切れる。
+           6 桁（240.00 まで）で頭打ちにする——長く打ち続けても Deck を折り返させない。 */
+        style={{ width: `${Math.min(6, Math.max(3, (draft ?? shown).length)) + 1.2}ch` }}
         value={draft ?? shown}
         onChange={(e) => setDraft(e.currentTarget.value)}
         onFocus={(e) => e.currentTarget.select()}
