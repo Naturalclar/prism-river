@@ -6,8 +6,7 @@ import {
   type Dispatch,
   type SetStateAction,
 } from "react";
-import { engine } from "./audio/instance";
-import { tapper } from "./audio/tapper";
+import { engine, tapper } from "./audio/instance";
 import { Deck } from "./components/Deck";
 import { Dock } from "./components/Dock";
 import { Probe } from "./components/Probe";

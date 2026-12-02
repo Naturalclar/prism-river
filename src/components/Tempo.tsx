@@ -5,8 +5,7 @@ import {
   useSyncExternalStore,
   type PointerEvent as ReactPointerEvent,
 } from "react";
-import { engine } from "../audio/instance";
-import { tapper } from "../audio/tapper";
+import { engine, tapper } from "../audio/instance";
 import { BPM_MAX, BPM_MIN, clampBpm } from "../lib/grid";
 
 /** これ以下の移動はクリック（＝入力欄へのフォーカス）と見なす。 */
@@ -50,6 +49,8 @@ export function Tempo({ bpm }: { bpm: number }) {
 
   const committed = String(Math.round(bpm * 100) / 100);
   const shown = tapped === null ? committed : String(tapped);
+  /* TAP にフォーカスして Enter を押しっぱなしにしているか。リピートの click は数えない。 */
+  const held = useRef(false);
 
   /* ドラッグ中は欄を DOM に直に書いている。その間に別の理由（再生の開始など）で
      描き直しが入ると React が確定値で上書きするので、描画のたびに書き戻す。 */
@@ -182,7 +183,15 @@ export function Tempo({ bpm }: { bpm: number }) {
           if (e.button === 0) tapper.tap(e.timeStamp);
         }}
         onClick={(e) => {
-          if (e.detail === 0) tapper.tap(e.timeStamp);
+          if (e.detail === 0 && !held.current) tapper.tap(e.timeStamp);
+        }}
+        /* Enter を押しっぱなしにすると、リピートのたびに click が来る（33ms おき＝240 に
+           なってしまう）。`T` キーと同じく、叩いた数には入れない。 */
+        onKeyDown={(e) => {
+          held.current = e.repeat;
+        }}
+        onKeyUp={() => {
+          held.current = false;
         }}
       >
         TAP

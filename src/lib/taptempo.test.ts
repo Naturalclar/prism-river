@@ -4,6 +4,13 @@ import { TAP_INTERVALS, TAP_MIN, TAP_RESET_MS, tapSeries, tapTempo } from "./tap
 /** `gap` ms おきに `n` 回叩いた時刻。 */
 const every = (gap: number, n: number, from = 1000) => Array.from({ length: n }, (_, i) => from + i * gap);
 
+/** 間隔の並びから時刻の並びを作る。 */
+function fromIntervals(intervals: number[]): number[] {
+  const ts = [1000];
+  for (const v of intervals) ts.push(ts[ts.length - 1] + v);
+  return ts;
+}
+
 describe("tapTempo", () => {
   it("500ms 間隔は 120、600ms 間隔は 100", () => {
     expect(tapTempo(every(500, 5))).toBe(120);
@@ -59,6 +66,44 @@ describe("tapTempo", () => {
     expect(doubled).toBeLessThanOrEqual(123);
     /* 捨てなければ 1000ms が平均を引き下げて 100 になる。 */
     expect(tapTempo([0, 500, 1000, 2000, 2500])).toBe(120);
+  });
+
+  it("間隔が 2 つの山に同数で割れても数を返す（山の間に中央値が落ちても全部は捨てない）", () => {
+    /* 毎回の二度押し: 1 拍が 500 と 80 に割れる。拍は長いほうで、240 ではない。 */
+    expect(tapTempo(fromIntervals([500, 80, 500, 80]))).toBe(120);
+    expect(tapTempo(fromIntervals([400, 100, 400, 100, 400, 100, 400, 100]))).toBe(150);
+    /* 途中で大きく速さを変えた。同数なら長いほう（37.5 → 下限の 40）。 */
+    expect(tapTempo(fromIntervals([500, 500, 1600, 1600]))).toBe(40);
+    /* 同数でなければ多いほう。 */
+    expect(tapTempo(fromIntervals([500, 500, 500, 1600, 1600]))).toBe(120);
+    expect(tapTempo(fromIntervals([80, 500, 80, 80, 500, 80, 80]))).toBe(240);
+  });
+
+  it("どんな並びでも NaN や無限大を返さない", () => {
+    let seed = 2024;
+    const rand = () => {
+      seed = (seed * 1103515245 + 12345) & 0x7fffffff;
+      return seed / 0x7fffffff;
+    };
+    /* 極端に短い・長い・0・負（時刻が戻る）の間隔を混ぜる。 */
+    const pick = () => {
+      const r = rand();
+      if (r < 0.1) return 0;
+      if (r < 0.15) return -rand() * 500;
+      if (r < 0.3) return rand() * 5;
+      if (r < 0.45) return 1500 + rand() * 600;
+      return 50 + rand() * 1500;
+    };
+    for (let round = 0; round < 5000; round++) {
+      const n = Math.floor(rand() * 14);
+      const taps = fromIntervals(Array.from({ length: n }, pick));
+      const bpm = tapTempo(taps);
+      if (bpm === null) continue;
+      expect(Number.isInteger(bpm), JSON.stringify(taps)).toBe(true);
+      expect(bpm).toBeGreaterThanOrEqual(40);
+      expect(bpm).toBeLessThanOrEqual(240);
+    }
+    expect(tapTempo([Number.NaN, 1, 2, 3])).toBeNull();
   });
 
   it("直近 8 個の間隔だけを見る（叩きながら速さを変えると追いつく）", () => {

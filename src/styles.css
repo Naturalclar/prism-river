@@ -120,6 +120,8 @@ button{font:inherit; color:inherit; background:none; border:none; cursor:pointer
    24px（#158）。下の 3〜4px は全長の行に重なるので、欄と同じく手前に出す。 */
 .tap{
   position:relative; z-index:1; flex:none;
+  /* 続けて叩いてもダブルタップのズームにならないように（iOS）。 */
+  touch-action:manipulation;
   height:16px; padding:0 3px; border:1px solid var(--line-strong); border-radius:3px;
   color:var(--text-faint); font-size:11px; line-height:14px; letter-spacing:.04em;
 }
