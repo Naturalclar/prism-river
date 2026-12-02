@@ -252,6 +252,19 @@ export function Deck({
           >
             {snap.mp3Busy ? "MP3 書き出し中 …" : "MP3 で書き出す"}
           </button>
+          {/* 書き出さずに測るだけ（#243）。測るのは書き出しと同じレンダー結果なので
+              書き出しの並びに置く——Deck 本体にボタンを足すと 1 段に収まらなくなる（#160）。
+              結果はログに出る。 */}
+          <div className="ctx-sep" role="separator" />
+          <button
+            role="menuitem"
+            tabIndex={-1}
+            disabled={idle || snap.exporting}
+            title="書き出さずに、ミックスのラウドネス（Integrated LUFS）とトゥルーピーク（dBTP）を測ってログに出す"
+            onClick={() => void engine.measureLoudness()}
+          >
+            {snap.loudBusy ? "ラウドネスを測定中 …" : "ラウドネスを測る"}
+          </button>
           {/* 試聴も書き出した結果を聴く操作なのでここに置く。書き出すまでは無効のまま
               残し、書き出した瞬間にボタンが増えて Deck が折り返すのを避ける（#160）。
               試聴は再生 / 停止でも止まる。 */}

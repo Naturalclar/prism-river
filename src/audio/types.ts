@@ -1,4 +1,5 @@
-import type { connectRoom } from "./graph";
+import type { connectRoom, FxUnit, FxWiring } from "./graph";
+import { defaultFxChain, type FxItem } from "../lib/fx";
 import type { Peaks } from "../lib/peaks";
 import type { DrumPattern } from "../lib/drums";
 import type { RollPattern } from "../lib/pianoroll";
@@ -22,19 +23,23 @@ export const CLIP_PAD = 6;
  */
 export const BUS_COLOR: Record<BusId, string> = { strings: HUE[0], winds: HUE[1], keys: HUE[2] };
 
-/** トラックエフェクトのパラメータ。プレーンなデータで、ノードとは分離。 */
+/**
+ * トラックエフェクトのパラメータ。プレーンなデータで、ノードとは分離。
+ * 直列のエフェクトは `chain` に並び順で持つ（#260・`lib/fx.ts`）。`room` は並列の
+ * 枝なので配列の外（#250 で Send A に寄せる）。
+ */
 export type TrackFx = {
   room: number;
-  /** 各バンドのゲイン（dB）。0 で素通し。 */
-  eq: { low: number; mid: number; high: number };
-  comp: { on: boolean; threshold: number; ratio: number; attack: number; release: number };
+  chain: FxItem[];
 };
 
-export const defaultFx = (): TrackFx => ({
-  room: 0,
-  eq: { low: 0, mid: 0, high: 0 },
-  comp: { on: false, threshold: -24, ratio: 4, attack: 0.003, release: 0.25 },
-});
+export const defaultFx = (): TrackFx => ({ room: 0, chain: defaultFxChain() });
+
+/**
+ * どの FX の配列を編集するか（#260）。今はトラックだけ。バス（#244）・マスター
+ * （#245）・リターン（#250）は、ここに種類を足して `Engine` の `fxHost` に対応を書く。
+ */
+export type FxTarget = { kind: "track"; id: string };
 
 /**
  * テイクごとに持つもの（#162）。1本のトラックは音声をいくつも持てて、そのうち
@@ -117,11 +122,10 @@ export type Track = TakeHost<Take> & {
   /** 割り当てバス。null は Master 直結（既定）。 */
   bus: BusId | null;
   fx: TrackFx;
-  /** リアルタイム側の常設エフェクトノード。パラメータはライブで触る。 */
-  fxLow: BiquadFilterNode;
-  fxMid: BiquadFilterNode;
-  fxHigh: BiquadFilterNode;
-  fxComp: DynamicsCompressorNode;
+  /** リアルタイム側のエフェクトノード（`fx.chain` の要素 id → ノード）。パラメータはライブで触る。 */
+  fxUnits: Map<string, FxUnit>;
+  /** gain と pan の間に今張ってある配線。ミックスから外している間は null。 */
+  fxWire: FxWiring | null;
   roomSend: ReturnType<typeof connectRoom> | null;
   color: string;
   /** 使っているテイクが入れ替わるたびに進める（`TrackView.takeRev`）。 */
@@ -275,6 +279,8 @@ export type Snapshot = {
   webmBusy: boolean;
   /** MP3（WASM）の書き出し中。 */
   mp3Busy: boolean;
+  /** 書き出さずにラウドネスだけ測っている最中（#243）。 */
+  loudBusy: boolean;
   /** .prism（プロジェクトファイル）を書き出し中。閉じたメニューにも出す（#160）。 */
   projectBusy: boolean;
 };

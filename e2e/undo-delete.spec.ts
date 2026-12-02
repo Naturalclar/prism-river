@@ -99,7 +99,7 @@ test("再生中に消して戻すと、コンプの配線ごと戻ってその�
   expect(plain).toBeGreaterThan(0);
 
   /* 深くかかるコンプを ON にして、メーターがはっきり下がることを先に見ておく。
-     書き出しは設定からオフラインで組み直すので、生のノードの配線（fxHigh →
+     書き出しは設定からオフラインで組み直すので、生のノードの配線（EQ →
      コンプ → pan）を戻せているかは、再生中のメーターでしか見えない。 */
   await page.getByRole("button", { name: "liveB のエフェクト" }).click();
   await page.getByTestId("fx-comp").click();

@@ -3,6 +3,7 @@ import { patternSteps, reshapedSteps } from "../lib/drums";
 import { stepsPerBarOf, type TimeSig } from "../lib/grid";
 import { reshapedRollSteps, rollSteps } from "../lib/pianoroll";
 import { keepTrimOnResize, type TrimFade } from "../lib/trim";
+import { cloneFxChain } from "../lib/fx";
 import type { LoopRange } from "../lib/loop";
 import { rescaleSeconds } from "../lib/stretch";
 import { PROJECT_VERSION, type BusNames, type BusVols, type ProjectMeta, type TakeMeta } from "../lib/store";
@@ -113,7 +114,7 @@ export function projectMetaOf(
       trimEnd: sec(t, "trimEnd"),
       fadeIn: sec(t, "fadeIn"),
       fadeOut: sec(t, "fadeOut"),
-      fx: { room: t.fx.room, eq: { ...t.fx.eq }, comp: { ...t.fx.comp } },
+      fx: { room: t.fx.room, chain: cloneFxChain(t.fx.chain) },
       color: t.color,
       bus: t.bus,
       ...(t.midiChannel === null ? {} : { midiChannel: t.midiChannel }),
