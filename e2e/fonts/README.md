@@ -21,6 +21,11 @@ Deck のメニューの ▾ やパネルの ✕ は Plex にも Noto Sans JP に
 
 ファイルは各パッケージの `files/` から無加工でコピーした。
 
+ライセンス文（`OFL-*.txt`）は、fontsource が元にしている Google Fonts のリポジトリ
+（`google/fonts` の `ofl/<書体>/OFL.txt`）からそのまま取った。npm パッケージ同梱の `LICENSE` は
+著作権表示が欠けているものがある（Noto Sans JP は `Google Inc.` だけで、フォント自身の name テーブルにある
+Adobe の著作権と Reserved Font Name 'Source' が無い。Plex は Reserved Font Name "Plex" が無い）ため。
+
 | パッケージ | 版 | ファイル | ライセンス |
 | --- | --- | --- | --- |
 | `@fontsource/ibm-plex-sans` | 5.3.0 | `ibm-plex-sans-latin-{400,500,600}-normal.woff2` | `OFL-ibm-plex-sans.txt` |
@@ -36,4 +41,4 @@ Deck のメニューの ▾ やパネルの ✕ は Plex にも Noto Sans JP に
 - 合計 約 3.9 MB（woff2 のみ。うち Noto Sans JP が 3.4 MB）。package.json の依存には入れていない。
 
 取り直すときは `npm pack @fontsource/<名前>@<版>` を作業用のディレクトリで展開し、上の表のファイルと
-`LICENSE` を差し替える。太さを足したら `e2e/fonts.ts` の表も合わせる。
+`google/fonts` の `OFL.txt` を差し替える。太さを足したら `e2e/fonts.ts` の表も合わせる。

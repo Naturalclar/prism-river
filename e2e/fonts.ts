@@ -18,7 +18,11 @@ const BASE = "https://fonts.gstatic.com/prism-river-e2e/";
 const DIR = new URL("./fonts/", import.meta.url);
 
 /* Google Fonts（と fontsource）の latin サブセットの範囲。本番の CSS と同じ範囲で
-   Plex を当てるので、この範囲外の文字（→ や ● など）は本番と同じく次のフォントへ落ちる。 */
+   Plex を当てるので、この範囲外の文字（→ や ● など）は本番と同じく次のフォントへ落ちる。
+   テストでは、その先も固定したフォント（下の日本語・記号の面）で受けるが、どれにも字形が無い
+   文字はテストでも端末のフォントで描かれ、手元と CI で幅が揺れうる。今の UI だと → ↔ ≈ ≤ ≥ ♪ ♯ ─
+   など（ほぼログの文言）と、latin-ext に当たる U+0100〜1FFF の文字（Plex の latin-ext は置いて
+   いないうえ、Noto Sans JP の japanese サブセットにも無い）。幅を決めるラベルには使わないこと。 */
 const LATIN =
   "U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD";
 /* 記号（矢印・図形・ディングバット）の範囲。Deck のメニューの ▾ やパネルを閉じる ✕ は
@@ -109,7 +113,9 @@ async function handle(route: Route) {
   }
   const body = url.startsWith(BASE) ? fontFile(url.slice(BASE.length)) : null;
   if (!body) {
-    /* 想定外の gstatic への要求は外へ出さない（出すとプロキシで固まりうる）。 */
+    /* 想定外の gstatic への要求は外へ出さない（出すとプロキシで固まりうる）。手元のファイルを
+       指しているのに読めないときは、どのファイルかを出してから断る。 */
+    if (url.startsWith(BASE)) console.error(`[e2e/fonts] ${url.slice(BASE.length)} を e2e/fonts/ から読めません`);
     await route.abort();
     return;
   }
@@ -119,6 +125,12 @@ async function handle(route: Route) {
 
 /** コンテキスト（またはページ）の Google Fonts への要求を、手元のフォントで返すようにする。 */
 export async function pinFonts(target: BrowserContext | Page) {
+  /* ファイルが欠けていると、ブラウザ側では「NetworkError」としか出ず、全 spec が理由の分からない
+     失敗になる。横取りを掛ける前に全部そろっているかを見て、欠けたファイル名で止める。 */
+  const missing = [...new Set(FACES.map((f) => f.file))].filter((name) => !fontFile(name));
+  if (missing.length) {
+    throw new Error(`e2e/fonts/ にフォントがありません: ${missing.join(", ")}（e2e/fonts/README.md を参照）`);
+  }
   await target.route(/^https:\/\/fonts\.(googleapis|gstatic)\.com\//, handle);
 }
 

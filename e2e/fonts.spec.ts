@@ -50,13 +50,17 @@ test("IBM Plex / Noto Sans JP / Noto Sans Symbols 2 を手元のファイルか�
   expect(clock.map((f) => f.name).some((n) => n.startsWith("IBMPlexMono"))).toBe(true);
   expect(await renderedFonts(page, ".brand h1")).toEqual([{ name: "IBMPlexSansCond-Bold", custom: true }]);
 
-  /* 字幅も Plex のもの。1000px の「Prism River」は Plex Sans で約 5099px。端末の代替フォント
-     （総称 sans-serif。DejaVu Sans なら約 5167px）とは 50px 以上違う。CI の Chromium は字の送りを
-     整数 px に丸めるらしく（100px で手元 509.9px、CI 511px）、11 字ぶんの丸めの差を許す。 */
+  /* 字幅も Plex のもの。「W」は Plex Sans だけ幅が離れている字で、1000px の「W」10 字は
+     Plex Sans で 8955px、代替になりうる書体は 8260px（Fira Sans）〜 9888px（DejaVu Sans）、
+     Liberation Sans / Arial / Helvetica は 9438px と 5% 以上離れている。CI の Chromium は字の
+     送りを整数 px に丸め（10 字で数 px）、Chromium の更新でも字幅が少し動きうるので、±2% を許す。
+     代替フォントの幅がこの窓に入らないことも確かめ、検査が効いていることを保つ。 */
+  const PLEX_W = 8955;
+  const near = (w: number) => Math.abs(w - PLEX_W) <= PLEX_W * 0.02;
   const [plex, fallback] = await page.evaluate(() => {
     const s = document.createElement("span");
     s.style.cssText = 'position:absolute; white-space:nowrap; font:400 1000px "IBM Plex Sans"';
-    s.textContent = "Prism River";
+    s.textContent = "WWWWWWWWWW";
     document.body.append(s);
     const a = s.getBoundingClientRect().width;
     s.style.fontFamily = "sans-serif";
@@ -64,6 +68,6 @@ test("IBM Plex / Noto Sans JP / Noto Sans Symbols 2 を手元のファイルか�
     s.remove();
     return [a, b];
   });
-  expect(Math.abs(plex - 5099), `Plex Sans の幅 ${plex}px`).toBeLessThan(12);
-  expect(Math.abs(plex - fallback), `代替フォントの幅 ${fallback}px`).toBeGreaterThan(30);
+  expect(near(plex), `Plex Sans の「W」10 字の幅 ${plex}px（期待 ${PLEX_W}px ±2%）`).toBe(true);
+  expect(near(fallback), `代替フォント（sans-serif）の幅 ${fallback}px が Plex の窓に入っている`).toBe(false);
 });
