@@ -130,7 +130,7 @@ import { cloneFxChain, findFx, normalizeFxChain, type FxItem } from "../lib/fx";
 import { renderDrums } from "./drums";
 import { renderMidi } from "./midi";
 import { slicePhrase, stretchInWorker } from "./stretch";
-import { decodeMidiRec, encodeMidiRec, songFromEvents } from "../lib/midirec";
+import { decodeMidiRec, encodeMidiRec, placeTake, type ClockMark } from "../lib/midirec";
 import { openMidiIn, type MidiInSession } from "./midiin";
 import { projectBlobsOf, projectMetaOf, settledTrim } from "./project";
 import { collectRecording, openMic, releaseRecording, type RecSession } from "./recorder";
@@ -384,9 +384,20 @@ export class Engine {
    */
   private landing: Promise<Track | null> | null = null;
   private recAwait: Promise<Track | null> | null = null;
-  /** MIDI 実機入力のセッション（#56）。マイク録音とは独立に持つ。 */
-  private midiIn: MidiInSession | null = null;
+  /**
+   * MIDI 実機入力の録音（#56）。マイク録音とは独立に持つ。
+   * - `skew`: 受信時刻（`session` の秒・performance.now() の時間軸）に足すと、
+   *   オーディオ時計の秒になる差。録り始めたときに 1 回だけ両方の時計を読んで決める。
+   * - `marks`: 録っている間のトランスポートの時計の区切り（オーディオ時計の秒）。
+   *   ノートはこれで「弾いたときに指していた位置」へ置く（#233・`placeTake`）。
+   */
+  private midiRec: { session: MidiInSession; skew: number; marks: ClockMark[] } | null = null;
   private openingMidi = false;
+  /** 許可待ちの間に 停止 が押された（マイクの `micCancelled` と同じ）。 */
+  private midiCancelled = false;
+  /** 止めてからトラックになるまでのレンダーの数。その間もテンポは変えない（`tempoLocked`）。 */
+  private midiLanding = 0;
+  private midiRaf = 0;
   private pxPerSec = DEFAULT_PX_PER_SEC;
   private playing = false;
   private looping = false;
@@ -675,7 +686,7 @@ export class Engine {
       recTakeId: this.take ? `${this.recSeq}-${this.recPassNo}` : null,
       recTrackId: this.take ? this.recLane : null,
       recInto: (this.rec ? this.recTarget : this.retakeTarget())?.name ?? null,
-      midiRecording: this.midiIn !== null,
+      midiRecording: this.midiRec !== null,
       openingMidi: this.openingMidi,
       webmBusy: this.webmBusy,
       mp3Busy: this.mp3Busy,
@@ -1268,7 +1279,7 @@ export class Engine {
    * ログのほかに読み上げの領域は無いので、録音中だけは通知を省く。
    */
   private reportMove(m: string): void {
-    if (this.rec !== null || this.take !== null || this.midiIn !== null) this.emit();
+    if (this.rec !== null || this.take !== null || this.midiRec !== null) this.emit();
     else this.report(m);
   }
 
@@ -2617,7 +2628,9 @@ export class Engine {
    */
   toggleRecord(): void {
     if (this.stopRecording()) {
-      this.haltWithRecording();
+      /* ♪ がまだ録っているなら、再生は止めずにそちらの録音を続ける。再生を止めるのは
+         最後の録音を止めたとき（#233）。 */
+      if (!this.midiRec) this.haltWithRecording();
       return;
     }
     void this.startRecording();
@@ -2663,9 +2676,12 @@ export class Engine {
     this.openingMic = false;
     this.micCancelled = false;
     this.rebuildDeferred = false;
-    this.midiIn?.close();
-    this.midiIn = null;
+    cancelAnimationFrame(this.midiRaf);
+    this.midiRec?.session.close();
+    this.midiRec = null;
     this.openingMidi = false;
+    this.midiCancelled = false;
+    this.midiLanding = 0;
   }
 
   private discardMic(rec: RecSession): void {
@@ -2726,15 +2742,20 @@ export class Engine {
        仕事をし、その間もオーディオ時計は進むので、後から読むと予約までの
        残りを短く見積もって、そのぶんクリップが遅れる。 */
     const t0 = this.audio().currentTime;
-    if (!this.playing && this.seekAt < this.total() - 0.001) this.play();
+    /* ♪ が先に録っていれば（#233）、トランスポートはもう進んでいる（曲の終わりを
+       越えて録音だけが進んでいることもある）。再生を頭から始め直さず、その時計の
+       上に重ねて録る。`clock()` は読まない——`rec` はもうこの録音で、`take` はまだ
+       前の録音の仮クリップ（デコード待ち）のことがあり、前の録音の時計を指す。 */
+    const rolling = () => (this.playing ? { at: this.startedAt, pos: this.seekAt } : this.midiClock());
+    if (!rolling() && this.seekAt < this.total() - 0.001) this.play();
     /* 録れている範囲をその場で見せる（#63）。位置は録り始めた所＝本物と同じ。
        play() は音を少し先の時刻に予約するので、鳴り出すまでの間、再生位置は
        seekAt より手前を指す。その間に回り始めた録音の頭は、まだ何も聴こえて
        いない余分なので lead として分け、クリップは鳴り出す位置に置く。 */
-    const now = this.playing
-      ? Math.min(this.total(), this.seekAt + (t0 - this.startedAt))
-      : this.seekAt;
-    const at = this.playing ? Math.max(now, this.seekAt) : now;
+    const c = rolling();
+    const ran = c ? c.pos + (t0 - c.at) : this.seekAt;
+    const now = this.playing ? Math.min(this.total(), ran) : ran;
+    const at = c ? Math.max(now, c.pos) : now;
     this.take = emptyTake(at, at - now);
     /* 仮クリップの経過は、lead を過ぎた所（＝クリップの頭）から数える。 */
     this.recT0 = t0 + this.take.lead;
@@ -3047,27 +3068,34 @@ export class Engine {
    * MIDI 録音ボタンから。開始はユーザー操作起点で呼ぶこと（権限プロンプトの
    * 都合、マイクと同じ）。録れるのは音声ではなくノート列なので、停止時に
    * 内蔵シンセ（読み込んだ MIDI と同じ）でレンダーしてトラックにする。
+   *
+   * ♪ もマイクの ● と同じく再生と一緒に動く（#233・#147 と同じ動き）。停止中に
+   * 押せば現在位置から再生も始まり、止めれば再生も止まる（位置は止めた所に残す）。
+   * 鳴らすものが無い（トラックが 0 本・位置が末尾）ときは録音だけが進み、
+   * プレイヘッド・時計・メトロノームは録音の時計で進む（#232 と同じ 1 つの時計）。
    */
   toggleMidiRecord(): void {
-    if (this.midiIn) {
-      void this.finishMidiRecord();
+    if (this.stopMidiRecord()) {
+      /* ● がまだ録っているなら、再生は止めずにそちらの録音を続ける（`toggleRecord`）。 */
+      if (!this.recRolling()) this.haltWithRecording();
       return;
     }
     void this.startMidiRecord();
   }
 
   private async startMidiRecord(): Promise<void> {
-    if (this.midiIn || this.openingMidi) return;
+    if (this.midiRec || this.openingMidi) return;
     const generation = this.projectGeneration;
     this.openingMidi = true;
+    this.midiCancelled = false;
     /* マイク録音と同じ（#251 の段 2）。 */
     this.endUndo();
     this.say("MIDI 入力を準備しています …");
     const res = await openMidiIn((e) => {
       /* 無反応のまま録れていない、が一番困るので受けた音数を都度出す。 */
-      if (e.kind !== "on" || !this.midiIn) return;
-      const n = this.midiIn.events.filter((x) => x.kind === "on").length;
-      this.report(`MIDI 録音中 … 受信 ${n}音。もう一度 ♪ を押すと停止してトラックになります。`);
+      if (e.kind !== "on" || !this.midiRec) return;
+      const n = this.midiRec.session.events.filter((x) => x.kind === "on").length;
+      this.report(`MIDI 録音中 … 受信 ${n}音。もう一度 ♪ を押すと、録音と再生を止めてトラックになります。`);
     }).catch((err: unknown) => ({
       error: `MIDI 入力を準備できませんでした: ${err instanceof Error ? err.message : String(err)}`,
     }));
@@ -3075,58 +3103,152 @@ export class Engine {
       if ("midi" in res) res.midi.close();
       return;
     }
-    this.openingMidi = false;
     if ("error" in res) {
+      this.openingMidi = false;
       this.report(res.error);
       return;
     }
-    this.midiIn = res.midi;
+    /* 時計を進めるには AudioContext が回っている必要がある（トラックが 0 本だと
+       play() が resume しない）。マイクの openMic と同じく、録り始める前に待つ。 */
+    const ctx = this.audio();
+    if (ctx.state === "suspended") await ctx.resume().catch(() => undefined);
+    if (generation !== this.projectGeneration) {
+      res.midi.close();
+      return;
+    }
+    this.openingMidi = false;
+    /* 許可待ちの間に 停止 が押されていたら、録音も再生も始めない（● と同じ・#147）。 */
+    if (this.midiCancelled) {
+      res.midi.close();
+      this.report("MIDI 録音を取り消しました。");
+      this.emit();
+      return;
+    }
+    /* 受信時刻（performance.now() の時間軸）とオーディオ時計の対応を、ここで 1 回だけ
+       取る。トランスポートの時計はオーディオ時計なので、ノートの位置はこれを通して
+       出す。midiin.ts が受信時刻をオーディオ時計で取らないのは suspend / resume で
+       ずれるからで、録っている間は再生かメトロノームのために回り続けている。 */
+    const t0 = ctx.currentTime;
+    const skew = t0 - (performance.now() - res.midi.t0) / 1000;
+    this.midiRec = { session: res.midi, skew, marks: [] };
+    /* 停止中に押された ♪ は、録音と同時に現在位置から再生も始める（● と同じ）。
+       ● が先に録っていればトランスポートはもう進んでいるので、始め直さない。
+       play() は再生の時計の区切りを `marks` に足す（`markMidiClock`）。 */
+    if (!this.isRolling() && this.seekAt < this.total() - 0.001) this.play();
+    if (!this.midiRec.marks.length) {
+      /* 再生していない（鳴らすものが無い）か、もう進んでいた。進んでいた時計が
+         あればその上に、無ければ今の位置から録音の時計を始める。 */
+      const c = this.clock();
+      this.midiRec.marks.push(
+        c
+          ? { from: t0, at: Math.max(t0, c.at), pos: c.pos + Math.max(0, t0 - c.at) }
+          : { from: t0, at: t0, pos: this.seekAt },
+      );
+    }
+    this.midiTick();
     const names = res.midi.inputs.map((i) => i.name || "不明なデバイス").join(" / ");
-    this.report(`MIDI 録音中（入力: ${names}）… 弾いてください。もう一度 ♪ を押すと停止します。`);
+    this.report(
+      `MIDI 録音中（入力: ${names}）… 弾いてください。もう一度 ♪ を押すと、録音と再生を止めてトラックになります。`,
+    );
   }
 
-  /** 停止 → ノート化 → 内蔵シンセでレンダー → トラック化。 */
-  private async finishMidiRecord(): Promise<void> {
-    const generation = this.projectGeneration;
-    const session = this.midiIn;
-    if (!session) return;
+  /**
+   * 再生を（始め直して）予約したときに、MIDI 録音の時計に区切りを足す。ループの
+   * 折り返し・シーク・組み直しは全部 play() を通るので、ここで拾えば漏れない。
+   * 再生が曲の終わりで止まった後は、最後の区切りの直線のまま録音の時計で進む。
+   */
+  private markMidiClock(now: number): void {
+    this.midiRec?.marks.push({ from: now, at: this.startedAt, pos: this.seekAt });
+  }
+
+  /** MIDI 録音だけが進んでいる間も、プレイヘッドを動かす（マイクの `recTick` と同じ）。 */
+  private midiTick = (): void => {
+    if (!this.midiRec) return;
+    /* 再生中は tick()、マイク録音中は recTick() がフレームを流すので、二重に呼ばない。 */
+    if (!this.playing && !this.rec) this.emitFrame();
+    this.midiRaf = requestAnimationFrame(this.midiTick);
+  };
+
+  /**
+   * ユーザーの操作（♪ / Space / 停止）から呼ぶ。MIDI 録音を止めたら true。
+   * 再生は呼び出し側が扱う。トラックにするのは裏で続ける（`landMidiTake`）。
+   */
+  private stopMidiRecord(): boolean {
+    const rec = this.midiRec;
+    if (!rec) return false;
     /* ♪ で止めた＝ユーザーの操作。レンダー中・完了の文は report()（#192）。 */
     this.endUndo();
-    this.midiIn = null;
-    session.close();
+    this.midiRec = null;
+    cancelAnimationFrame(this.midiRaf);
+    rec.session.close();
     /* 停止時刻は開始と同じ performance.now() の時間軸で取る（midiin.ts 参照）。 */
-    const endSec = Math.max(0, (performance.now() - session.t0) / 1000);
-    const song = songFromEvents(session.events, endSec);
-    if (!song) {
+    const endSec = Math.max(0, (performance.now() - rec.session.t0) / 1000);
+    void this.landMidiTake(rec, endSec);
+    return true;
+  }
+
+  /** ノート化 → 置く位置を決める → 内蔵シンセでレンダー → トラック化。 */
+  private async landMidiTake(
+    rec: { session: MidiInSession; skew: number; marks: ClockMark[] },
+    endSec: number,
+  ): Promise<void> {
+    const generation = this.projectGeneration;
+    /* 受信時刻をオーディオ時計の秒に直してから、時計の区切りで位置に置く。 */
+    const events = rec.session.events.map((e) => ({ ...e, atSec: e.atSec + rec.skew }));
+    const placed = placeTake(events, endSec + rec.skew, rec.marks);
+    if (!placed) {
       this.say("MIDI 録音を停止しました。ノートを受信していないので、トラックは作りません。");
       return;
     }
-    const ctx = this.audio();
-    if (ctx.state === "suspended") await ctx.resume();
-    this.report(`MIDI 録音をレンダー中（${song.notes.length}音）…`);
-    const r = await renderMidi(song, ctx.sampleRate);
-    if (generation !== this.projectGeneration) return;
-    this.decodeTotal += r.ms;
-    const name = `MIDI 録音 ${this.nextNumbered("MIDI 録音")}`;
-    /* 元ファイルが無い生成トラックなので、srcBytes はノート列の JSON
-       （ドラム / ピアノロールと同じ形）。保存（#18）はこれをそのまま書く。 */
-    this.push(
-      name,
-      `${name}.midirec.json`,
-      new Blob([encodeMidiRec(song)], { type: "application/json" }),
-      r.buf,
-      r.ms,
-    );
-    this.rebuildIfPlaying();
-    this.refreshTelemetry();
-    this.report(
-      `${name} — ${song.notes.length}音 / ${song.durationSec.toFixed(2)}s / 内蔵シンセで ${r.ms.toFixed(0)}ms でレンダー` +
-        (r.skipped
-          ? `。うち ${r.skipped}音は対応する音色が無いので鳴らしていません（タム・シンバル類）`
-          : ""),
-    );
-    /* マイク録音と同じく、トラックが増えたので touched() で締める（#80）。 */
-    this.touched();
+    const { offset, song } = placed;
+    /* 置く位置は秒で決めた。トラックになる前にテンポや拍子が変わると、ほかの
+       クリップだけが拍に付いて動き、この録音だけが元の秒に落ちる。載るまで変えない。 */
+    this.midiLanding++;
+    this.emit();
+    let unlocked = false;
+    const unlock = () => {
+      /* プロジェクトが切り替わっていたら、数は `resetRecordingForProject` が 0 に戻している。 */
+      if (unlocked || generation !== this.projectGeneration) return;
+      unlocked = true;
+      this.midiLanding = Math.max(0, this.midiLanding - 1);
+    };
+    try {
+      const ctx = this.audio();
+      this.report(`MIDI 録音をレンダー中（${song.notes.length}音）…`);
+      const r = await renderMidi(song, ctx.sampleRate);
+      if (generation !== this.projectGeneration) return;
+      this.decodeTotal += r.ms;
+      const name = `MIDI 録音 ${this.nextNumbered("MIDI 録音")}`;
+      /* 元ファイルが無い生成トラックなので、srcBytes はノート列の JSON
+         （ドラム / ピアノロールと同じ形）。保存（#18）はこれをそのまま書く。 */
+      const t = this.push(
+        name,
+        `${name}.midirec.json`,
+        new Blob([encodeMidiRec(song)], { type: "application/json" }),
+        r.buf,
+        r.ms,
+      );
+      /* 録り始めた位置に置く（#233。組み直しの前に入れること）。ノートの時刻は
+         この位置から数えてある。 */
+      t.offset = offset;
+      unlock();
+      this.rebuildIfPlaying();
+      this.refreshTelemetry();
+      this.report(
+        `${name} — ${song.notes.length}音 / ${song.durationSec.toFixed(2)}s / 位置 ${offset.toFixed(2)}s / 内蔵シンセで ${r.ms.toFixed(0)}ms でレンダー` +
+          (r.skipped
+            ? `。うち ${r.skipped}音は対応する音色が無いので鳴らしていません（タム・シンバル類）`
+            : ""),
+      );
+      /* マイク録音と同じく、トラックが増えたので touched() で締める（#80）。 */
+      this.touched();
+    } finally {
+      /* 載せられなかった（レンダーの失敗）ときも、テンポの鍵は外して画面に返す。 */
+      if (!unlocked) {
+        unlock();
+        this.emit();
+      }
+    }
   }
 
   /* ── グループバス ──────────────────────────────────────────────────── */
@@ -3528,7 +3650,9 @@ export class Engine {
 
   /** テンポを変えられない間か（録音中と、止めてからテイクが載るまで）。理由は `setBpm`。 */
   private tempoLocked(): boolean {
-    return this.rec !== null || this.take !== null;
+    /* ♪ の録音も同じ（#233）。ノートは弾いたときの秒で置くので、途中でテンポや拍子が
+       変わると、聴いていた拍と置かれる拍が食い違う。 */
+    return this.rec !== null || this.take !== null || this.midiRec !== null || this.midiLanding > 0;
   }
 
   /**
@@ -3591,7 +3715,7 @@ export class Engine {
     this.metro.setVolume(this.metroVol);
     /* 止まっているときだけ。再生中・録音中は、メトロノームが OFF でも鳴らさない
        ——録音中に鳴らすと、試しの 1 音がテイクに回り込む。ON なら次の拍で分かる。 */
-    if (!this.playing && !this.rec) {
+    if (!this.playing && !this.rec && !this.midiRec) {
       const ctx = this.audio();
       if (ctx.state === "suspended") void ctx.resume();
       this.metro.preview(ctx);
@@ -3685,7 +3809,7 @@ export class Engine {
       ? Number.POSITIVE_INFINITY
       : this.looping
         ? loopEnd(this.loop, this.total())
-        : this.recRolling()
+        : this.recRolling() || this.midiRec
           ? Number.POSITIVE_INFINITY
           : this.total();
     return { ctx, bpm, beatsPerBar, stepsPerBeat, at: c.at, pos: c.pos, end };
@@ -4375,6 +4499,7 @@ export class Engine {
 
   /**
    * トランスポートの時計: オーディオ時計の `at` にタイムラインの `pos` を通る。
+   * （MIDI 録音（♪）の時計も同じ扱い・#233。下の 3 つ目。）
    * 止まっているときは null。プレイヘッド・時計（`now()`）とメトロノーム
    * （`clickClock()`）は、どちらもこれを読む（時計は 1 つ・#232）。
    *
@@ -4386,11 +4511,22 @@ export class Engine {
    *   再生から録り始めた録音では、この 2 つは再生の時計と同じ値になる
    *   （`startRecording` の lead、`markRecPass`）——曲の終わりで再生が止まっても、
    *   位置は飛ばずにそのまま進む。
+   * - ♪ だけが録っている（再生していない）ときは、MIDI 録音の時計の最後の区切り
+   *   （`markMidiClock`）。再生から録り始めていれば最後の再生と同じ直線なので、
+   *   曲の終わりで再生が止まってもそのまま進む。● と ♪ が両方録っているときは、
+   *   後から始めたほうが先の時計の上に載せてあるので、どちらを読んでも同じ。
    */
   private clock(): { at: number; pos: number } | null {
     if (this.playing) return { at: this.startedAt, pos: this.seekAt };
     if (this.take && this.recRolling()) return { at: this.recT0, pos: this.take.at };
-    return null;
+    return this.midiClock();
+  }
+
+  /** MIDI 録音の時計（最後の区切り）。♪ で録っていなければ null。 */
+  private midiClock(): { at: number; pos: number } | null {
+    const marks = this.midiRec?.marks;
+    const m = marks?.[marks.length - 1];
+    return m ? { at: m.at, pos: m.pos } : null;
   }
 
   now(): number {
@@ -4445,6 +4581,8 @@ export class Engine {
     if (ctx.state === "suspended") void ctx.resume();
     const at = ctx.currentTime + 0.06;
     this.startedAt = at;
+    /* ♪ の録音中なら、ここから先に弾いた音はこの再生の位置に置く（#233）。 */
+    this.markMidiClock(ctx.currentTime);
     for (const t of this.tracks) {
       this.stopSrc(t);
       this.clearRoom(t);
@@ -4491,8 +4629,11 @@ export class Engine {
 
   toggle(): void {
     /* 録音中の 再生/一時停止 は、録音ごと止める（#147）。再生が先に終わって
-       録音だけ続いているときも、ここで再生を始めずに録音を止める。 */
-    if (this.stopRecording()) {
+       録音だけ続いているときも、ここで再生を始めずに録音を止める。● と ♪ は
+       両方とも止める（#233）。 */
+    const mic = this.stopRecording();
+    const midi = this.stopMidiRecord();
+    if (mic || midi) {
       this.haltWithRecording();
       return;
     }
@@ -4504,7 +4645,9 @@ export class Engine {
     /* 録音中の停止は、録音も止めて頭へ戻る（#147）。マイクの許可待ちなら、
        その録音は始めさせない。 */
     this.stopRecording();
+    this.stopMidiRecord();
     if (this.openingMic) this.micCancelled = true;
+    if (this.openingMidi) this.midiCancelled = true;
     this.cancelComparison();
     this.stopAudition();
     this.halt(true);
@@ -4639,7 +4782,9 @@ export class Engine {
       this.report(
         this.rec
           ? "再生を終了しました。録音は続いています … ● を押すと停止してトラックになります。"
-          : "再生を終了しました。",
+          : this.midiRec
+            ? "再生を終了しました。MIDI 録音は続いています … ♪ を押すと停止してトラックになります。"
+            : "再生を終了しました。",
       );
       return;
     }

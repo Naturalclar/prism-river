@@ -318,3 +318,60 @@ export async function savedProject(page: Page): Promise<import("../src/lib/store
     });
   }));
 }
+
+declare global {
+  interface Window {
+    /** フェイク MIDI 入力へ 1 メッセージ流す。`timeStamp` を省くと今の performance.now()。 */
+    midiFire?: (data: number[], timeStamp?: number) => void;
+    midiListenerCount?: () => number;
+  }
+}
+
+/**
+ * #56: MIDI 実機入力のフェイク。実機は CI に無いので、`navigator.requestMIDIAccess` を
+ * 入力ポート 1 つ（"Fake Keys"）の MIDIAccess に差し替える。`window.midiFire` で
+ * note on / off を流せる。仕込んでから開き直す。
+ */
+export async function fakeMidi(page: Page) {
+  await page.addInitScript(() => {
+    const listeners = new Set<(e: unknown) => void>();
+    const input = {
+      id: "fake",
+      name: "Fake Keys",
+      addEventListener: (type: string, fn: (e: unknown) => void) => {
+        if (type === "midimessage") listeners.add(fn);
+      },
+      removeEventListener: (_type: string, fn: (e: unknown) => void) => {
+        listeners.delete(fn);
+      },
+    };
+    window.midiListenerCount = () => listeners.size;
+    window.midiFire = (data: number[], timeStamp?: number) => {
+      for (const fn of listeners) {
+        fn({ data: new Uint8Array(data), timeStamp: timeStamp ?? performance.now() });
+      }
+    };
+    (navigator as { requestMIDIAccess?: unknown }).requestMIDIAccess = () =>
+      Promise.resolve({ inputs: new Map([["fake", input]]) });
+  });
+  await page.goto("/");
+}
+
+/** 自動保存された音声（元ファイル）の `index` 番を文字列で読む（MIDI 録音のノート列 JSON など）。 */
+export async function savedSourceText(page: Page, index: number): Promise<string | null> {
+  return page.evaluate((i) => new Promise<string | null>((resolve, reject) => {
+    const open = indexedDB.open("prism-river");
+    open.addEventListener("error", () => reject(open.error));
+    open.addEventListener("success", () => {
+      const db = open.result;
+      const req = db.transaction("audio").objectStore("audio").get(i);
+      req.addEventListener("success", () => {
+        const blob = req.result as Blob | undefined;
+        if (blob instanceof Blob) void blob.text().then(resolve, reject);
+        else resolve(null);
+      });
+      req.addEventListener("error", () => reject(req.error));
+      db.close();
+    });
+  }), index);
+}

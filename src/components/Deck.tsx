@@ -120,8 +120,8 @@ export function Deck({
           className={`key${snap.midiRecording ? " rec" : ""}`}
           title={
             snap.midiRecording
-              ? "MIDI 録音を停止してトラックにする"
-              : "MIDI キーボードから録音（Web MIDI 対応ブラウザのみ）"
+              ? "MIDI 録音と再生を停止してトラックにする"
+              : "MIDI キーボードから録音（再生も同時に始まる。Web MIDI 対応ブラウザのみ）"
           }
           aria-label={snap.midiRecording ? "MIDI 録音を停止" : "MIDI キーボードから録音"}
           disabled={snap.openingMidi}
