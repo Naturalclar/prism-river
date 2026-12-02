@@ -1,4 +1,5 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { menuStep } from "../lib/menunav";
 
 /**
  * Deck のボタンをまとめるプルダウン（#160）。12〜13個のボタンが同じ見た目で並び、
@@ -93,13 +94,8 @@ export function DeckMenu({
     }
     const list = items();
     if (list.length === 0) return;
-    const at = list.indexOf(document.activeElement as HTMLButtonElement);
-    let next: number;
-    if (e.key === "ArrowDown") next = (at + 1) % list.length;
-    else if (e.key === "ArrowUp") next = (at - 1 + list.length) % list.length;
-    else if (e.key === "Home") next = 0;
-    else if (e.key === "End") next = list.length - 1;
-    else return;
+    const next = menuStep(e.key, list.indexOf(document.activeElement as HTMLButtonElement), list.length);
+    if (next === null) return;
     e.preventDefault();
     list[next]?.focus();
   };

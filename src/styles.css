@@ -898,8 +898,8 @@ button.busname:hover, button.busname:focus-visible{text-decoration-style:solid; 
 .ctxmenu button.danger:hover{background:var(--danger); color:var(--danger-ink)}
 /* 押せない項目（先頭での「上へ移動」など・#254）。消さずに残すのは、項目の位置が
    トラックごとに変わると押し間違えるため。 */
-.ctxmenu button:disabled{color:var(--text-faint); cursor:default}
-.ctxmenu button:disabled:hover{background:transparent}
+.ctxmenu button:disabled, .ctxmenu button[aria-disabled=true]{color:var(--text-faint); cursor:default}
+.ctxmenu button:disabled:hover, .ctxmenu button[aria-disabled=true]:hover{background:transparent}
 .ctx-sep{height:1px; background:var(--line); margin:3px 0}
 
 /* メトロノームの音量（#213）。ボタンの右クリック / 長押しで開く。長押しの間に
