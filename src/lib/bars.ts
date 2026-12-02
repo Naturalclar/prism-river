@@ -7,7 +7,7 @@
  * しておく。呼ぶ側は bpm の数値ではなく `Meter` を持ち回り、`4` を自分で書かない。
  */
 
-import { STEPS, stepSec } from "./grid";
+import { stepSec } from "./grid";
 
 /** ルーラーと時計の表示。小節・拍（`bars`）か、分・秒（`time`）。 */
 export type TimeDisplay = "bars" | "time";
@@ -26,17 +26,24 @@ export type Meter = {
   stepsPerBeat: number;
 };
 
+/** 4/4 の 1 小節の拍数。拍子を変えられるようになったら（#219）`meterOf` の引数にする。 */
 const BEATS_PER_BAR = 4;
+/**
+ * 1 拍（4 分音符）を 16 分音符で数えたときの数。拍子とは無関係に 4。
+ * `STEPS / 拍数` で出すと 4/4 のときだけたまたま合う値になるので、別に決めておく。
+ * #219 で 6/8 のように拍の単位が変わるときは、`Meter` の作り方ごとここを見直す。
+ */
+const SIXTEENTHS_PER_BEAT = 4;
 
 /** プロジェクトのテンポから `Meter` を作る。拍子は 4/4 固定（#219 で引数が増える）。 */
 export function meterOf(bpm: number): Meter {
-  return { bpm, beatsPerBar: BEATS_PER_BAR, stepsPerBeat: STEPS / BEATS_PER_BAR };
+  return { bpm, beatsPerBar: BEATS_PER_BAR, stepsPerBeat: SIXTEENTHS_PER_BEAT };
 }
 
 /** 1 ステップ（16 分音符）の秒数。ドラム / ピアノロールの格子（`grid.ts`）と同じ刻み。 */
 export function sixteenthSec(m: Meter): number {
-  /* stepSec は「1 拍 = 4 ステップ」で決めてあるので、拍の長さへ戻してから割る。 */
-  return (stepSec(m.bpm) * (STEPS / BEATS_PER_BAR)) / m.stepsPerBeat;
+  /* stepSec は「1 拍 = 16 分 4 つ」で決めてあるので、拍の長さへ戻してから割る。 */
+  return (stepSec(m.bpm) * SIXTEENTHS_PER_BEAT) / m.stepsPerBeat;
 }
 
 /** 1 拍の秒数。120BPM なら 0.5s。 */
@@ -142,6 +149,11 @@ export function barRulerLabel(step: number, m: Meter): string {
   const p = posOfStep(step, m);
   if (p.sixteenth !== 1) return barPosLabel(p);
   return p.beat === 1 ? String(p.bar) : `${p.bar}.${p.beat}`;
+}
+
+/** そのステップが拍の頭か。ルーラーで 16 分の線より長く描く。 */
+export function isBeatStart(step: number, m: Meter): boolean {
+  return step % m.stepsPerBeat === 0;
 }
 
 /** そのステップが小節の頭か。ルーラーで線を強く描く。 */

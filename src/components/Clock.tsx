@@ -16,7 +16,9 @@ import { Tempo } from "./Tempo";
  *
  * 位置の数字そのものが「小節 / 時間」の切り替えボタン（#211）。Logic の LCD と同じで、
  * 切り替え用の部品を別に置かないので Deck の幅は増えない。小節表示のときは
- * `小節.拍.16分`（`17.1.1`）。全長はどちらの表示でも時間のまま——全長を位置の形
+ * `小節.拍.16分`（`17.1.1`）。読み上げの名前は「位置 ＋ 今の数字」にする——固定の
+ * aria-label を付けると数字が読まれなくなる。押すと何が起きるかは説明（title と
+ * aria-describedby）の側に置く。全長はどちらの表示でも時間のまま——全長を位置の形
  * （`/ 17.1.1`）で書くと「16 小節ぶん」なのか「17 小節目」なのか読み違えるうえ、
  * 小節表示のあいだも秒の手がかりが 1 つ残る。
  */
@@ -24,6 +26,7 @@ export function Clock({ bpm, display }: { bpm: number; display: TimeDisplay }) {
   const pos = useRef<HTMLButtonElement>(null);
   const len = useRef<HTMLElement>(null);
   const bars = display === "bars";
+  const help = bars ? "小節.拍.16分で表示中。押すと時間表示" : "分:秒で表示中。押すと小節・拍の表示";
 
   useEffect(() => {
     const meter = meterOf(bpm);
@@ -39,14 +42,23 @@ export function Clock({ bpm, display }: { bpm: number; display: TimeDisplay }) {
 
   return (
     <div className="clock mono">
+      {/* 絶対配置なので LCD の並びと幅には入らない。 */}
+      <span id="clock-pos-name" className="clock-sr">
+        位置
+      </span>
+      <span id="clock-pos-help" className="clock-sr">
+        {help}
+      </span>
       <button
         ref={pos}
+        id="clock-pos"
         type="button"
         className="clock-pos"
         data-testid="clock-pos"
         aria-pressed={bars}
-        aria-label="位置を小節・拍で表示"
-        title={bars ? "小節.拍.16分（押すと時間表示）" : "分:秒（押すと小節・拍の表示）"}
+        aria-labelledby="clock-pos-name clock-pos"
+        aria-describedby="clock-pos-help"
+        title={help}
         onClick={() => engine.setTimeDisplay(bars ? "time" : "bars")}
       >
         {bars ? "1.1.1" : "00:00.00"}

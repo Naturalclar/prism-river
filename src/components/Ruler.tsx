@@ -4,6 +4,7 @@ import type { LoopRange } from "../lib/loop";
 import {
   barRulerLabel,
   isBarStart,
+  isBeatStart,
   meterOf,
   pickBarRulerStep,
   sixteenthSec,
@@ -88,8 +89,9 @@ export function Ruler({
   };
 
   /**
-   * 小節・拍の目盛り（#211）。ラベル付きの線のうち小節の頭は上まで伸ばして強く、
-   * 拍・16 分の頭は時間表示の目盛りと同じ高さ、補助線は短く薄く描く。
+   * 小節・拍の目盛り（#211）。ラベル付きの線は 小節の頭 ＞ 拍の頭 ＞ 16 分 の順に
+   * 長く描く（16 分おきにラベルが付くズームでも、どこが拍かが線の長さで分かる）。
+   * 補助線は短く薄く描く。
    * 位置は「ステップ番号 × 1 ステップの秒」で毎回出す（足し込むと長尺で誤差が積もる）。
    */
   const paintBars = (g: CanvasRenderingContext2D, x0: number, tw: number, faint: string, line: string) => {
@@ -111,7 +113,7 @@ export function Ruler({
     for (let i = i0; i * major * px <= x0 + tw; i++) {
       const step = i * major;
       const x = xAt(step);
-      stroke(x, isBarStart(step, meter) ? 4 : 18, 1);
+      stroke(x, isBarStart(step, meter) ? 4 : isBeatStart(step, meter) ? 18 : 22, 1);
       g.fillStyle = faint;
       g.fillText(barRulerLabel(step, meter), x + 4, 14);
       if (!minor) continue;

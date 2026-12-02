@@ -315,8 +315,6 @@ export function decodeMeta(json: string | null): ProjectMeta | null {
   if (m.loop !== undefined && m.loop !== null && !isLoop(m.loop)) return null;
   /* テンポ導入前の保存には無い（#210）。あるのに数でない保存は信用しない。 */
   if (m.bpm !== undefined && !num(m.bpm)) return null;
-  /* 小節表示の導入前の保存には無い（#211）。あるのに知らない値の保存は信用しない。 */
-  if (m.timeDisplay !== undefined && !isTimeDisplay(m.timeDisplay)) return null;
   if (!Array.isArray(m.tracks) || !m.tracks.every(isTrackMetaBase)) return null;
   if (m.version !== 1 && !m.tracks.every((t) => isFxMeta(t.fx))) return null;
   /* テイクは v3 から。それより前の版に付いていたら、その保存は信用しない。 */
@@ -332,6 +330,9 @@ export function decodeMeta(json: string | null): ProjectMeta | null {
     ...(isLoop(m.loop) ? { loop: m.loop } : {}),
     /* 範囲外の値は読むときに 40〜240 へ丸める。無い保存は 120。 */
     bpm: normalizeBpm(m.bpm),
+    /* 小節表示の導入前の保存には無い（#211）。知らない値も捨てて既定（時間表示）で読む:
+       見え方だけの設定なので、あとの版が増やした値のせいで古い版がプロジェクトごと
+       読めなくなるのは釣り合わない。 */
     ...(isTimeDisplay(m.timeDisplay) ? { timeDisplay: m.timeDisplay } : {}),
     /* JSON.parse 直後の自前オブジェクトなので、fx の補完はその場に書いてよい。 */
     tracks: m.tracks.map((t) => Object.assign(t, { fx: isFxMeta(t.fx) ? t.fx : defaultFxMeta() })),

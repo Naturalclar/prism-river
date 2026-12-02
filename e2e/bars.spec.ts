@@ -71,16 +71,21 @@ test("既定は時間表示で、時計の位置を押すと小節・拍にな�
   await captureRuler(page);
   await load(page, [makeTone("bars-a.wav", 440, 8)]);
 
-  const toggle = page.getByRole("button", { name: "位置を小節・拍で表示" });
+  /* 読み上げの名前は「位置 ＋ 今の数字」。切り替えの説明は名前ではなく説明の側にある。 */
+  const toggle = page.getByRole("button", { name: /^位置 / });
   await expect(toggle).toHaveCount(1);
   await expect(toggle).toHaveAttribute("aria-pressed", "false");
   await expect(pos(page)).toHaveText("00:00.00");
+  await expect(pos(page)).toHaveAccessibleName("位置 00:00.00");
+  await expect(pos(page)).toHaveAccessibleDescription(/押すと小節・拍の表示/);
   const timeBox = await page.locator(".clock").boundingBox();
   const timePos = await pos(page).boundingBox();
 
   const bars = await labelsAfter(page, () => pos(page).click());
   await expect(toggle).toHaveAttribute("aria-pressed", "true");
   await expect(pos(page)).toHaveText("1.1.1");
+  await expect(pos(page)).toHaveAccessibleName("位置 1.1.1");
+  await expect(pos(page)).toHaveAccessibleDescription(/押すと時間表示/);
   /* 全長は時間のまま。 */
   await expect(page.locator(".clock i")).toHaveText("/ 00:08.00");
   /* ルーラーは小節番号（1 始まり）。時間のラベルは出ない。 */
@@ -150,8 +155,11 @@ test("ルーラーで決めた位置を、時計は小節表示と時間表示�
   /* 70px/s なので 140px = 2.0 秒。120BPM なら 2 小節目の頭。 */
   await page.mouse.click(ruler.x + 140, ruler.y + ruler.height / 2);
   await expect(pos(page)).toHaveText("00:02.00");
+  await expect(pos(page)).toHaveAccessibleName("位置 00:02.00");
   await pos(page).click();
   await expect(pos(page)).toHaveText("2.1.1");
+  /* 動いたあとの位置も名前に出る（数字は DOM に直に書いている）。 */
+  await expect(pos(page)).toHaveAccessibleName("位置 2.1.1");
   /* 止まったままテンポを変えても、その場で読み替わる（60BPM の 2 秒は 1 小節目の 3 拍目）。 */
   await typeBpm(page, "60");
   await expect(pos(page)).toHaveText("1.3.1");
@@ -260,4 +268,13 @@ test("小節表示でも、長いルーラーはタイルに割れて描かれ�
   for (const w of await sizes()) expect(w).toBeLessThanOrEqual(16384);
   /* 最大ズーム（400px/s）・120BPM は拍おきのラベル（1 / 1.2 / 1.3 …）と 16 分の補助線。 */
   await expect.poll(async () => (await draw(page)).text.map((t) => t.s)).toContain("1.2");
+
+  /* 16 分おきにラベルが付くまで寄っても、線の長さは 小節 ＞ 拍 ＞ 16 分（40BPM の 16 分は 150px）。 */
+  await resetDraw(page);
+  await typeBpm(page, "40");
+  await expect.poll(async () => (await draw(page)).text.map((t) => t.s)).toContain("1.1.2");
+  const tops = new Map((await draw(page)).lines.map((l) => [l.x, l.top]));
+  const [bar, sixteenth, beat] = [tops.get(0.5)!, tops.get(150.5)!, tops.get(600.5)!];
+  expect(bar).toBeLessThan(beat);
+  expect(beat).toBeLessThan(sixteenth);
 });

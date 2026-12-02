@@ -5,6 +5,7 @@ import {
   beatSec,
   formatBars,
   isBarStart,
+  isBeatStart,
   isTimeDisplay,
   meterOf,
   pickBarRulerStep,
@@ -107,6 +108,44 @@ describe("secAt", () => {
               sixteenth,
             });
     }
+  });
+
+  /* 4/4 は拍数と 1 拍のステップ数がどちらも 4 で、2 つを取り違えても気づけない。 */
+  it("4/4 以外の Meter でも、位置 → 秒 → 位置で元に戻る", () => {
+    const meters = [
+      { bpm: 120, beatsPerBar: 3, stepsPerBeat: 4 },
+      { bpm: 90, beatsPerBar: 6, stepsPerBeat: 2 },
+      { bpm: 133.33, beatsPerBar: 5, stepsPerBeat: 3 },
+    ];
+    for (const m of meters) {
+      for (const bar of [1, 2, 17, 100])
+        for (let beat = 1; beat <= m.beatsPerBar; beat++)
+          for (let sixteenth = 1; sixteenth <= m.stepsPerBeat; sixteenth++)
+            expect(posAt(secAt(m, bar, beat, sixteenth), m), JSON.stringify({ m, bar, beat, sixteenth })).toEqual({
+              bar,
+              beat,
+              sixteenth,
+            });
+    }
+  });
+
+  it("4/4 以外の Meter の秒数: 拍は 60/bpm、小節は拍数ぶん、1 ステップは拍を等分", () => {
+    const m = { bpm: 120, beatsPerBar: 6, stepsPerBeat: 2 };
+    expect(beatSec(m)).toBeCloseTo(0.5, 12);
+    expect(sixteenthSec(m)).toBeCloseTo(0.25, 12);
+    expect(barSec(m)).toBeCloseTo(3, 12);
+    expect(stepsPerBar(m)).toBe(12);
+    /* 2 小節目の 4 拍目の裏 = 3 + 3 × 0.5 + 0.25。 */
+    expect(secAt(m, 2, 4, 2)).toBeCloseTo(4.75, 12);
+    expect(secAt(m, 1, 6)).toBeCloseTo(2.5, 12);
+    expect(formatBars(4.75, m)).toBe("2.4.2");
+    expect(barRulerLabel(12, m)).toBe("2");
+    expect(barRulerLabel(14, m)).toBe("2.2");
+    expect(barRulerLabel(15, m)).toBe("2.2.2");
+    expect(isBarStart(12, m)).toBe(true);
+    expect(isBarStart(6, m)).toBe(false);
+    expect(isBeatStart(6, m)).toBe(true);
+    expect(isBeatStart(7, m)).toBe(false);
   });
 
   it("秒 → 位置 → 秒は、その秒が入っている 16 分の頭へ戻る", () => {

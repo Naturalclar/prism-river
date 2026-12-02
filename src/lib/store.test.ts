@@ -142,10 +142,11 @@ describe("decodeMeta", () => {
     expect(read && "timeDisplay" in read).toBe(false);
   });
 
-  it("timeDisplay に知らない値が入っていたら null", () => {
-    expect(decodeMeta(JSON.stringify({ ...meta, timeDisplay: "beats" }))).toBeNull();
-    expect(decodeMeta(JSON.stringify({ ...meta, timeDisplay: null }))).toBeNull();
-    expect(decodeMeta(JSON.stringify({ ...meta, timeDisplay: 1 }))).toBeNull();
+  it("timeDisplay に知らない値が入っていても読める（捨てて既定の時間表示になる）", () => {
+    for (const bad of ["beats", null, 1, {}]) {
+      const read = decodeMeta(JSON.stringify({ ...meta, timeDisplay: bad }));
+      expect(read, String(bad)).toEqual(meta);
+    }
   });
 
   it("bpm に数でない値が入っていたら null", () => {
