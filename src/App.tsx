@@ -50,12 +50,13 @@ function initialRackOpen(): boolean {
 
 /* テンポのレーンの点（#216）が自分で扱うキー。点にフォーカスがあるときは全体のキー操作に
    使わない（Delete で選択中のトラックを消さない）。Space などほかのキーは今までどおり
-   全体のもの（点はボタンなので、Space は再生のまま）。 */
+   全体のもの（点はボタンなので、Space は再生のまま）。修飾キー付き（Alt+↑↓ のトラックの
+   並べ替え・#254 など）も全体のまま。 */
 const TEMPO_POINT_KEYS = new Set(["Delete", "Backspace", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"]);
 
-function ownsKeys(target: EventTarget | null, key?: string): boolean {
+function ownsKeys(target: EventTarget | null, key?: string, modified = false): boolean {
   if (!(target instanceof HTMLElement)) return false;
-  if (key !== undefined && TEMPO_POINT_KEYS.has(key) && target.closest("[data-tempo-point]")) return true;
+  if (key !== undefined && !modified && TEMPO_POINT_KEYS.has(key) && target.closest("[data-tempo-point]")) return true;
   if (target.isContentEditable) return true;
   if (target.closest("[role=menu]")) return true;
   if (target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement) return true;
@@ -288,7 +289,7 @@ export default function App() {
      ボタンのキーボード操作は Enter で残る。 */
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (ownsKeys(e.target, e.key)) return;
+      if (ownsKeys(e.target, e.key, e.altKey || e.ctrlKey || e.metaKey)) return;
       if (e.code === "Delete" || e.code === "Backspace") {
         e.preventDefault();
         engine.removeSelected();

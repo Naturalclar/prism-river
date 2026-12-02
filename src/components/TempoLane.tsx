@@ -217,6 +217,8 @@ export function TempoLane({
   };
 
   const onKeyDown = (e: KeyboardEvent<HTMLButtonElement>, i: number) => {
+    /* 修飾キー付きは全体のキー操作のもの（Alt+↑↓ のトラックの並べ替え・#254 など）。 */
+    if (e.altKey || e.ctrlKey || e.metaKey) return;
     const p = tempo[i];
     let handled = true;
     if (e.key === "ArrowUp" || e.key === "ArrowDown") {

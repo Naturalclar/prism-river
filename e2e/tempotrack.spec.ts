@@ -206,6 +206,23 @@ test("点はキーボードで操作できる。Delete は点を消し、選ん�
   await page.keyboard.press("Space");
 });
 
+test("点にフォーカスがあっても、Alt+↑↓ はテンポではなくトラックの並べ替え（#254）になる", async ({ page }) => {
+  await load(page, [makeTone("tt-alt-a.wav", 440, 4), makeTone("tt-alt-b.wav", 330, 4)]);
+  await openLane(page);
+  /* 下のトラックを選び、曲の頭の点にフォーカスを移す。 */
+  await page.getByTestId("clip").nth(1).click();
+  await expect(page.getByTestId("track-head").nth(1)).toHaveClass(/selected/);
+  await point(page, 0).focus();
+  await page.keyboard.press("Alt+ArrowUp");
+  /* テンポは変わらず、選んでいたトラックが上へ動く。 */
+  await expect(bpm(page)).toHaveValue("120");
+  await expect(page.getByTestId("track-head").first()).toContainText("tt-alt-b");
+  /* 修飾キーなしの ↑ は今までどおり点のもの。 */
+  await page.keyboard.press("ArrowUp");
+  await expect(bpm(page)).toHaveValue("121");
+  await expect(page.getByTestId("track-head").first()).toContainText("tt-alt-b");
+});
+
 test("点を左右にドラッグすると拍に吸着して動き、上下でテンポが変わる（離したときに確定）", async ({ page }) => {
   await load(page, [makeTone("tt-drag.wav", 440, 12)]);
   await openLane(page);
