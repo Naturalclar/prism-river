@@ -12,13 +12,15 @@ import { Dock } from "./components/Dock";
 import { Probe } from "./components/Probe";
 import { ContextMenu, type MenuAt } from "./components/ContextMenu";
 import { Reel } from "./components/Reel";
-import { TrackHead } from "./components/TrackHead";
+import { Rack } from "./components/Rack";
 import {
   autoSaveOn,
   clearProject,
   loadProject,
+  rackOpenSaved,
   saveProject,
   setAutoSaveOn,
+  setRackOpenSaved,
 } from "./lib/store";
 
 /**
@@ -35,6 +37,24 @@ const AUTOSAVE_DELAY = 1200;
    横取りするとキーボードから触れなくなる。右クリックメニューの中も Space＝項目の
    実行なので、メニュー内のキーはメニューに任せる。 */
 const KEY_PASSTHROUGH_INPUTS = new Set(["range", "button", "submit", "reset", "file", "color", "image"]);
+
+/* ヘッダ列を畳む幅（#225）。ドックの 1 枚表示（styles.css の 680px）と同じ境目。 */
+const NARROW = "(max-width:680px)";
+
+/* 開閉を自分で選んだことが無ければ、開いた時点の幅で決める（#225）。狭い画面は畳む。
+   開いた後の幅の変化には付いていかない——ウィンドウの幅を変えている最中に列が開いたり
+   閉じたりすると、見ていた所が横に動く。一度押せば、その選択をこの端末で覚える。 */
+function initialRackOpen(): boolean {
+  return rackOpenSaved() ?? !matchMedia(NARROW).matches;
+}
+
+/* Space で押せるボタンか（#225）。Space は再生／一時停止（#151）なので、ボタンは原則
+   Enter で押す。ヘッダ列の開閉は Issue の確認方法どおり Space でも開け閉めできるよう、
+   キーボードでフォーカスしているときだけ Space をボタンに任せる。マウス・タッチで押した後に
+   フォーカスが残っているだけなら（data-pointer・Rack.tsx）、#151 のとおり Space は再生のまま。 */
+function spaceActivates(target: EventTarget | null): boolean {
+  return target instanceof HTMLElement && target.matches("[data-space-activates]:not([data-pointer])");
+}
 
 function ownsKeys(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
@@ -65,6 +85,13 @@ export default function App() {
   const autoTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   /* 自動保存の失敗を伝えるのは一度だけ。毎回出すとログが埋まる。 */
   const autoFailed = useRef(false);
+  /* ヘッダ列の開閉（#225）。この端末の表示設定なので Engine ではなくここに持つ。 */
+  const [rackOpen, setRackOpen] = useState(initialRackOpen);
+  const toggleRack = () => {
+    const next = !rackOpen;
+    setRackOpenSaved(next);
+    setRackOpen(next);
+  };
   /* 右クリックメニュー（#78）。表示だけの状態なのでここに置く。 */
   const [menu, setMenu] = useState<MenuAt | null>(null);
 
@@ -271,13 +298,14 @@ export default function App() {
         return;
       }
       if (e.code !== "Space") return;
+      if (spaceActivates(e.target)) return;
       e.preventDefault();
       engine.toggle();
     };
     /* ボタンは Space の keyup で click が発火するブラウザがあるので、
        keyup 側も止めて二重に押されないようにする（#151）。 */
     const onKeyUp = (e: KeyboardEvent) => {
-      if (e.code === "Space" && !ownsKeys(e.target)) e.preventDefault();
+      if (e.code === "Space" && !ownsKeys(e.target) && !spaceActivates(e.target)) e.preventDefault();
     };
     addEventListener("keydown", onKey);
     addEventListener("keyup", onKeyUp);
@@ -307,7 +335,7 @@ export default function App() {
       />
 
       <div
-        className={`stage${armed ? " armed" : ""}`}
+        className={`stage${armed ? " armed" : ""}${rackOpen ? "" : " rack-folded"}`}
         onContextMenu={(e) => {
           /* クリップ / ヘッダ（data-track-id 持ち）の上でだけ自前メニューを出す。
              委譲にしてあるのは、Reel → Clip とプロップを掘らないため。 */
@@ -340,22 +368,7 @@ export default function App() {
           if (e.dataTransfer.files.length) void engine.ingest(e.dataTransfer.files);
         }}
       >
-        <div className="rack">
-          <div className="rack-top">Tracks</div>
-          <div className="rack-list" ref={rackList}>
-            {snap.tracks.map((t) => (
-              <TrackHead
-                t={t}
-                fxOpen={snap.fxId === t.id}
-                drumsOpen={snap.drumsId === t.id}
-                rollOpen={snap.rollId === t.id}
-                stretchOpen={snap.stretchId === t.id}
-                busNames={snap.busNames}
-                key={t.id}
-              />
-            ))}
-          </div>
-        </div>
+        <Rack snap={snap} open={rackOpen} onToggle={toggleRack} list={rackList} />
 
         <Reel snap={snap} rack={rackList} />
 
