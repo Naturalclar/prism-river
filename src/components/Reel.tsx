@@ -256,7 +256,7 @@ export function Reel({ snap, rack }: { snap: Snapshot; rack: RefObject<HTMLDivEl
       onPointerDown={(e) => {
         /* クリップとルーラー以外＝空き地のクリックで選択を解除する。 */
         const el = e.target as Element;
-        if (!el.closest(".clip") && !el.closest(".ruler") && !el.closest(".tempo-lane")) engine.select(null);
+        if (!el.closest(".clip") && !el.closest(".ruler") && !el.closest(".tempo-lane") && !el.closest(".take-badge")) engine.select(null);
       }}
     >
       {/* プレイヘッドは縦スクロールしても表示範囲に貼り付ける（#183）。sticky; top:0 は
@@ -290,7 +290,9 @@ export function Reel({ snap, rack }: { snap: Snapshot; rack: RefObject<HTMLDivEl
             key={t.id}
             data-testid="lane"
           >
-            <Clip t={t} pxPerSec={snap.pxPerSec} />
+            {t.clips.map((c) => (
+              <Clip key={c.id} t={t} c={c} pxPerSec={snap.pxPerSec} />
+            ))}
             {/* 録り直し（#164）は、録音先のレーンに重ねて出す。新しいレーンが
                 増えて見えると、別のトラックに録っているように読めてしまう。 */}
             {recLane === t.id && <RecClip key={snap.recTakeId} pxPerSec={snap.pxPerSec} />}

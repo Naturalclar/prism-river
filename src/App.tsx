@@ -694,8 +694,10 @@ export default function App() {
           e.preventDefault();
           const id = hit.getAttribute("data-track-id");
           if (!id) return;
+          /* テイクの一覧は、開いたクリップのテイクを切り替える（#255）。 */
+          const clipId = hit.getAttribute("data-clip-id");
           engine.select(id);
-          setMenu({ x: e.clientX, y: e.clientY, id });
+          setMenu({ x: e.clientX, y: e.clientY, id, ...(clipId ? { clipId } : {}) });
         }}
         onDragEnter={(e) => {
           e.preventDefault();

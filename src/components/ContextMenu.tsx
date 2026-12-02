@@ -3,7 +3,8 @@ import { engine } from "../audio/instance";
 import type { TrackView } from "../audio/engine";
 import { TakeList } from "./TakeMenu";
 
-export type MenuAt = { x: number; y: number; id: string };
+/** `clipId` はクリップ（波形）の上で開いたとき（#255）。ヘッダの上なら無い。 */
+export type MenuAt = { x: number; y: number; id: string; clipId?: string };
 
 /**
  * クリップ / トラックヘッダの右クリックメニュー（#78）。段1は 複製 / 名前を変更（#253）/ 削除。
@@ -56,6 +57,9 @@ export function ContextMenu({
 
   /* 画面端では内側へ寄せる。テイクの一覧で高さが変わるので、実寸を測って決める。 */
   const takes = track && track.takeCount > 1 ? track.takeCount : 0;
+  const clip = track?.clips.find((c) => c.id === at.clipId) ?? null;
+  /* テイクの一覧の対象: 開いたクリップ。ヘッダで開いたなら、クリップが 1 つのときだけそれ。 */
+  const takeClip = clip ?? (track?.clips.length === 1 ? track.clips[0] : null);
   useLayoutEffect(() => {
     const r = box.current?.getBoundingClientRect();
     if (!r) return;
@@ -128,7 +132,7 @@ export function ContextMenu({
       {track && takes > 0 && (
         <>
           <div className="ctx-sep" role="separator" />
-          <TakeList t={track} onDone={onClose} />
+          <TakeList t={track} c={takeClip} onDone={onClose} />
         </>
       )}
     </div>

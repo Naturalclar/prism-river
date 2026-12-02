@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import { createPortal } from "react-dom";
 import { engine } from "../audio/instance";
-import type { TrackView } from "../audio/engine";
+import type { ClipView, TrackView } from "../audio/engine";
 
 /**
  * テイクの一覧（#165）。選ぶと切り替わり、× で個別に消せる。クリップの
@@ -10,8 +10,11 @@ import type { TrackView } from "../audio/engine";
  * 削除に確認は挟まない（#188）。消した直後はログに「元に戻す」が出て、
  * Ctrl+Z / Cmd+Z でも戻せる——トラックの削除と同じ仕組み（#159）。確認は
  * 毎回出ると操作の流れを止めるうえ、慣れると読まずに押すので守りにならない。
+ *
+ * 切り替えはクリップ単位（#255）。`c` はどのクリップのテイクを選ぶか。分割したクリップ
+ * では、その区間を録っていないテイクは押せない。
  */
-export function TakeList({ t, onDone }: { t: TrackView; onDone: () => void }) {
+export function TakeList({ t, c, onDone }: { t: TrackView; c: ClipView | null; onDone: () => void }) {
   const remove = (i: number) => {
     void engine.removeTake(t.id, i);
     onDone();
@@ -29,16 +32,18 @@ export function TakeList({ t, onDone }: { t: TrackView; onDone: () => void }) {
         <div className="take-row" role="none" key={i}>
           <button
             role="menuitemradio"
-            aria-checked={i === t.takeIndex}
+            aria-checked={i === c?.takeIndex}
             className="take-pick"
             data-testid={`take-pick-${i + 1}`}
+            disabled={!c || !c.takeOk[i]}
+            title={c && !c.takeOk[i] ? "このクリップの区間を録っていないテイクです" : undefined}
             onClick={() => {
-              void engine.selectTake(t.id, i);
+              if (c) void engine.selectTake(t.id, i, c.id);
               onDone();
             }}
           >
             <span className="take-mark" aria-hidden="true">
-              {i === t.takeIndex ? "●" : ""}
+              {i === c?.takeIndex ? "●" : ""}
             </span>
             テイク {i + 1}
             <em>{k.duration.toFixed(1)}s</em>
@@ -66,7 +71,7 @@ export function TakeList({ t, onDone }: { t: TrackView; onDone: () => void }) {
  * クリップのテイク表示から開くメニュー。クリップは `overflow:hidden` なので、
  * body へ出して画面座標で置く。
  */
-export function TakeMenu({ t, anchor, onClose }: { t: TrackView; anchor: HTMLElement; onClose: () => void }) {
+export function TakeMenu({ t, c, anchor, onClose }: { t: TrackView; c: ClipView; anchor: HTMLElement; onClose: () => void }) {
   const box = useRef<HTMLDivElement>(null);
   /* 測るまでは画面の外に置く（一瞬だけ左上に出るのを避ける）。 */
   const [pos, setPos] = useState({ left: -9999, top: -9999 });
@@ -95,6 +100,8 @@ export function TakeMenu({ t, anchor, onClose }: { t: TrackView; anchor: HTMLEle
     };
     const key = (e: globalThis.KeyboardEvent) => {
       if (e.key !== "Escape") return;
+      /* この Escape はメニューが使った印（クリップの選択までは外さない・#255）。 */
+      e.preventDefault();
       onClose();
       anchor.focus();
     };
@@ -135,7 +142,7 @@ export function TakeMenu({ t, anchor, onClose }: { t: TrackView; anchor: HTMLEle
         e.stopPropagation();
       }}
     >
-      <TakeList t={t} onDone={onClose} />
+      <TakeList t={t} c={c} onDone={onClose} />
     </div>,
     document.body,
   );

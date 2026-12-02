@@ -7,26 +7,19 @@ import { constantBpm, isSingle, localSec, sameLocalTempo, type LocalTempo, type 
 import { cloneFxChain } from "../lib/fx";
 import type { LoopRange } from "../lib/loop";
 import { rescaleSeconds } from "../lib/stretch";
-import { PROJECT_VERSION, type BusNames, type BusVols, type ProjectMeta, type TakeMeta } from "../lib/store";
-import { eachTake } from "../lib/takes";
-import type { Take, Track } from "./types";
+import { PROJECT_VERSION, type BusNames, type BusVols, type ClipMeta, type ProjectMeta, type SourceMeta } from "../lib/store";
+import { placeOf } from "../lib/clips";
+import type { Clip, Source, Track } from "./types";
 
 /**
- * 使っていないテイクの保存値（#163）。秒数は等倍（ストレッチ前）に直して書く。
- * 退避中のテイクは、ストレッチが掛かったままのもの（設定が変わっていない間）と
- * 等倍へ戻したものが混ざる。復元側は掛けずに読むので、書く側で揃えておく。
+ * ソースの保存値（#255）。録った位置と丸ごと使うときの置き方は、メモリでも等倍の秒で
+ * 持っている（`Source.origin` / `home`）ので、そのまま書く。
  */
-function takeMetaOf(k: Take): TakeMeta {
-  const from = k.buf.duration;
-  const to = k.rawBuf.duration;
-  const raw = (sec: number) => (k.buf === k.rawBuf ? sec : rescaleSeconds(sec, from, to));
+function sourceMetaOf(k: Source): SourceMeta {
   return {
     srcName: k.srcName,
-    offset: k.offset,
-    trimStart: raw(k.trimStart),
-    trimEnd: raw(k.trimEnd),
-    fadeIn: raw(k.fadeIn),
-    fadeOut: raw(k.fadeOut),
+    origin: { offset: k.origin.offset, trimStart: k.origin.trimStart },
+    home: placeOf(k.home),
   };
 }
 
@@ -47,10 +40,11 @@ function takeMetaOf(k: Take): TakeMeta {
  * 待っていないトラックと、読み込んだ音声・録音は今の値のまま。
  *
  * `need` は今の位置とテンポで作り直すときの時計（Engine の `neededTempo`）。数は 1 つの
- * テンポ。ドラム / 打ち込み以外は null でよい。
+ * テンポ。ドラム / 打ち込み以外は null でよい。`c` はそのトラックのクリップ（ドラム /
+ * 打ち込みはいつもちょうど 1 つ・#255）。
  */
-export function settledTrim(t: Track, need: number | LocalTempo | null, timeSig: TimeSig): TrimFade {
-  const now = { trimStart: t.trimStart, trimEnd: t.trimEnd, fadeIn: t.fadeIn, fadeOut: t.fadeOut };
+export function settledTrim(t: Track, c: Clip, need: number | LocalTempo | null, timeSig: TimeSig): TrimFade {
+  const now = { trimStart: c.trimStart, trimEnd: c.trimEnd, fadeIn: c.fadeIn, fadeOut: c.fadeOut };
   const rendered = t.patternTempo;
   if (rendered === null || need === null) return now;
   const per = stepsPerBarOf(timeSig);
@@ -66,7 +60,7 @@ export function settledTrim(t: Track, need: number | LocalTempo | null, timeSig:
       return { trimStart: sec(now.trimStart), trimEnd: sec(now.trimEnd), fadeIn: sec(now.fadeIn), fadeOut: sec(now.fadeOut) };
     }
     /* 今のバッファの長さ（ストレッチ込み）に、テンポの比とステップ数の比を掛けたものが載る。 */
-    const duration = t.buf.duration;
+    const duration = c.source.buf.duration;
     return keepTrimOnResize(now, duration, (duration * scale * to) / from, scale);
   }
   /* テンポの変わり目をまたぐ（またいでいた）パターン（#216）。切ってある場所をステップで
@@ -74,16 +68,17 @@ export function settledTrim(t: Track, need: number | LocalTempo | null, timeSig:
   const next: LocalTempo = typeof need === "number" ? [{ step: 0, bpm: need }] : need;
   if (from === to && sameLocalTempo(rendered, next)) return now;
   if (from === 0) return now;
-  const ratio = t.buf.duration / localSec(rendered, from);
-  return retimeTrim(now, rendered, next, ratio, t.buf.duration, localSec(next, to) * ratio);
+  const ratio = c.source.buf.duration / localSec(rendered, from);
+  return retimeTrim(now, rendered, next, ratio, c.source.buf.duration, localSec(next, to) * ratio);
 }
 
 /**
- * 保存する音声の並び。「トラック順、その中でテイク順」で、読む側は
+ * 保存する音声の並び。「トラック順、その中でソース（テイク）順」で、読む側は
  * `lib/store.ts` の `blobSrcNames()` / `takeBlobRanges()` で同じ順を見る。
+ * 分割したクリップはソースを共有するので、音声は増えない（#255）。
  */
 export function projectBlobsOf(tracks: Track[]): Blob[] {
-  return tracks.flatMap((t) => eachTake<Take>(t).map((k) => k.srcBytes));
+  return tracks.flatMap((t) => t.sources.map((k) => k.srcBytes));
 }
 
 /**
@@ -107,8 +102,8 @@ export function projectMetaOf(
      トリムとフェードが前の値のまま残っている（#214 / #219）。そのまま書くと「新しい
      テンポ・拍子＋古い秒数」という食い違った保存になり、読み戻すとクリップが途中で
      切れる。載った後の値（`settledTrim`）を書いて、いつ書いても辻褄の合う保存にする。 */
-  const settled = new Map(tracks.map((t) => [t, settledTrim(t, need(t), timeSig)]));
-  const sec = (t: Track, key: keyof TrimFade) => settled.get(t)?.[key] ?? t[key];
+  const clipMeta = (t: Track, c: Clip): ClipMeta =>
+    Object.assign({ source: t.sources.indexOf(c.source), offset: c.offset }, settledTrim(t, c, need(t), timeSig));
   return {
     version: PROJECT_VERSION,
     savedAt: Date.now(),
@@ -126,23 +121,17 @@ export function projectMetaOf(
     tracks: tracks.map((t) => ({
       id: t.id,
       name: t.name,
-      srcName: t.srcName,
       vol: t.vol,
       panv: t.panv,
       mute: t.mute,
       solo: t.solo,
-      offset: t.offset,
-      trimStart: sec(t, "trimStart"),
-      trimEnd: sec(t, "trimEnd"),
-      fadeIn: sec(t, "fadeIn"),
-      fadeOut: sec(t, "fadeOut"),
       fx: { room: t.fx.room, chain: cloneFxChain(t.fx.chain) },
       color: t.color,
       bus: t.bus,
       ...(t.midiChannel === null ? {} : { midiChannel: t.midiChannel }),
       ...(t.stretch === null ? {} : { stretch: { ...t.stretch } }),
-      /* 録り直していないトラックには書かない（v2 までと同じ形のまま）。 */
-      ...(t.takes.length > 1 ? { takes: t.takes.map((k) => (k ? takeMetaOf(k) : null)) } : {}),
+      sources: t.sources.map(sourceMetaOf),
+      clips: t.clips.map((c) => clipMeta(t, c)),
     })),
   };
 }

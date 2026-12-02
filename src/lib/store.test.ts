@@ -18,6 +18,8 @@ import {
   setMetronomeVol,
   takeBlobRanges,
   unreadableMetaReason,
+  layoutFromLegacy,
+  type LegacyTrackMeta,
   type ProjectMeta,
   type TakeMeta,
   type TrackMeta,
@@ -29,18 +31,37 @@ const legacyFx = {
   comp: { on: true, threshold: -30, ratio: 8, attack: 0.01, release: 0.4 },
 };
 
+const fx: TrackMeta["fx"] = {
+  chain: [
+    { id: "eq3", type: "eq3", on: true, params: { low: -6, mid: 2, high: 0 } },
+    { id: "comp", type: "comp", on: true, params: { threshold: -30, ratio: 8, attack: 0.01, release: 0.4, knee: 30, makeup: 0 } },
+  ],
+};
+
+const place = { offset: 1.5, trimStart: 0.25, trimEnd: 2, fadeIn: 0.1, fadeOut: 0 };
+
+/* v5（#255）のトラック。ソース 1 つとクリップ 1 つ。 */
 const track: TrackMeta = {
+  name: "a",
+  vol: 0.85,
+  panv: -0.2,
+  mute: false,
+  solo: true,
+  fx,
+  color: "#6E8FD4",
+  sources: [{ srcName: "a.wav", origin: { offset: 1.5, trimStart: 0.25 }, home: { ...place } }],
+  clips: [{ source: 0, ...place }],
+};
+
+/* v4 までのトラック。使っているテイクの中身がトラック直下にある。 */
+const legacyTrack: LegacyTrackMeta = {
   name: "a",
   srcName: "a.wav",
   vol: 0.85,
   panv: -0.2,
   mute: false,
   solo: true,
-  offset: 1.5,
-  trimStart: 0.25,
-  trimEnd: 2,
-  fadeIn: 0.1,
-  fadeOut: 0,
+  ...place,
   fx: {
     chain: [
       { id: "eq3", type: "eq3", on: true, params: { low: -6, mid: 2, high: 0 } },
@@ -79,7 +100,7 @@ describe("decodeMeta", () => {
 
   /* v1（fx 無し）の保存データは fx を既定値で補って読む（後方互換）。 */
   it("v1 のデータは fx を既定値で補って読める", () => {
-    const { fx: _fx, ...v1track } = track;
+    const { fx: _fx, ...v1track } = legacyTrack;
     const json = JSON.stringify({ ...meta, version: 1, tracks: [v1track] });
     const decoded = decodeMeta(json);
     expect(decoded?.version).toBe(PROJECT_VERSION);
@@ -96,8 +117,8 @@ describe("decodeMeta", () => {
 
   /* #260: fx は配列（chain）で持つ。配列になる前の { eq, comp } も読み続ける。 */
   it("配列になる前の { eq, comp } は、既定の並び（EQ → Comp）の 2 要素として読める", () => {
-    for (const version of [2, PROJECT_VERSION]) {
-      const old = { ...track, fx: legacyFx };
+    for (const [version, base] of [[2, legacyTrack], [PROJECT_VERSION, track]] as const) {
+      const old = { ...base, fx: legacyFx };
       const decoded = decodeMeta(JSON.stringify({ ...meta, version, tracks: [old] }));
       expect(decoded?.tracks[0].fx).toEqual(track.fx);
     }
@@ -162,8 +183,10 @@ describe("decodeMeta", () => {
   });
 
   it("数値フィールドに数でない値が入っていたら null", () => {
-    const json = JSON.stringify({ ...meta, tracks: [{ ...track, offset: "1.5" }] });
+    const json = JSON.stringify({ ...meta, tracks: [{ ...track, clips: [{ ...track.clips[0], offset: "1.5" }] }] });
     expect(decodeMeta(json)).toBeNull();
+    const legacy = JSON.stringify({ ...meta, version: 3, tracks: [{ ...legacyTrack, offset: "1.5" }] });
+    expect(decodeMeta(legacy)).toBeNull();
     expect(decodeMeta(JSON.stringify({ ...meta, masterVol: null }))).toBeNull();
   });
 
@@ -353,20 +376,45 @@ const take = (srcName: string): TakeMeta => ({
   fadeOut: 0.2,
 });
 
-/* テイク（#163）。使っているテイクの枠は null で、中身はトラック直下にある。 */
-describe("テイクの保存", () => {
-  const retaken = { ...track, srcName: "録音 1.webm", takes: [take("t1.webm"), null, take("t3.ogg")] };
-  const withTakes: ProjectMeta = { ...meta, tracks: [retaken, track] };
+/* v3 までのテイク（#163）。使っているテイクの枠は null で、中身はトラック直下にある。
+   読むときに「テイクの数だけのソース・クリップ 1 つ」へ移す（#255 の決定 6）。 */
+describe("v4 までのテイクの保存", () => {
+  const retaken = { ...legacyTrack, srcName: "録音 1.webm", takes: [take("t1.webm"), null, take("t3.ogg")] };
+  const withTakes = { ...meta, version: 3, tracks: [retaken, legacyTrack] };
 
-  it("テイク付きの保存が往復で同じ値に戻る", () => {
-    expect(decodeMeta(encodeMeta(withTakes))).toEqual(withTakes);
+  it("テイク付きの v3 の保存は、テイクの数だけのソースと、使っていたテイクを指すクリップ 1 つとして読める", () => {
+    const decoded = decodeMeta(JSON.stringify(withTakes));
+    expect(decoded?.version).toBe(PROJECT_VERSION);
+    expect(decoded?.tracks[0].sources.map((k) => k.srcName)).toEqual(["t1.webm", "録音 1.webm", "t3.ogg"]);
+    expect(decoded?.tracks[0].clips).toEqual([{ source: 1, ...place }]);
+    /* 使っていないテイクの置き方は、そのテイクの丸ごと使うときの置き方・録った位置になる。 */
+    expect(decoded?.tracks[0].sources[0].home).toEqual({ offset: 2, trimStart: 0.1, trimEnd: 1.9, fadeIn: 0, fadeOut: 0.2 });
+    expect(decoded?.tracks[0].sources[0].origin).toEqual({ offset: 2, trimStart: 0.1 });
+    /* 使っていたテイクの秒はストレッチ後の秒なので、印が付く（復元側が等倍へ直す）。 */
+    expect(decoded?.tracks[0].sources[1].used).toBe(true);
+    expect(decoded?.tracks[0].sources[0].used).toBeUndefined();
   });
 
-  it("v2 の保存は、テイクが1つだけのトラックとして読める", () => {
-    const decoded = decodeMeta(JSON.stringify({ ...meta, version: 2 }));
+  it("v2 の保存は、ソースもクリップも 1 つのトラックとして読める", () => {
+    const decoded = decodeMeta(JSON.stringify({ ...meta, version: 2, tracks: [legacyTrack] }));
     expect(decoded?.version).toBe(PROJECT_VERSION);
-    expect(decoded?.tracks[0].takes).toBeUndefined();
+    expect(decoded?.tracks[0].sources).toHaveLength(1);
+    expect(decoded?.tracks[0].clips).toEqual([{ source: 0, ...place }]);
     expect(blobSrcNames(decoded!)).toEqual(["a.wav"]);
+  });
+
+  it("読み直して書くと v5 の形になり、もう一度読んでも同じ値（往復）。トラック直下の古い項目は残らない", () => {
+    const once = decodeMeta(JSON.stringify(withTakes));
+    if (!once) throw new Error("decode failed");
+    const written = JSON.parse(encodeMeta(once)) as { tracks: Record<string, unknown>[] };
+    for (const key of ["srcName", "offset", "trimStart", "trimEnd", "fadeIn", "fadeOut", "takes"]) {
+      expect(written.tracks[0]).not.toHaveProperty(key);
+    }
+    const twice = decodeMeta(encodeMeta(once));
+    /* 移行の印（used）は書かない。それ以外は同じ値。 */
+    expect(twice?.tracks[0].sources[1].used).toBeUndefined();
+    expect(twice?.tracks[0].clips).toEqual(once.tracks[0].clips);
+    expect(twice?.tracks[0].sources.map((k) => k.home)).toEqual(once.tracks[0].sources.map((k) => k.home));
   });
 
   it("v2 にテイクが付いていたら null（テイクは v3 から）", () => {
@@ -384,35 +432,100 @@ describe("テイクの保存", () => {
     const v3 = { ...withTakes, version: 3, tracks: withTakes.tracks.map((t) => ({ ...t, fx: { chain: v3chain } })) };
     const decoded = decodeMeta(JSON.stringify(v3));
     expect(decoded?.version).toBe(PROJECT_VERSION);
-    expect(decoded?.tracks[0].takes).toEqual(retaken.takes);
+    expect(decoded?.tracks[0].sources.map((k) => k.srcName)).toEqual(["t1.webm", "録音 1.webm", "t3.ogg"]);
     expect(decoded?.tracks.map((t) => t.fx.chain)).toEqual([track.fx.chain, track.fx.chain]);
   });
 
   it("使っているテイクの枠（null）がちょうど1つでなければ null", () => {
     const none = { ...retaken, takes: [take("t1.webm"), take("t3.ogg")] };
     const two = { ...retaken, takes: [null, take("t1.webm"), null] };
-    expect(decodeMeta(JSON.stringify({ ...meta, tracks: [none] }))).toBeNull();
-    expect(decodeMeta(JSON.stringify({ ...meta, tracks: [two] }))).toBeNull();
-    expect(decodeMeta(JSON.stringify({ ...meta, tracks: [{ ...retaken, takes: [] }] }))).toBeNull();
-    expect(decodeMeta(JSON.stringify({ ...meta, tracks: [{ ...retaken, takes: {} }] }))).toBeNull();
+    const v3 = (t: unknown) => JSON.stringify({ ...meta, version: 3, tracks: [t] });
+    expect(decodeMeta(v3(none))).toBeNull();
+    expect(decodeMeta(v3(two))).toBeNull();
+    expect(decodeMeta(v3({ ...retaken, takes: [] }))).toBeNull();
+    expect(decodeMeta(v3({ ...retaken, takes: {} }))).toBeNull();
   });
 
   it("テイクのフィールドが欠けている・数でないなら null", () => {
     const { trimEnd: _trimEnd, ...short } = take("t1.webm");
-    expect(decodeMeta(JSON.stringify({ ...meta, tracks: [{ ...retaken, takes: [short, null] }] }))).toBeNull();
+    const v3 = (t: unknown) => JSON.stringify({ ...meta, version: 3, tracks: [t] });
+    expect(decodeMeta(v3({ ...retaken, takes: [short, null] }))).toBeNull();
     const bad = { ...take("t1.webm"), offset: "2" };
-    expect(decodeMeta(JSON.stringify({ ...meta, tracks: [{ ...retaken, takes: [bad, null] }] }))).toBeNull();
+    expect(decodeMeta(v3({ ...retaken, takes: [bad, null] }))).toBeNull();
   });
 
-  it("音声の並びは、トラック順・その中でテイク順", () => {
-    expect(blobSrcNames(withTakes)).toEqual(["t1.webm", "録音 1.webm", "t3.ogg", "a.wav"]);
+  it("音声の並びは、トラック順・その中でテイク順（前の版と同じ並び）", () => {
+    expect(blobSrcNames(decodeMeta(JSON.stringify(withTakes))!)).toEqual(["t1.webm", "録音 1.webm", "t3.ogg", "a.wav"]);
   });
 
   it("録り直したトラックより後ろのトラックは、テイクの数だけ後ろから始まる", () => {
-    expect(takeBlobRanges(withTakes)).toEqual([
+    expect(takeBlobRanges(decodeMeta(JSON.stringify(withTakes))!)).toEqual([
       { start: 0, count: 3 },
       { start: 3, count: 1 },
     ]);
+  });
+
+  it("layoutFromLegacy は使っていたテイクの番号を指すクリップを 1 つ置く", () => {
+    expect(layoutFromLegacy(retaken).clips).toEqual([{ source: 1, ...place }]);
+    expect(layoutFromLegacy(legacyTrack).sources.map((k) => k.srcName)).toEqual(["a.wav"]);
+  });
+});
+
+/* v5（#255）: ソースとクリップを分けて持つ。分割したクリップは同じソースを番号で指す。 */
+describe("ソースとクリップの保存（#255）", () => {
+  const split: TrackMeta = {
+    ...track,
+    sources: [
+      { srcName: "録音 1.webm", origin: { offset: 0, trimStart: 0.05 }, home: { offset: 0, trimStart: 0.05, trimEnd: 4, fadeIn: 0, fadeOut: 0 } },
+      { srcName: "録音 1-2.wav", origin: { offset: 0, trimStart: 0 }, home: { offset: 0, trimStart: 0, trimEnd: 4, fadeIn: 0, fadeOut: 0 } },
+    ],
+    clips: [
+      { source: 0, offset: 0, trimStart: 0.05, trimEnd: 2, fadeIn: 0.1, fadeOut: 0 },
+      { source: 1, offset: 1.95, trimStart: 1.95, trimEnd: 3, fadeIn: 0, fadeOut: 0 },
+      { source: 0, offset: 4, trimStart: 3, trimEnd: 4, fadeIn: 0, fadeOut: 0.5 },
+    ],
+  };
+  const withSplit: ProjectMeta = { ...meta, tracks: [split, track] };
+
+  it("複数のクリップの保存が往復で同じ値に戻る", () => {
+    expect(decodeMeta(encodeMeta(withSplit))).toEqual(withSplit);
+  });
+
+  it("クリップが 0 個のトラック（最後のクリップを消した）も往復する", () => {
+    const empty = { ...meta, tracks: [{ ...track, clips: [] }] };
+    expect(decodeMeta(encodeMeta(empty))).toEqual(empty);
+  });
+
+  it("分割しても音声の並びは増えない（ソースの数だけ）", () => {
+    expect(blobSrcNames(withSplit)).toEqual(["録音 1.webm", "録音 1-2.wav", "a.wav"]);
+    expect(takeBlobRanges(withSplit)).toEqual([
+      { start: 0, count: 2 },
+      { start: 2, count: 1 },
+    ]);
+  });
+
+  it("無いソースを指すクリップ・ソースが 0 個・ソースの項目の欠けは null", () => {
+    const bad = (t: unknown) => decodeMeta(JSON.stringify({ ...meta, tracks: [t] }));
+    expect(bad({ ...split, clips: [{ ...split.clips[0], source: 2 }] })).toBeNull();
+    expect(bad({ ...split, clips: [{ ...split.clips[0], source: 0.5 }] })).toBeNull();
+    expect(bad({ ...split, clips: [{ ...split.clips[0], source: -1 }] })).toBeNull();
+    expect(bad({ ...split, sources: [] , clips: [] })).toBeNull();
+    expect(bad({ ...split, sources: [{ srcName: "x.wav", home: split.sources[0].home }] })).toBeNull();
+    expect(bad({ ...split, clips: [{ source: 0, offset: 0 }] })).toBeNull();
+  });
+
+  it("v5 の形なのに版が 4 なら null（v4 のトラックとしては読めない）", () => {
+    expect(decodeMeta(JSON.stringify({ ...withSplit, version: 4 }))).toBeNull();
+  });
+
+  it("v4 の形なのに版が 5 なら null", () => {
+    expect(decodeMeta(JSON.stringify({ ...meta, tracks: [legacyTrack] }))).toBeNull();
+  });
+
+  it("移行の印（used）は v5 の保存からは読まない", () => {
+    const marked = { ...split, sources: split.sources.map((k) => Object.assign({}, k, { used: true })) };
+    const decoded = decodeMeta(JSON.stringify({ ...meta, tracks: [marked] }));
+    expect(decoded?.tracks[0].sources.every((k) => k.used === undefined)).toBe(true);
   });
 });
 
