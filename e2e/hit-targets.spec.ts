@@ -1,5 +1,5 @@
 import type { Locator, Page } from "@playwright/test";
-import { expect, load, makeTone, menu, openMenu, test } from "./helpers";
+import { expect, failRenders, load, makeTone, menu, openMenu, setTempo, test } from "./helpers";
 
 /**
  * 操作部品の当たり判定（#158）。WCAG 2.2 AA（2.5.8）の最小 24×24px を、
@@ -131,6 +131,18 @@ for (const width of [1440, 390]) {
     const roll = names.find((n) => n !== drum && n !== "vocal_take_03_final")!;
     await transposeUp12(page, drum);
     await transposeUp12(page, roll);
+
+    /* 作り直せていない印の「作り直す」（#271）と、その間だけ詰まるバスのボタン。ドラム・打ち込み
+       とも作り直し（各 1 回＋自動のやり直し 1 回）を落として出す。下の拍子の確認で作り直されて
+       消えるので、ここで測る。ヘッダの列は幅が固定（214px）なので、広い画面のまま測る。 */
+    await failRenders(page, 4);
+    await setTempo(page, 100);
+    const retry = page.getByTestId("stale-retry");
+    await expect(retry).toHaveCount(2, { timeout: 15_000 });
+    expectAtLeast(await measureHits(retry), 24);
+    const busSegs = await measureHits(page.locator(".head .bus-seg"));
+    expect(busSegs).toHaveLength(9);
+    expectAtLeast(busSegs, 24);
 
     /* ループ範囲 1〜2 秒（70px/s）。390px でも × が画面に入る位置。 */
     const r = (await page.getByTestId("ruler").boundingBox())!;
