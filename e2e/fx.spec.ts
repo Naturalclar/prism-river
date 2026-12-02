@@ -196,7 +196,7 @@ test("再生中に EQ・コンプのパラメータを動かしても、ノー�
   expect(loud).toBeGreaterThan(0.05);
   const before = await counts();
 
-  /* EQ の3バンドとコンプの4つを全部動かす。数は1つも増えない。 */
+  /* EQ の3バンドとコンプの6つを全部動かす。数は1つも増えない。 */
   await setRange(page, "[data-testid=fx-low]", -12);
   await setRange(page, "[data-testid=fx-mid]", 3);
   await setRange(page, "[data-testid=fx-high]", -4);
@@ -204,6 +204,9 @@ test("再生中に EQ・コンプのパラメータを動かしても、ノー�
   await setRange(page, "[data-testid=fx-ratio]", 2);
   await setRange(page, "[data-testid=fx-attack]", 0.02);
   await setRange(page, "[data-testid=fx-release]", 0.5);
+  /* #247 で足した KNEE とメイクアップも同じ（メイクアップの GainNode の値を書くだけ）。 */
+  await setRange(page, "[data-testid=fx-knee]", 10);
+  await setRange(page, "[data-testid=fx-makeup]", 3);
   await expect(page.getByTestId("fxpanel")).toContainText("-12 dB");
   expect(await counts()).toEqual(before);
 

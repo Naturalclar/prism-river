@@ -1,5 +1,6 @@
-import type { CSSProperties } from "react";
+import { useEffect, useRef, type CSSProperties } from "react";
 import { engine } from "../audio/instance";
+import { grReading } from "../lib/fx";
 import { BUS_COLOR, BUS_IDS, type Snapshot, type TrackView } from "../audio/engine";
 import { panLabel } from "../lib/time";
 import { semitoneLabel } from "../lib/stretch";
@@ -30,6 +31,22 @@ export function TrackHead({
   projectGen: number;
 }) {
   const semitones = t.stretch?.semitones ?? 0;
+  const fxButton = useRef<HTMLButtonElement>(null);
+  const id = t.id;
+
+  /* コンプが効いている間だけ FX ボタンの枠を点ける（#247）。ヘッダの行は詰まっている
+     （#241 / #242 が VOL / PAN の行に手を入れる）ので、要素は足さずにボタンの見た目で表す。
+     ゲインリダクションは毎フレーム変わるので、メーターと同じく onFrame で DOM を直に書く。 */
+  useEffect(() => {
+    let last = false;
+    return engine.onFrame(() => {
+      const active = grReading(engine.compReduction({ kind: "track", id })).active;
+      if (active === last) return;
+      last = active;
+      fxButton.current?.toggleAttribute("data-comp-active", active);
+    });
+  }, [id]);
+
   return (
     <div
       className={`head${t.selected ? " selected" : ""}`}
@@ -98,9 +115,10 @@ export function TrackHead({
           M
         </button>
         <button
-          className="tog"
+          ref={fxButton}
+          className="tog fx-toggle"
           aria-pressed={fxOpen}
-          title="エフェクト (EQ / コンプ)"
+          title="エフェクト (EQ / コンプ)。コンプが効いている間は枠が点く"
           aria-label={`${t.name} のエフェクト`}
           onClick={() => engine.toggleFxPanel(t.id)}
         >
