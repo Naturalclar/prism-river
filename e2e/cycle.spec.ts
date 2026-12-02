@@ -1,4 +1,4 @@
-import { expect, hideTab, load, makeTone, savedProject, showTab, test, type Page } from "./helpers";
+import { expect, fakeVisibility, hideTab, load, makeTone, savedProject, showTab, test, type Page } from "./helpers";
 
 /**
  * サイクル録音（#166）。ループ区間を回しながら録ると、1周ごとに1テイクになる
@@ -150,6 +150,7 @@ test("録音トラックを選んでサイクル録音すると、そのトラ�
 /* #237: 裏のタブでは rAF が止まるので、折り返しの判定（`tick()`）も止まり、周が区切られずに
    1 本の長い録音になっていた。 */
 test("タブが裏にあっても、サイクル録音は周ごとに区切られる", async ({ page }) => {
+  await fakeVisibility(page);
   await load(page, [makeTone("backing.wav", 440, 8)]);
   await loop1to3(page);
   await mic(page).click();

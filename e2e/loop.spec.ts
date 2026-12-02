@@ -1,7 +1,7 @@
 import { encodeWavBytes } from "../src/lib/wav";
 import { readFileSync } from "node:fs";
 import type { Page } from "@playwright/test";
-import { captureSpeakers, capturedSamples, closeMenu, expect, hideTab, load, makeTone, menu, openMenu, savedProject, setRange, showTab, sourceStarts, tapSourceStarts, test } from "./helpers";
+import { captureSpeakers, capturedSamples, closeMenu, expect, fakeVisibility, hideTab, load, makeTone, menu, openMenu, savedProject, setRange, showTab, sourceStarts, tapSourceStarts, test } from "./helpers";
 
 /** ループする範囲の指定（#88）。ルーラーの横ドラッグで区間を決める。 */
 
@@ -259,6 +259,7 @@ test("ループの設定・解除とバスだけの変更も自動保存され�
    回すと（rAF が止まると）折り返さず、曲が終わっても「再生中」のまま残った。 */
 test("タブが裏にあっても、ループは区間の終わりで折り返す。戻ってきても二重に折り返さない", async ({ page }) => {
   test.setTimeout(60_000);
+  await fakeVisibility(page);
   await load(page, [makeTone("hidden-loop.wav", 440, 6)]);
   await dragRuler(page, 1, 3);
   await tapSourceStarts(page);
@@ -289,6 +290,7 @@ test("タブが裏にあっても、ループは区間の終わりで折り返�
 });
 
 test("タブが裏にあっても、曲の終わりで再生が止まる", async ({ page }) => {
+  await fakeVisibility(page);
   await load(page, [makeTone("hidden-end.wav", 440, 2)]);
   await page.getByRole("button", { name: "再生", exact: true }).click();
   await expect(page.getByRole("button", { name: "一時停止", exact: true })).toBeVisible();

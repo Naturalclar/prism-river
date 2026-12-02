@@ -1,4 +1,4 @@
-import { expect, hideTab, load, makeTone, menu, peakMeter, showTab, test, wavWindowPeak, type Page } from "./helpers";
+import { expect, fakeVisibility, hideTab, load, makeTone, menu, peakMeter, showTab, test, wavWindowPeak, type Page } from "./helpers";
 
 /**
  * #213: メトロノーム（クリック）。再生中と録音中に拍を鳴らす（カウントインなし）。
@@ -196,6 +196,7 @@ test("再生中にシークすると、移った先の格子で積み直す（�
 for (const hidden of [false, true]) {
   test(`2 小節のループを 3 周しても、クリックは小節線からずれない${hidden ? "（タブが裏にあるとき・#237）" : ""}`, async ({ page }) => {
     test.setTimeout(60_000);
+    if (hidden) await fakeVisibility(page);
     await tapClicks(page);
     await load(page, [makeTone("click-loop.wav", 440, 6)]);
     /* 240BPM なら 1 小節＝1 秒。1〜3 秒の区間が 2 小節（既定ズーム 70px/s）。 */
