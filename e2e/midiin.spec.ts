@@ -1,5 +1,6 @@
 import {
   expect,
+  failNextRender,
   fakeMidi,
   load,
   makeTone,
@@ -8,6 +9,7 @@ import {
   savedSourceText,
   setTempo,
   setTimeSig,
+  stallRenders,
   test,
   wavWindowPeak,
   type Page,
@@ -307,10 +309,12 @@ test("ループを回しながら ♪ で録ると、周ごとに弾いた音は
   /* 1 本のテイクに、1 周目の 60 と 2 周目の 64 が同じ 1.5 秒に載る。 */
   const take = await savedTake(page, 1);
   expect(take.offset).toBeCloseTo(1, 6);
-  expect(take.notes.map((n) => n.midi)).toEqual([60, 64, 67]);
-  expect(Math.abs(take.notes[0].startSec - 0.5)).toBeLessThan(0.03);
-  expect(Math.abs(take.notes[1].startSec - 0.5)).toBeLessThan(0.03);
-  expect(Math.abs(take.notes[2].startSec - 1.5)).toBeLessThan(0.03);
+  /* 60 と 64 はほぼ同じ時刻なので、並び順は数 ms の差で入れ替わる。音程で引く。 */
+  const at = (midi: number) => take.notes.find((n) => n.midi === midi)?.startSec ?? Number.NaN;
+  expect(take.notes).toHaveLength(3);
+  expect(Math.abs(at(60) - 0.5)).toBeLessThan(0.03);
+  expect(Math.abs(at(64) - 0.5)).toBeLessThan(0.03);
+  expect(Math.abs(at(67) - 1.5)).toBeLessThan(0.03);
 });
 
 test("♪ の録音中はテンポと拍子を変えられず、トラックになったら戻る", async ({ page }) => {
@@ -402,4 +406,92 @@ test("再生が曲の終わりを越えても ♪ の録音は続き、その先
   const take = await savedTake(page, 1);
   expect(take.offset).toBeCloseTo(0, 6);
   expect(Math.abs(take.notes[0].startSec - 2)).toBeLessThan(0.03);
+});
+
+test("再生中に ♪ で録りながらシークすると、シーク後に弾いた音はシーク先に載る", async ({ page }) => {
+  await tapPlays(page);
+  await fakeMidi(page);
+  await load(page, [makeTone("backing.wav", 440, 10)]);
+  await midiKey(page).click();
+  await expect(page.getByTestId("log")).toContainText("MIDI 録音中");
+  const [first] = await plays(page);
+  await playNote(page, first, 0.5, 60);
+  /* 6 秒（420px）へ。再生はそこから予約し直す。 */
+  await page.getByTestId("ruler").click({ position: { x: 420, y: 8 } });
+  await expect.poll(async () => (await plays(page)).length, { timeout: 10_000 }).toBeGreaterThanOrEqual(2);
+  const after = (await plays(page))[1];
+  expect(after.offset).toBeCloseTo(6, 6);
+  await playNote(page, after, 6.5, 64);
+  await midiStop(page).click();
+  await expect(page.getByTestId("track-head")).toHaveCount(2, { timeout: 10_000 });
+
+  const take = await savedTake(page, 1);
+  expect(take.offset).toBeCloseTo(0, 6);
+  expect(take.notes.map((n) => n.midi)).toEqual([60, 64]);
+  expect(Math.abs(take.notes[0].startSec - 0.5)).toBeLessThan(0.03);
+  expect(Math.abs(take.notes[1].startSec - 6.5)).toBeLessThan(0.03);
+});
+
+test("♪ のテイクをレンダーしている間も、テンポ・TAP・拍子は押せない", async ({ page }) => {
+  await fakeMidi(page);
+  await midiKey(page).click();
+  await expect(page.getByTestId("log")).toContainText("MIDI 録音中");
+  await page.evaluate(() => window.midiFire?.([0x90, 60, 100]));
+  await page.waitForTimeout(100);
+  await stallRenders(page, 2000);
+  await midiStop(page).click();
+  /* 録音は止まった（♪ は押せる姿）が、置く位置を秒で決めたテイクがまだ載っていない。 */
+  await expect(midiKey(page)).toBeVisible();
+  await expect(page.getByTestId("log")).toContainText("MIDI 録音をレンダー中");
+  await expect(page.getByTestId("bpm")).toBeDisabled();
+  await expect(page.getByTestId("tap")).toBeDisabled();
+  await expect(page.getByTestId("timesig")).toBeDisabled();
+  await expect(page.getByTestId("track-head")).toHaveCount(0);
+
+  await expect(page.getByTestId("track-head")).toHaveCount(1, { timeout: 10_000 });
+  await expect(page.getByTestId("bpm")).toBeEnabled();
+  await expect(page.getByTestId("tap")).toBeEnabled();
+  await expect(page.getByTestId("timesig")).toBeEnabled();
+});
+
+test("♪ のテイクのレンダーに失敗したら、分かる文言を出して次の録音ができる", async ({ page }) => {
+  await fakeMidi(page);
+  await midiKey(page).click();
+  await expect(page.getByTestId("log")).toContainText("MIDI 録音中");
+  await page.evaluate(() => window.midiFire?.([0x90, 60, 100]));
+  await page.waitForTimeout(100);
+  await failNextRender(page);
+  await midiStop(page).click();
+  await expect(page.getByTestId("log")).toContainText("MIDI 録音をレンダーできませんでした");
+  await expect(page.getByTestId("track-head")).toHaveCount(0);
+  await expect(page.getByTestId("bpm")).toBeEnabled();
+
+  /* 状態は片付いていて、もう一度録れる。 */
+  await midiKey(page).click();
+  await expect(page.getByTestId("log")).toContainText("MIDI 録音中");
+  await page.evaluate(() => window.midiFire?.([0x90, 62, 100]));
+  await page.waitForTimeout(100);
+  await midiStop(page).click();
+  await expect(page.getByTestId("track-head")).toHaveCount(1, { timeout: 10_000 });
+});
+
+test("MIDI の許可待ちの間に停止を押すと、許可されても録音も再生も始めない", async ({ page }) => {
+  await fakeMidi(page);
+  await load(page, [makeTone("backing.wav", 440, 8)]);
+  await page.evaluate(() => {
+    const request = navigator.requestMIDIAccess.bind(navigator);
+    navigator.requestMIDIAccess = async () => {
+      await new Promise<void>((resolve) => window.addEventListener("answer-midi", () => resolve(), { once: true }));
+      return request();
+    };
+  });
+  await midiKey(page).click();
+  await expect(page.getByTestId("log")).toContainText("MIDI 入力を準備しています");
+  await page.getByRole("button", { name: "停止", exact: true }).click();
+  await page.evaluate(() => window.dispatchEvent(new Event("answer-midi")));
+  await expect(page.getByTestId("log")).toContainText("MIDI 録音を取り消しました");
+  await expect(midiKey(page)).toBeEnabled();
+  await expect(page.getByRole("button", { name: "再生", exact: true })).toBeVisible();
+  await expect(page.getByTestId("clock-pos")).toHaveText("00:00.00");
+  expect(await page.evaluate(() => window.midiListenerCount?.())).toBe(0);
 });

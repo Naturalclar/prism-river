@@ -3371,6 +3371,12 @@ export class Engine {
       );
       /* マイク録音と同じく、トラックが増えたので touched() で締める（#80）。 */
       this.touched();
+    } catch (err) {
+      /* 呼び出し元は待たない（`void`）ので、ここで受けないと捨てられた Promise の
+         エラーになり、ログは「レンダー中 …」のまま残る。録ったノートは戻せないが、
+         録音の状態はもう片付いている（`stopMidiRecord`）ので、次の ♪ はそのまま押せる。 */
+      if (generation !== this.projectGeneration) return;
+      this.report(`MIDI 録音をレンダーできませんでした: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
       /* 載せられなかった（レンダーの失敗）ときも、テンポの鍵は外して画面に返す。 */
       if (!unlocked) {
