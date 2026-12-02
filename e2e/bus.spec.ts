@@ -181,12 +181,67 @@ test("改名は Escape で取り消せ、空で確定すると既定名に戻り
   const long = "ストリングスとブラスとコ";
   await expect(button).toHaveText(long);
   await expect(button).toHaveAttribute("title", `${long}（押して名前を変える）`);
+  /* 上限は書記素で数える。UTF-16 の単位（maxLength）だと絵文字は 6 個しか入らなかった。 */
+  await button.click();
+  await page.keyboard.insertText("🥁".repeat(20));
+  await expect(input).toHaveValue("🥁".repeat(12));
+  await page.keyboard.press("Escape");
   const seg = page.getByTestId("bus-winds");
   await expect(seg).toHaveAttribute("title", long);
   const clipped = (sel: string) =>
     page.locator(sel).first().evaluate((el) => el.scrollWidth > el.clientWidth);
   expect(await clipped("[data-testid=busname-winds]")).toBe(true);
   expect(await clipped("[data-testid=bus-winds] > span")).toBe(true);
+});
+
+/* ゼロ幅スペースなど `\s` に入らない書式文字だけの名前は、見える文字が無いので既定名に戻す
+   （名前の無いバスは画面で指せない）。打った直後・自動保存・再読み込みのどれでも空にならないこと。 */
+test("見えない文字だけで確定すると既定名に戻る", async ({ page }) => {
+  await load(page, [makeTone("zw.wav", 440, 1)]);
+  const button = page.getByTestId("busname-keys");
+  for (const invisible of ["\u200B", "\u2060\u200D\u00AD"]) {
+    // oxlint-disable-next-line no-await-in-loop
+    await button.click();
+    // oxlint-disable-next-line no-await-in-loop
+    await page.keyboard.insertText(invisible);
+    // oxlint-disable-next-line no-await-in-loop
+    await page.keyboard.press("Enter");
+    // oxlint-disable-next-line no-await-in-loop
+    await expect(button).toHaveText("バス 3");
+  }
+  await expect(button).toHaveAttribute("aria-label", "バス 3 の名前を変える");
+  await expect(page.getByTestId("bus-keys")).toHaveText("バス 3");
+  await expect(page.getByTestId("bus-keys")).toHaveAttribute("aria-label", "zw を「バス 3」へ");
+  /* 入力欄の中で打った見える文字の後ろに付いたゼロ幅スペースは、名前の一部として残る。 */
+  await button.click();
+  await page.keyboard.insertText("Vo\u200B");
+  await page.keyboard.press("Enter");
+  await expect.poll(async () => (await savedProject(page))?.busNames?.keys).toBe("Vo\u200B");
+  await page.reload();
+  await expect(page.getByTestId("busname-keys")).toHaveText("Vo\u200B");
+});
+
+/* 改名の入力欄を開いたまま、プロジェクトが置き換わった（ここではトラック0本で .prism を
+   読み込む——確認ダイアログが出ないのでフォーカスは入力欄に残る）。下書きは捨て、
+   読み込んだ名前を後の blur で上書きしない。 */
+test("改名の入力欄を開いたままプロジェクトを読み込むと、下書きは捨てて読み込んだ名前になる", async ({ page }) => {
+  await load(page, [makeTone("swap.wav", 440, 1)]);
+  await renameByKeyboard(page, "strings", "保存した名前");
+  const prism = await exportPrism(page, "swap.prism");
+  page.once("dialog", (d) => void d.accept());
+  await menu(page, "プロジェクト", "新規プロジェクト");
+  await expect(page.getByTestId("track-head")).toHaveCount(0);
+
+  await page.getByTestId("busname-strings").click();
+  const input = page.getByTestId("busname-input-strings");
+  await page.keyboard.type("下書き");
+  await expect(input).toBeFocused();
+  await page.setInputFiles("[data-testid=picker]", prism);
+  await expect(page.getByTestId("log")).toContainText("swap.prism を開きました", { timeout: 10_000 });
+  await expect(input).toHaveCount(0);
+  await page.locator(".rack-top").click();
+  await expect(page.getByTestId("busname-strings")).toHaveText("保存した名前");
+  await expect(page.getByTestId("bus-strings")).toHaveText("保存した名前");
 });
 
 /* 改名より前（busNames を持たない）の保存。書き出した .prism の project.json から

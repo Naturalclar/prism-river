@@ -148,7 +148,7 @@ export function Deck({
         {BUS_IDS.map((b) => (
           <div className="buspot" key={b} style={{ "--bc": BUS_COLOR[b] } as CSSProperties}>
             <div className="busname-row">
-              <BusName bus={b} name={snap.busNames[b]} />
+              <BusName bus={b} name={snap.busNames[b]} projectGen={snap.projectGen} />
             </div>
             <input
               type="range"

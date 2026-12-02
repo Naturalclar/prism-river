@@ -6,6 +6,7 @@ import {
   defaultBusNames,
   defaultFxMeta,
   encodeMeta,
+  limitBusName,
   normalizeBusName,
   PROJECT_VERSION,
   sameBlobs,
@@ -262,6 +263,28 @@ describe("normalizeBusName", () => {
   it("空・空白だけなら既定名に戻す", () => {
     expect(normalizeBusName("", "strings")).toBe("バス 1");
     expect(normalizeBusName("   ", "winds")).toBe("バス 2");
+  });
+
+  /* \s に入らない書式文字（\p{Cf}）だけの名前も、見える文字が無いので既定名（レビュー指摘）。 */
+  it("ゼロ幅スペース・ZWJ・WORD JOINER・ソフトハイフンだけなら既定名に戻す", () => {
+    for (const invisible of ["\u200B", "\u200C", "\u200D", "\u2060", "\u00AD", "\uFEFF", "\u200B \u200D\u00AD"]) {
+      expect(normalizeBusName(invisible, "keys"), JSON.stringify(invisible)).toBe("バス 3");
+    }
+  });
+
+  it("書式文字は見える文字と一緒なら消さない（ZWJ でつないだ絵文字が壊れない）", () => {
+    const family = "👨\u200D👩\u200D👧\u200D👦";
+    expect(normalizeBusName(family, "keys")).toBe(family);
+    expect(normalizeBusName("Vo\u200B", "keys")).toBe("Vo\u200B");
+  });
+
+  it("上限は書記素で数える（ZWJ の絵文字は1文字、途中で切らない）", () => {
+    const family = "👨\u200D👩\u200D👧\u200D👦";
+    expect(limitBusName(family.repeat(BUS_NAME_MAX + 1))).toBe(family.repeat(BUS_NAME_MAX));
+    expect(normalizeBusName(family.repeat(BUS_NAME_MAX + 3), "keys")).toBe(family.repeat(BUS_NAME_MAX));
+    expect(limitBusName(`ab${"🥁".repeat(20)}`)).toBe(`ab${"🥁".repeat(BUS_NAME_MAX - 2)}`);
+    /* 上限以内なら空白も含めて変えない（入力欄で打つたびに通すため）。 */
+    expect(limitBusName(" a ")).toBe(" a ");
   });
 
   it("上限の文字数で切り、サロゲートペアを割らない", () => {

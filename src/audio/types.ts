@@ -195,6 +195,8 @@ export type Snapshot = {
   busVol: BusVols;
   /** バスの表示名（#209）。画面のバス名はすべてここから引く。 */
   busNames: BusNames;
+  /** プロジェクトを置き換えた回数。変わったら開いている改名の入力欄を閉じる（#209）。 */
+  projectGen: number;
   /** FX パネルを開いているトラック。無ければ null。 */
   fxId: string | null;
   /** ドラム格子を開いているトラック。無ければ null（#54）。 */

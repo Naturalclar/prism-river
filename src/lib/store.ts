@@ -47,20 +47,43 @@ export type BusVols = Record<BusId, number>;
 /** バスの表示名（#209）。 */
 export type BusNames = Record<BusId, string>;
 
-/** バス名の長さの上限（文字数）。Deck を1段に収める（#195）ため、表示は更に省略することがある。 */
+/**
+ * バス名の長さの上限（見た目の文字数＝書記素クラスタ）。入力欄・保存の読み込みの
+ * どちらも `limitBusName` で数えるので、入口によって上限が変わらない（#209）。
+ * Deck を1段に収める（#195）ため、表示は更に省略することがある。
+ */
 export const BUS_NAME_MAX = 12;
 
 /** 既定のバス名。名前の無い保存（#209 より前）もこれで読む。 */
 export const defaultBusNames = (): BusNames => ({ strings: "バス 1", winds: "バス 2", keys: "バス 3" });
 
+/* 書記素で数える。UTF-16 の単位（maxLength）だと絵文字が半分しか入らず、コードポイントだと
+   ZWJ でつないだ絵文字（👨‍👩‍👧‍👦 は 7 コードポイント）の途中で切れる。Intl.Segmenter の無い
+   環境ではコードポイントに倒す（サロゲートペアは割らない）。 */
+const graphemes: ((s: string) => string[]) | null =
+  typeof Intl !== "undefined" && "Segmenter" in Intl
+    ? (() => {
+        const seg = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+        return (s: string) => Array.from(seg.segment(s), (x) => x.segment);
+      })()
+    : null;
+
+/** 上限の文字数で切る（それ以外は変えない）。入力欄では打つたびにこれを通す。 */
+export function limitBusName(raw: string): string {
+  const parts = graphemes ? graphemes(raw) : Array.from(raw);
+  return parts.length <= BUS_NAME_MAX ? raw : parts.slice(0, BUS_NAME_MAX).join("");
+}
+
 /**
  * 入力されたバス名を保存できる形に整える（#209）。前後の空白を落とし、改行・タブは
- * 空白1つに寄せ、上限の文字数で切る（サロゲートペアを割らないよう文字単位で数える）。
- * 空になったら既定名に戻す——名前の無いバスは画面で指せなくなるため。
+ * 空白1つに寄せ、上限の文字数で切る。見える文字が残らなければ既定名に戻す——
+ * 名前の無いバスは画面で指せなくなるため。ゼロ幅スペース・ZWJ・ソフトハイフンなどの
+ * 書式文字（\p{Cf}）は `\s` に入らないので、それだけの名前も空として扱う。ただし
+ * 文字列からは消さない（ZWJ は絵文字の結合に使う）。
  */
 export function normalizeBusName(raw: string, bus: BusId): string {
-  const s = Array.from(raw.replace(/\s+/g, " ").trim()).slice(0, BUS_NAME_MAX).join("").trim();
-  return s || defaultBusNames()[bus];
+  const s = limitBusName(raw.replace(/\s+/g, " ").trim()).trim();
+  return s.replace(/[\s\p{Cf}]/gu, "") === "" ? defaultBusNames()[bus] : s;
 }
 
 /**

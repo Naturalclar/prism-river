@@ -341,6 +341,11 @@ input[type=range]::-moz-range-thumb{
   white-space:nowrap; overflow:hidden; text-overflow:ellipsis; text-align:left;
 }
 .busname:focus-visible{outline-offset:-2px}
+/* 押せば改名できることの手がかり（#209）。ホバーの title はタッチでは見えないので、点線の下線を
+   常に引く（幅は増えないので Deck の1段にも響かない）。ホバー・フォーカスで実線にする。
+   入力欄は .busname-edit の枠で示すので外す。 */
+button.busname{text-decoration:underline dotted; text-decoration-color:var(--text-dim); text-underline-offset:3px; cursor:text}
+button.busname:hover, button.busname:focus-visible{text-decoration-style:solid; text-decoration-color:var(--accent)}
 /* 入力欄は打てる幅が要るので、名前の位置（丸 6px ＋ 間隔 3px の右）から右へ重ねて広げる。
    流れの外に置くので、編集中も Deck の並びは動かない。 */
 .busname-edit{
