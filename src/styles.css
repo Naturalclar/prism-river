@@ -123,6 +123,22 @@ button{font:inherit; color:inherit; background:none; border:none; cursor:pointer
 .tempo input:focus{cursor:text}
 .tempo input::-webkit-inner-spin-button,.tempo input::-webkit-outer-spin-button{appearance:none; margin:0}
 .tempo span{color:var(--text-faint); font-size:11px; line-height:12px; letter-spacing:.08em}
+/* 叩いている途中の見込み（#217）。まだプロジェクトに入っていない値だと分かるように。 */
+.tempo input[data-tapping]{color:var(--accent)}
+/* テンポの行: 数値・単位・TAP。行の高さは .tempo と同じ 18px のまま。 */
+.tempo-line{display:flex; align-items:center; gap:5px; height:18px}
+/* タップテンポ（#217）。見た目は行に収まる 16px、当たり判定は透明な ::before で
+   24px（#158）。下の 3〜4px は全長の行に重なるので、欄と同じく手前に出す。 */
+.tap{
+  position:relative; z-index:1; flex:none;
+  /* 続けて叩いてもダブルタップのズームにならないように（iOS）。 */
+  touch-action:manipulation;
+  height:16px; padding:0 3px; border:1px solid var(--line-strong); border-radius:3px;
+  color:var(--text-faint); font-size:11px; line-height:14px; letter-spacing:.04em;
+}
+.tap::before{content:""; position:absolute; inset:-5px -1px}
+.tap:hover{border-color:var(--accent)}
+.tap:active{background:var(--accent); border-color:var(--accent); color:var(--accent-ink)}
 
 .pot{display:flex; align-items:center; gap:8px}
 .pot label{font-size:11px; line-height:15.75px; letter-spacing:.1em; text-transform:uppercase; color:var(--text-faint)}
@@ -350,10 +366,15 @@ input[type=range]::-moz-range-thumb{
 .head-row{display:flex; align-items:center; gap:4px}
 .head-title{height:14px}
 .head-tools{height:20px; margin-bottom:4px}
+/* 名前はボタン（#236）。ボタンの既定（中央寄せ・余白）を外し、今までの名前と同じ見た目にする。
+   min-width:0 が無いとボタンは中身の幅より縮まず、長い名前で省略（#161 / #194）が効かない。
+   フォーカスリングは名前行の高さ 14px の内側に描き、上下のヘッダや行に食い込ませない。 */
 .head-name{
-  flex:1 1 auto; font-size:12.5px; line-height:14px; font-weight:500; overflow:hidden;
+  flex:1 1 auto; min-width:0; height:14px; padding:0; text-align:left;
+  font-size:12.5px; line-height:14px; font-weight:500; overflow:hidden;
   text-overflow:ellipsis; white-space:nowrap;
 }
+.head-name:focus-visible{outline-offset:-2px}
 /* 削除 ✕ は見た目 14px の高さで、当たり判定は上端から下へ 24px（#158）。
    上へ広げると 1 本目のヘッダでは列の上端で切れる。下はボタン行の右端の空きに入る。 */
 .head-title .tog{height:14px}
