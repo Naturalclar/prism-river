@@ -579,6 +579,10 @@ describe("作り直せていないトラックの時計（patternClock・#271）
     }
   });
 
+  it("変わり目が小数のステップ目にある時計も読む（格子の目の途中に置いたクリップ）", () => {
+    expect(readPatternClock([{ step: 0, bpm: 120 }, { step: 2.5, bpm: 90 }])).toEqual([{ step: 0, bpm: 120 }, { step: 2.5, bpm: 90 }]);
+  });
+
   it("テンポは 40〜240 に丸める", () => {
     expect(readPatternClock([{ step: 0, bpm: 999 }, { step: 4, bpm: 1 }])).toEqual([{ step: 0, bpm: 240 }, { step: 4, bpm: 40 }]);
   });

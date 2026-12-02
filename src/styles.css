@@ -551,11 +551,17 @@ input.head-name-edit{
 .head-bus{display:flex; gap:4px; height:20px; margin-bottom:2px}
 .bus-pick{display:flex; gap:4px; height:20px; flex:1 1 auto; min-width:0}
 /* 作り直せていない印と、押すと作り直すボタン（#271）。他のボタンと見分けが付くよう --danger で
-   塗る（文字は --danger-ink。両テーマで 4.5:1 以上）。色だけに頼らず ⚠ と文言でも示す。 */
+   塗る（印は --danger-ink。両テーマで 4.5:1 以上）。見た目は ⚠ だけで、バスのボタンを詰めすぎない
+   （名前が切れない）幅にとどめる。何のボタンかは aria-label / title。 */
 .stale-retry{
-  flex:none; height:20px; padding:0 5px; border-radius:4px; border:1px solid var(--danger);
-  font-size:11px; font-weight:600; white-space:nowrap; color:var(--danger-ink); background:var(--danger);
+  flex:none; width:22px; height:20px; padding:0; border-radius:4px; border:1px solid var(--danger);
+  font-size:12px; font-weight:600; line-height:1; display:grid; place-items:center;
+  color:var(--danger-ink); background:var(--danger); cursor:pointer;
 }
+/* 畳んだ列の帯（28px 幅）では、帯の下端に重ねる。色の縦線はその上で止める。 */
+.strip-stale{position:relative}
+.strip-stale .strip::before{bottom:34px}
+.strip-stale .stale-retry{position:absolute; left:50%; bottom:8px; margin-left:-11px}
 .stale-retry:hover{filter:brightness(1.08)}
 .bus-seg{
   flex:1 1 0; height:20px; border-radius:4px; border:1px solid var(--line-strong);

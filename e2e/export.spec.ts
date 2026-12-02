@@ -328,8 +328,8 @@ test("待っていた作り直しが失敗したら、古いテンポの音は�
   const log = page.getByTestId("log");
   await expect(log).toContainText("書き出しに失敗しました", { timeout: 15_000 });
   await expect(log).toContainText("ドラム 1 を今のテンポ・拍子で作り直せなかった");
-  /* 直し方（ヘッダの「作り直す」・#271）も添える。 */
-  await expect(log).toContainText("ヘッダの「作り直す」を押してから");
+  /* 直し方（トラックの「⚠」＝作り直す・#271）も添える。 */
+  await expect(log).toContainText("「⚠」（作り直す。ヘッダ、畳んでいるときは左の帯にあります）を押してから");
   /* 押し直しても同じ（失敗したまま古い音が残っている間は書き出さない）。ボタンは戻る。 */
   await stallRenders(page, 0);
   const wav = await menuItem(page, "書き出し", "WAV で書き出す");
@@ -353,7 +353,9 @@ test("作り直せていない間は書き出さず、ヘッダの「作り直�
   const log = page.getByTestId("log");
   await menu(page, "書き出し", "WAV で書き出す");
   await expect(log).toContainText("書き出しに失敗しました", { timeout: 15_000 });
-  await expect(log).toContainText("ドラム 1 のヘッダの「作り直す」を押してから");
+  await expect(log).toContainText("ドラム 1 の「⚠」（作り直す。");
+  /* テンポだけでなく拍子でも起きるので、「古いテンポの音」とは言わない。 */
+  await expect(log).toContainText("今のテンポ・拍子に合わない音のまま書き出さないため");
   await page.waitForTimeout(300);
   expect(downloads).toBe(0);
 
@@ -387,4 +389,50 @@ test("失敗の印が残っていても、テンポを戻して音が今のテ�
   expect(wavWindowPeak(file, 3, 3.1)).toBeGreaterThan(3000);
   expect(wavWindowPeak(file, 1.6, 2.98)).toBeLessThan(hit / 10);
   await expect(page.getByTestId("probe-off")).not.toContainText("待ち");
+});
+
+test("390px でヘッダ列を畳んでいても、帯に ⚠ が出て、押せば作り直して書き出せる（#271）", async ({ page }) => {
+  /* 狭い画面では開いた時点でヘッダ列を畳む（#225）。 */
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.reload();
+  await drumsWithKicks(page);
+  await page.getByRole("button", { name: "ドラムを閉じる" }).click();
+  await expect(page.getByTestId("rack")).toHaveClass(/folded/);
+  await expect(page.getByTestId("track-head")).toHaveCount(0);
+  let downloads = 0;
+  page.on("download", () => downloads++);
+  await failRenders(page, 2);
+  await setTempo(page, 90);
+  const retry = page.getByTestId("stale-retry");
+  await expect(retry).toBeVisible({ timeout: 10_000 });
+  await expect(retry).toHaveAccessibleName("ドラム 1 を今のテンポ・拍子で作り直す");
+  await expect(retry).toHaveAttribute("aria-description", /今のテンポ・拍子に合わない音のまま/);
+  /* 帯（幅 28px）の中に収まり、当たり判定は 24px 四方。 */
+  const strip = (await page.getByTestId("track-strip").boundingBox())!;
+  const box = (await retry.boundingBox())!;
+  expect(box.x).toBeGreaterThanOrEqual(strip.x);
+  expect(box.x + box.width).toBeLessThanOrEqual(strip.x + strip.width + 0.5);
+  expect(box.y + box.height).toBeLessThanOrEqual(strip.y + strip.height + 0.5);
+  const hit = await retry.evaluate((el) => {
+    const r = el.getBoundingClientRect();
+    const cx = r.left + r.width / 2;
+    const cy = r.top + r.height / 2;
+    const on = (x: number, y: number) => el.contains(document.elementFromPoint(x, y));
+    return on(cx - 11.5, cy) && on(cx + 11.5, cy) && on(cx, cy - 11.5) && on(cx, cy + 11.5);
+  });
+  expect(hit).toBe(true);
+
+  const log = page.getByTestId("log");
+  await menu(page, "書き出し", "WAV で書き出す");
+  await expect(log).toContainText("畳んでいるときは左の帯にあります", { timeout: 15_000 });
+  await page.waitForTimeout(300);
+  expect(downloads).toBe(0);
+
+  await retry.click();
+  await expect(retry).toHaveCount(0, { timeout: 10_000 });
+  await expect(page.getByTestId("track-strip")).toHaveCount(1);
+  const download = page.waitForEvent("download");
+  await menu(page, "書き出し", "WAV で書き出す");
+  const file = await wavAfter(page, download);
+  expect(wavWindowPeak(file, 1.333, 1.433)).toBeGreaterThan(3000);
 });

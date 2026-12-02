@@ -47,6 +47,10 @@ async function measureHeads(page: Page) {
           return new Set(tops).size <= 1;
         }),
         potsInside: pots.every((p) => p.bottom <= innerBottom + 0.5),
+        /* バスの名前（既定の「バス 1」など）が切れていない。作り直せていない印（#271）が
+           並んでも読めること。 */
+        busLabelsFit: [...h.querySelectorAll<HTMLElement>(".bus-seg > span")].every((s) => s.scrollWidth <= s.clientWidth),
+        stale: h.querySelector(".stale-retry") !== null,
       };
     }),
   );
@@ -92,8 +96,11 @@ for (const scheme of ["dark", "light"] as const) {
           buttonsInside: true,
           rowsSingleLine: true,
           potsInside: true,
+          busLabelsFit: true,
         });
       }
+      /* ドラムと打ち込みには印が出ている（その状態でバスの名前が読める）。 */
+      expect(heads.map((h) => h.stale)).toEqual([false, true, true]);
     });
   }
 }

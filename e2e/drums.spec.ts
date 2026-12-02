@@ -665,3 +665,20 @@ test("作り直せていないまま閉じたプロジェクトは、ふつう�
   await expect.poll(async () => (await savedProject(page))?.tracks[0].patternClock, { timeout: 15_000 }).toBeUndefined();
   expect((await savedProject(page))?.tracks[0].trimEnd).toBeCloseTo(8, 3);
 });
+
+test("テンポの変更と同じ番の格子の編集も失敗で捨てられたら、そのことを伝える（#271）", async ({ page }) => {
+  await menu(page, "追加", "ドラムを追加");
+  await expect(page.getByTestId("drum-kick-1")).toHaveAttribute("aria-pressed", "false");
+  /* 1 つ目の編集を走らせている間に、テンポの変更と 2 つ目の編集を次の番にまとめる。 */
+  await stallRenders(page, 1500);
+  await page.getByTestId("drum-kick-1").click();
+  await failRenders(page, 2);
+  await stallRenders(page, 0);
+  await setTempo(page, 60);
+  await page.getByTestId("drum-kick-2").click();
+  await expect(page.getByTestId("stale-retry")).toBeVisible({ timeout: 10_000 });
+  await expect(page.getByTestId("log")).toContainText("同じときの格子の編集も載っていないので");
+  /* 1 つ目の編集は載り、2 つ目は載っていない。 */
+  await expect(page.getByTestId("drum-kick-1")).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByTestId("drum-kick-2")).toHaveAttribute("aria-pressed", "false");
+});

@@ -277,6 +277,8 @@ export function readPatternClock(v: unknown): { step: number; bpm: number }[] | 
   for (const p of v as unknown[]) {
     if (typeof p !== "object" || p === null) return undefined;
     const { step, bpm } = p as Record<string, unknown>;
+    /* ステップは整数とは限らない: クリップを格子の目の途中に置くと、テンポの変わり目は
+       パターンの頭から小数のステップ目に来る（`localTempo` の `anchor` は小数）。 */
     if (!num(step) || !num(bpm)) return undefined;
     const prev = out.at(-1);
     if (prev ? step <= prev.step : step !== 0) return undefined;

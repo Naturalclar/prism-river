@@ -180,21 +180,11 @@ export function TrackHead({
           名前はユーザーが付ける（#209）。ボタンは幅が狭いので長い名前は省略し、
           全文は title と aria-label に出す。 */}
       <div className="head-bus">
-        {/* ドラム / 打ち込みの作り直しに失敗し、古いテンポ・拍子の音のまま（#271）。押すと
+        {/* ドラム / 打ち込みの作り直しに失敗し、今のテンポ・拍子に合わない音のまま（#271）。押すと
             もう一度作り直す。ボタン行は「移調 +12」と D / R で右端の ✕ の判定まで埋まるので、
-            バスの行の頭に置き、その間だけバスのボタンを詰める。 */}
-        {t.stale && (
-          <button
-            className="stale-retry"
-            data-testid="stale-retry"
-            title="作り直しに失敗したため、古いテンポ・拍子の音のままです。押すと今のテンポ・拍子で作り直します"
-            aria-label={`${t.name} を今のテンポ・拍子で作り直す`}
-            aria-description="作り直しに失敗し、古いテンポ・拍子の音のままです"
-            onClick={() => engine.retryPattern(t.id)}
-          >
-            ⚠ 作り直す
-          </button>
-        )}
+            バスの行の頭に置く。文言を入れるとバスの 3 ボタンが詰まって名前が「バ…」に切れるので、
+            見た目は ⚠ だけ（--danger の塗り）にし、何のボタンかは aria-label / title で伝える。 */}
+        {t.stale && <StaleRetry id={t.id} name={t.name} />}
         <div className="bus-pick" role="group" aria-label={`${t.name} のバス`}>
           {BUS_IDS.map((b) => (
             <button
@@ -243,5 +233,26 @@ export function TrackHead({
         <TrackMeter id={t.id} name={t.name} />
       </div>
     </div>
+  );
+}
+
+/**
+ * 作り直せていないトラックの印と、押すと作り直すボタン（#271）。ヘッダと、畳んだヘッダ列の帯
+ * （Rack.tsx）の両方に出す。書き出しを止めたときの文が「⚠（作り直す）」を指すので、どちらの
+ * 表示でも同じ見た目・同じ名前にする。
+ */
+export function StaleRetry({ id, name }: { id: string; name: string }) {
+  return (
+    <button
+      type="button"
+      className="stale-retry"
+      data-testid="stale-retry"
+      title="作り直しに失敗したため、今のテンポ・拍子に合わない音のままです。押すと今のテンポ・拍子で作り直します"
+      aria-label={`${name} を今のテンポ・拍子で作り直す`}
+      aria-description="作り直しに失敗し、今のテンポ・拍子に合わない音のままです"
+      onClick={() => engine.retryPattern(id)}
+    >
+      <span aria-hidden="true">⚠</span>
+    </button>
   );
 }

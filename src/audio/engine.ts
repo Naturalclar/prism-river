@@ -506,6 +506,8 @@ export class Engine {
    * （`patternStale`・#271）。
    */
   private patternFailed = new WeakSet<Track>();
+  /** 作り直しと同じ番にまとまっていた格子の編集が、失敗で捨てられたトラック（失敗の文に添える・#271）。 */
+  private droppedEdit = new WeakSet<Track>();
   private pendingRollChanges = new WeakMap<Track, Array<(roll: RollPattern) => RollPattern>>();
   private pendingDrumChanges = new WeakMap<Track, Array<(pattern: DrumPattern) => DrumPattern>>();
   /**
@@ -2348,6 +2350,7 @@ export class Engine {
       /* 待ちから外してから印を見る。待っている間は「作り直せていない」とはみなさない
          （`patternStale`）ので、外す前に描くと印もヘッダの表示も出ない。 */
       if (this.patternEdits.get(t) === next) this.patternEdits.delete(t);
+      const dropped = this.droppedEdit.delete(t);
       if (err === null) {
         this.patternFailed.delete(t);
         return;
@@ -2361,7 +2364,8 @@ export class Engine {
       }
       /* 作り直せていない（#271）。全長と保存は、ここから実際の音の長さで数える（`lengthOf`）。
          クリップの居場所が変わるので touched() で締める（ループ区間の切り詰めと自動保存）。 */
-      this.report(`${t.name} を今のテンポ・拍子で作り直せませんでした（${why}）。古いテンポの音のままです。ヘッダの「作り直す」でもう一度試せます。`);
+      const lost = dropped ? "同じときの格子の編集も載っていないので、作り直した後でもう一度入力してください。" : "";
+      this.report(`${t.name} を今のテンポ・拍子で作り直せませんでした（${why}）。今のテンポ・拍子に合わない音のままです。トラックの「⚠」（作り直す）でもう一度試せます。${lost}`);
       this.touched();
     });
     this.patternEdits.set(t, next);
@@ -2432,7 +2436,13 @@ export class Engine {
              古い音は残らず、編集が載らなかったことはログで分かり、押し直せば済む。 */
           if (!this.tracks.includes(t) || this.patternFresh(t)) throw err;
           this.report(`${t.name} の作り直しに失敗したので、もう一度試しています …（${err instanceof Error ? err.message : String(err)}）`);
-          await render(next, edited);
+          try {
+            await render(next, edited);
+          } catch (again) {
+            /* 同じ番に格子の編集もまとまっていたら、それも載らずに捨てられる。失敗の文で伝える。 */
+            if (edited) this.droppedEdit.add(t);
+            throw again;
+          }
         }
       },
       () => {
@@ -4940,8 +4950,8 @@ export class Engine {
        テンポ・拍子に合っていれば、鳴っているのは画面どおりの音なので止めない。 */
     const stale = this.tracks.find((t) => this.patternStale(t));
     if (stale) {
-      /* 直す手段はヘッダの「作り直す」（#271）。テンポを動かし直さなくても済むことを伝える。 */
-      throw new Error(`${stale.name} を今のテンポ・拍子で作り直せなかったため止めました（古いテンポの音のまま書き出さないため）。${stale.name} のヘッダの「作り直す」を押してから、もう一度書き出してください。`);
+      /* 直す手段はトラックの「⚠」（作り直す・#271）。テンポを動かし直さなくても済むことを伝える。 */
+      throw new Error(`${stale.name} を今のテンポ・拍子で作り直せなかったため止めました（今のテンポ・拍子に合わない音のまま書き出さないため）。${stale.name} の「⚠」（作り直す。ヘッダ、畳んでいるときは左の帯にあります）を押してから、もう一度書き出してください。`);
     }
     return waited ? performance.now() - t0 : null;
   }
