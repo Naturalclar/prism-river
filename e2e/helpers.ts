@@ -318,3 +318,49 @@ export async function savedProject(page: Page): Promise<import("../src/lib/store
     });
   }));
 }
+
+/**
+ * タブを裏に回したことにする（#237）。`visibilityState` / `hidden` を差し替えて
+ * `visibilitychange` を送り、rAF を止める（裏のタブでは rAF が来ない）。タイマーは
+ * 間引かない（Chrome は音を鳴らしているタブのタイマーを間引かない）。
+ */
+export async function hideTab(page: Page) {
+  await page.evaluate(() => {
+    Object.assign(window, { shownRaf: window.requestAnimationFrame });
+    window.requestAnimationFrame = () => 0;
+    Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "hidden" });
+    Object.defineProperty(document, "hidden", { configurable: true, get: () => true });
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+}
+
+/** `hideTab` を戻す（前面に戻ってきた）。 */
+export async function showTab(page: Page) {
+  await page.evaluate(() => {
+    const w = window as Window & { shownRaf?: typeof requestAnimationFrame };
+    if (w.shownRaf) window.requestAnimationFrame = w.shownRaf;
+    /* 差し替えはインスタンスに載せたので、消せば Document の本物が見える。 */
+    Reflect.deleteProperty(document, "visibilityState");
+    Reflect.deleteProperty(document, "hidden");
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+}
+
+/**
+ * 実時間のコンテキストで張られた `AudioBufferSourceNode.start(when, offset)` を記録する。
+ * 読むのは `sourceStarts(page)`。
+ */
+export async function tapSourceStarts(page: Page) {
+  await page.evaluate(() => {
+    const starts: { when: number; offset: number }[] = [];
+    Object.assign(window, { sourceStarts: starts });
+    const start = AudioBufferSourceNode.prototype.start;
+    AudioBufferSourceNode.prototype.start = function (when = 0, offset = 0, ...rest) {
+      if (this.context instanceof AudioContext && !this.loop) starts.push({ when, offset });
+      return start.call(this, when, offset, ...rest);
+    };
+  });
+}
+
+export const sourceStarts = (page: Page): Promise<{ when: number; offset: number }[]> =>
+  page.evaluate(() => (window as Window & { sourceStarts?: { when: number; offset: number }[] }).sourceStarts ?? []);

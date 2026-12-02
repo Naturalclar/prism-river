@@ -1,4 +1,4 @@
-import { expect, load, makeTone, menu, peakMeter, test, wavWindowPeak, type Page } from "./helpers";
+import { expect, hideTab, load, makeTone, menu, peakMeter, showTab, test, wavWindowPeak, type Page } from "./helpers";
 
 /**
  * #213: メトロノーム（クリック）。再生中と録音中に拍を鳴らす（カウントインなし）。
@@ -193,60 +193,65 @@ test("再生中にシークすると、移った先の格子で積み直す（�
   expect(moved[1].hz).toBe(HI);
 });
 
-test("2 小節のループを 3 周しても、クリックは小節線からずれない", async ({ page }) => {
-  test.setTimeout(60_000);
-  await tapClicks(page);
-  await load(page, [makeTone("click-loop.wav", 440, 6)]);
-  /* 240BPM なら 1 小節＝1 秒。1〜3 秒の区間が 2 小節（既定ズーム 70px/s）。 */
-  await typeBpm(page, "240");
-  const r = await page.getByTestId("ruler").boundingBox();
-  if (!r) throw new Error("ruler not found");
-  await page.mouse.move(r.x + 70, r.y + r.height / 2);
-  await page.mouse.down();
-  await page.mouse.move(r.x + 210, r.y + r.height / 2, { steps: 8 });
-  await page.mouse.up();
-  await expect(page.getByTestId("log")).toContainText("ループ範囲: 1.00s – 3.00s");
-  await key(page).click();
+for (const hidden of [false, true]) {
+  test(`2 小節のループを 3 周しても、クリックは小節線からずれない${hidden ? "（タブが裏にあるとき・#237）" : ""}`, async ({ page }) => {
+    test.setTimeout(60_000);
+    await tapClicks(page);
+    await load(page, [makeTone("click-loop.wav", 440, 6)]);
+    /* 240BPM なら 1 小節＝1 秒。1〜3 秒の区間が 2 小節（既定ズーム 70px/s）。 */
+    await typeBpm(page, "240");
+    const r = await page.getByTestId("ruler").boundingBox();
+    if (!r) throw new Error("ruler not found");
+    await page.mouse.move(r.x + 70, r.y + r.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(r.x + 210, r.y + r.height / 2, { steps: 8 });
+    await page.mouse.up();
+    await expect(page.getByTestId("log")).toContainText("ループ範囲: 1.00s – 3.00s");
+    await key(page).click();
 
-  /* 区間の頭へシークしてから再生する。折り返しのたびに再生が予約し直されるので、
-     予約が 5 回＝区間を 4 周ぶん始めた（＝3 周は最後まで回った）ところで止める。 */
-  await page.mouse.click(r.x + 70, r.y + r.height / 2);
-  await page.getByRole("button", { name: "再生", exact: true }).click();
-  await expect.poll(async () => (await plays(page)).length, { timeout: 30_000 }).toBeGreaterThanOrEqual(5);
-  await page.getByRole("button", { name: "一時停止", exact: true }).click();
+    /* 区間の頭へシークしてから再生する。折り返しのたびに再生が予約し直されるので、
+       予約が 5 回＝区間を 4 周ぶん始めた（＝3 周は最後まで回った）ところで止める。 */
+    await page.mouse.click(r.x + 70, r.y + r.height / 2);
+    await page.getByRole("button", { name: "再生", exact: true }).click();
+    /* 裏のタブでは rAF が止まる。折り返しはタイマーで回し、クリックも伴奏と一緒に折り返す。 */
+    if (hidden) await hideTab(page);
+    await expect.poll(async () => (await plays(page)).length, { timeout: 30_000 }).toBeGreaterThanOrEqual(5);
+    if (hidden) await showTab(page);
+    await page.getByRole("button", { name: "一時停止", exact: true }).click();
 
-  const ps = await plays(page);
-  const clicks = await liveClicks(page);
-  const passes = ps.slice(0, 4).map((p, i) => {
-    const next = ps[i + 1].when;
-    return clicks
-      .filter((c) => c.when >= p.when - 1e-9 && c.when < next - 1e-9)
-      .map((c) => ({ pos: p.offset + (c.when - p.when), hz: c.hz }));
-  });
-  /* 最後まで回った 3 周（シークして始めた最初の周は、頭の位置が区間の頭と
-     1px ぶん違いうるので、折り返してからの周で比べる）。 */
-  const full = passes.slice(1);
-  expect(full).toHaveLength(3);
-  expectAhead(clicks);
-  for (const pass of full) {
-    /* 区間の端は 1px 単位なので、端ちょうどの拍は入っても入らなくてもよい。 */
-    expect(pass.length).toBeGreaterThanOrEqual(7);
-    expect(pass.length).toBeLessThanOrEqual(8);
-    for (const c of pass) {
-      /* 周ごとに予約し直しても、位置は毎回 0.25 秒の格子ちょうど（ずれが積もらない）。 */
-      expectOnGrid(c.pos, 0.25);
-      expect(c.pos).toBeGreaterThan(0.99);
-      /* 区間の終わりより先は鳴らさない。 */
-      expect(c.pos).toBeLessThan(3.01);
-      expect(c.hz).toBe(Math.round(c.pos / 0.25) % 4 === 0 ? HI : LO);
+    const ps = await plays(page);
+    const clicks = await liveClicks(page);
+    const passes = ps.slice(0, 4).map((p, i) => {
+      const next = ps[i + 1].when;
+      return clicks
+        .filter((c) => c.when >= p.when - 1e-9 && c.when < next - 1e-9)
+        .map((c) => ({ pos: p.offset + (c.when - p.when), hz: c.hz }));
+    });
+    /* 最後まで回った 3 周（シークして始めた最初の周は、頭の位置が区間の頭と
+       1px ぶん違いうるので、折り返してからの周で比べる）。 */
+    const full = passes.slice(1);
+    expect(full).toHaveLength(3);
+    expectAhead(clicks);
+    for (const pass of full) {
+      /* 区間の端は 1px 単位なので、端ちょうどの拍は入っても入らなくてもよい。 */
+      expect(pass.length).toBeGreaterThanOrEqual(7);
+      expect(pass.length).toBeLessThanOrEqual(8);
+      for (const c of pass) {
+        /* 周ごとに予約し直しても、位置は毎回 0.25 秒の格子ちょうど（ずれが積もらない）。 */
+        expectOnGrid(c.pos, 0.25);
+        expect(c.pos).toBeGreaterThan(0.99);
+        /* 区間の終わりより先は鳴らさない。 */
+        expect(c.pos).toBeLessThan(3.01);
+        expect(c.hz).toBe(Math.round(c.pos / 0.25) % 4 === 0 ? HI : LO);
+      }
+      /* 2 小節目の頭（2 秒）は必ず区間の中。 */
+      expect(pass.filter((c) => c.hz === HI).map((c) => Math.round(c.pos))).toContain(2);
     }
-    /* 2 小節目の頭（2 秒）は必ず区間の中。 */
-    expect(pass.filter((c) => c.hz === HI).map((c) => Math.round(c.pos))).toContain(2);
-  }
-  /* どの周も同じ拍が同じ位置で鳴る。 */
-  expect(shape(full[1])).toBe(shape(full[0]));
-  expect(shape(full[2])).toBe(shape(full[0]));
-});
+    /* どの周も同じ拍が同じ位置で鳴る。 */
+    expect(shape(full[1])).toBe(shape(full[0]));
+    expect(shape(full[2])).toBe(shape(full[0]));
+  });
+}
 
 test("再生中にテンポを変えると、次の拍から新しい間隔で鳴る", async ({ page }) => {
   await tapClicks(page);
