@@ -171,6 +171,10 @@ for (const width of [1440, 390]) {
     await page.locator(".reel").evaluate((el) => (el.scrollTop = 0));
     /* 上段のマスター音量などのスライダー。 */
     expectAtLeast(await measureHits(page.locator('.deck input[type="range"]')), 24);
+    /* Deck のバス名（押すと改名・#209）。フェーダーの上の段にあり、判定どうしが接している。 */
+    const busNames = await measureHits(page.locator(".deck .busname"));
+    expect(busNames).toHaveLength(3);
+    expectAtLeast(busNames, 24);
 
     /* ドラムの格子とスライダー。以前は 390px でパネルが left:274px 固定のため格子が画面の
        外に出て、広い画面だけで測っていた。ドック（#152）に並ぶので両方の幅で測る。

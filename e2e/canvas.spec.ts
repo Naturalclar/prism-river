@@ -122,7 +122,7 @@ test("録音中の仮レーンが出ていても、一番下までスクロー�
 
 const SIX = EIGHT.slice(0, 6);
 
-/* 最下段のヘッダの「鍵盤バスへ」に scrollIntoView({block:"center"}) を当てる（Tab での
+/* 最下段のヘッダの3つ目のバスのボタン（bus-keys）に scrollIntoView({block:"center"}) を当てる（Tab での
    フォーカスや Playwright の click() が見える位置へ送るのと同じ動き）。返すのは、
    その直後（同期前）の .rack-list.scrollTop と .reel の最大 scrollTop、ボタンの top の
    直後と同期が落ち着いた後の値。 */

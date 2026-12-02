@@ -44,7 +44,7 @@ const TARGETS = [
   ".stretchpanel .fx-top b",
   ".drumpanel .fx-top b",
   ".rollpanel .fx-top b",
-  ".buspot span", // Deck のバス名 弦 / 管 / 鍵盤
+  ".buspot .busname", // Deck のバス名（#209 で名前を付けられるボタンになった）
 ];
 
 type RGBA = [number, number, number, number];
@@ -231,10 +231,11 @@ for (const scheme of ["dark", "light"] as const) {
       const cs = getComputedStyle(b);
       return {
         bar: { color: cs.borderLeftColor, width: parseFloat(cs.borderLeftWidth), trackColor },
-        dots: Array.from(document.querySelectorAll(".buspot span")).map((s) => ({
+        /* 丸はバス名の行の頭（.busname-row の ::before）にある（#209）。--bc は .buspot に載る。 */
+        dots: Array.from(document.querySelectorAll(".busname-row")).map((s) => ({
           bg: getComputedStyle(s, "::before").backgroundColor,
           w: parseFloat(getComputedStyle(s, "::before").width),
-          bc: (s as HTMLElement).style.getPropertyValue("--bc"),
+          bc: (s.closest(".buspot") as HTMLElement).style.getPropertyValue("--bc"),
         })),
       };
     });
@@ -355,7 +356,7 @@ for (const scheme of ["dark", "light"] as const) {
     await load(page, [makeTone("a.wav", 150, 6), makeTone("b.wav", 300, 6), makeTone("c.wav", 450, 6)]);
     const heads = page.getByTestId("track-head");
 
-    /* S（a）・M（b）・バス 弦 / 管 / 鍵盤（a / b / c）。 */
+    /* S（a）・M（b）・バス 1 / 2 / 3（a / b / c）。 */
     await press("a をソロ");
     await press("b をミュート");
     for (const [i, bus] of (["strings", "winds", "keys"] as const).entries()) {

@@ -46,7 +46,17 @@ import {
   timeRatio,
   type StretchParams,
 } from "../lib/stretch";
-import { BUS_IDS, takeBlobRanges, type BusId, type BusVols, type FxMeta, type ProjectMeta } from "../lib/store";
+import {
+  BUS_IDS,
+  defaultBusNames,
+  normalizeBusName,
+  takeBlobRanges,
+  type BusId,
+  type BusNames,
+  type BusVols,
+  type FxMeta,
+  type ProjectMeta,
+} from "../lib/store";
 import {
   addTake,
   dropTake,
@@ -69,7 +79,6 @@ import { openMidiIn, type MidiInSession } from "./midiin";
 import { projectBlobsOf, projectMetaOf } from "./project";
 import { collectRecording, openMic, releaseRecording, type RecSession } from "./recorder";
 import {
-  BUS_INFO,
   defaultFx,
   HUE,
   TAKE_KEYS,
@@ -80,8 +89,8 @@ import {
 } from "./types";
 
 /* 型と定数は types.ts が正本。コンポーネントは従来どおりここから import できる。 */
-export { BUS_INFO, CLIP_PAD, HUE, LANE_H } from "./types";
-export { BUS_IDS, type BusId } from "../lib/store";
+export { BUS_COLOR, CLIP_PAD, HUE, LANE_H } from "./types";
+export { BUS_IDS, BUS_NAME_MAX, limitBusName, type BusId } from "../lib/store";
 export type { Snapshot, Take, Telemetry, Track, TrackFx, TrackView } from "./types";
 
 /* 拡張子は入口の粗い篩。実際に読めるかは decodeAudioData（ブラウザ依存）が決める。
@@ -206,6 +215,10 @@ export class Engine {
   /** グループバス。トラックは pan → busGain → master。作成は audio() で。 */
   private busGain: Record<BusId, GainNode> | null = null;
   private busVol: BusVols = { strings: 1, winds: 1, keys: 1 };
+  /** バスの表示名（#209）。音には効かないが、プロジェクトの一部として保存する。 */
+  private busNames: BusNames = defaultBusNames();
+  /** プロジェクトを置き換えた回数（新規・読み込み・復元）。開いたままの改名の下書きを捨てる目印（#209）。 */
+  private projectGen = 0;
   private analyser: {
     L: AnalyserNode;
     R: AnalyserNode;
@@ -407,6 +420,8 @@ export class Engine {
       duration: this.total(),
       masterVol: this.masterVol,
       busVol: { ...this.busVol },
+      busNames: { ...this.busNames },
+      projectGen: this.projectGen,
       fxId: this.fxId,
       drumsId: this.drumsId,
       rollId: this.rollId,
@@ -1294,7 +1309,7 @@ export class Engine {
   exportProject(): { meta: ProjectMeta; blobs: Blob[] } | null {
     if (!this.tracks.length) return null;
     return {
-      meta: projectMetaOf(this.tracks, this.masterVol, this.pxPerSec, this.busVol, this.loop),
+      meta: projectMetaOf(this.tracks, this.masterVol, this.pxPerSec, this.busVol, this.busNames, this.loop),
       blobs: projectBlobsOf(this.tracks),
     };
   }
@@ -1380,6 +1395,9 @@ export class Engine {
       this.busVol[b] = 1;
       if (this.busGain) this.busGain[b].gain.value = 1;
     }
+    /* 前のプロジェクトで付けた名前は、新しい曲の中身とは関係がない（#209）。 */
+    this.busNames = defaultBusNames();
+    this.projectGen++;
     this.masterVol = DEFAULT_MASTER_VOL;
     if (this.master) this.master.gain.value = this.masterVol;
     this.pxPerSec = DEFAULT_PX_PER_SEC;
@@ -1515,7 +1533,10 @@ export class Engine {
       /* バス導入前の保存には busVol が無い。その場合は素通し（1.0）。 */
       this.busVol[b] = clamp(meta.busVol?.[b] ?? 1, 0, 1.4);
       if (this.busGain) this.busGain[b].gain.value = this.busVol[b];
+      /* 改名（#209）より前の保存には busNames が無い。その場合は既定名。 */
+      this.busNames[b] = normalizeBusName(meta.busNames?.[b] ?? "", b);
     }
+    this.projectGen++;
     this.masterVol = clamp(meta.masterVol, 0, 1.4);
     if (this.master) this.master.gain.value = this.masterVol;
     this.pxPerSec = clamp(meta.pxPerSec, 8, 400);
@@ -2314,9 +2335,25 @@ export class Engine {
     this.notifyProjectChanged();
     this.say(
       bus
-        ? `${t.name} → ${BUS_INFO[bus].label}バス（${BUS_INFO[bus].sister}）`
+        ? `${t.name} → ${this.busNames[bus]}`
         : `${t.name} をバスから外しました（Master 直結）`,
     );
+  }
+
+  /**
+   * バスの改名（#209）。名前は `normalizeBusName` で整え、空なら既定名に戻す。
+   * 音には効かないので `touched()` ではなく（レンダー結果は古くならない）、
+   * 保存の購読者にだけ知らせる。取り消しは持たない。
+   */
+  setBusName(bus: BusId, name: string): void {
+    const before = this.busNames[bus];
+    const after = normalizeBusName(name, bus);
+    if (after === before) return;
+    this.busNames[bus] = after;
+    this.notifyProjectChanged();
+    /* 画面の更新は say() の中の emit() に任せている（notifyProjectChanged は emit しない）。
+       ログを出さない形に変えるなら、ここで emit() を呼ぶこと。 */
+    this.say(`バス名を「${before}」から「${after}」に変えました`);
   }
 
   setBusVol(bus: BusId, v: number): void {

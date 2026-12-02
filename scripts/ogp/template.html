@@ -17,9 +17,9 @@
         --text: #E6EBF1;
         --text-dim: #90A0B0;
         --accent: #FF9F45;
-        --lunasa: #6E8FD4;  /* 弦 */
-        --merlin: #E8735A;  /* 管 */
-        --lyrica: #A585D6;  /* 鍵盤 */
+        --lunasa: #6E8FD4;  /* ルナサ（HUE[0]） */
+        --merlin: #E8735A;  /* メルラン（HUE[1]） */
+        --lyrica: #A585D6;  /* リリカ（HUE[2]） */
       }
       * { box-sizing: border-box; margin: 0; padding: 0; }
       body {
@@ -55,7 +55,8 @@
       .lead { font-size: 30px; color: var(--text-dim); line-height: 1.45; }
       .lead b { color: var(--text); font-weight: 600; }
 
-      /* トラック3本。色は弦 / 管 / 鍵盤にそのまま対応させる。 */
+      /* トラック3本。色はアプリのトラックの先頭3色（三姉妹の色）と同じ。見出しは番号だけにする——
+         楽器名を付けると、バスが楽器別に分かれているように読める（#209）。 */
       .lanes { display: flex; flex-direction: column; gap: 9px; }
       .lane { display: flex; align-items: center; gap: 14px; }
       .tag { width: 60px; font-family: "IBM Plex Mono", monospace; font-size: 15px;
@@ -105,12 +106,12 @@
     <script>
       /* 波形は乱数ではなく決まった式で描く（同じ入力なら同じ絵が出るように）。
          生成のたびに絵が変わると、差分がノイズになる。 */
-      /* attacks はその小節に打ち直す回数。弦は伸ばし、鍵盤は細かく刻む——
-         3本が同じ律動だと「並べて鳴らす」画に見えないので、楽器ごとに変える。 */
+      /* attacks はその小節に打ち直す回数。1本目は伸ばし、3本目は細かく刻む——
+         3本が同じ律動だと「並べて鳴らす」画に見えないので、トラックごとに変える。 */
       const LANES = [
-        { tag: "弦", color: "var(--lunasa)", seed: 1.7, attacks: 2, decay: 1.4 },
-        { tag: "管", color: "var(--merlin)", seed: 2.9, attacks: 3, decay: 2.6 },
-        { tag: "鍵盤", color: "var(--lyrica)", seed: 4.3, attacks: 8, decay: 4.5 },
+        { tag: "01", color: "var(--lunasa)", seed: 1.7, attacks: 2, decay: 1.4 },
+        { tag: "02", color: "var(--merlin)", seed: 2.9, attacks: 3, decay: 2.6 },
+        { tag: "03", color: "var(--lyrica)", seed: 4.3, attacks: 8, decay: 4.5 },
       ];
       const BARS = 96;
       const root = document.getElementById("lanes");

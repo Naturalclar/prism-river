@@ -109,6 +109,29 @@ test("フェーダーは幅に応じた長さで、当たり判定は 24px を�
   }
 });
 
+/* #209: バス名はユーザーが付ける。名前の長さで Deck が伸びて折り返さないよう、名前は
+   フェーダーの上の段に置き、幅は頭打ちにしている。3本とも上限（12 文字）の名前でも1段のまま。 */
+test("バス名を3本とも長くしても Deck は1段に収まる", async ({ page }) => {
+  await load(page, [makeTone("deck6.wav", 440, 1)]);
+  for (const id of ["strings", "winds", "keys"]) {
+    /* 1本ずつ順に改名する。 */
+    // oxlint-disable-next-line no-await-in-loop
+    await page.getByTestId(`busname-${id}`).click();
+    // oxlint-disable-next-line no-await-in-loop
+    await page.keyboard.type("ストリングスとブラスとコ");
+    // oxlint-disable-next-line no-await-in-loop
+    await page.keyboard.press("Enter");
+    // oxlint-disable-next-line no-await-in-loop
+    await expect(page.getByTestId(`busname-${id}`)).toHaveText("ストリングスとブラスとコ");
+  }
+  for (const [width] of FADERS.filter(([w]) => w >= 1260)) {
+    // oxlint-disable-next-line no-await-in-loop
+    await page.setViewportSize({ width, height: 800 });
+    // oxlint-disable-next-line no-await-in-loop
+    await expectOneRow(page);
+  }
+});
+
 test("1280×720 で Deck は1段に収まり、全部の操作にメニューから届く", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 720 });
   /* 保存データがある状態にして、条件つきの「前回を復元」「保存データを消す」も出す。 */

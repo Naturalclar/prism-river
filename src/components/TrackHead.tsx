@@ -1,6 +1,6 @@
 import type { CSSProperties } from "react";
 import { engine } from "../audio/instance";
-import { BUS_IDS, BUS_INFO, type TrackView } from "../audio/engine";
+import { BUS_COLOR, BUS_IDS, type Snapshot, type TrackView } from "../audio/engine";
 import { panLabel } from "../lib/time";
 import { semitoneLabel } from "../lib/stretch";
 
@@ -10,12 +10,14 @@ export function TrackHead({
   drumsOpen,
   rollOpen,
   stretchOpen,
+  busNames,
 }: {
   t: TrackView;
   fxOpen: boolean;
   drumsOpen: boolean;
   rollOpen: boolean;
   stretchOpen: boolean;
+  busNames: Snapshot["busNames"];
 }) {
   const semitones = t.stretch?.semitones ?? 0;
   return (
@@ -112,20 +114,22 @@ export function TrackHead({
         )}
       </div>
 
-      {/* グループバスの割り当て。もう一度押すと外れて Master 直結に戻る。 */}
+      {/* グループバスの割り当て。もう一度押すと外れて Master 直結に戻る。
+          名前はユーザーが付ける（#209）。ボタンは幅が狭いので長い名前は省略し、
+          全文は title と aria-label に出す。 */}
       <div className="bus-pick" role="group" aria-label={`${t.name} のバス`}>
         {BUS_IDS.map((b) => (
           <button
             key={b}
             className="bus-seg"
-            style={{ "--bc": BUS_INFO[b].color } as CSSProperties}
+            style={{ "--bc": BUS_COLOR[b] } as CSSProperties}
             aria-pressed={t.bus === b}
-            title={`${BUS_INFO[b].label}バス（${BUS_INFO[b].sister}）`}
-            aria-label={`${t.name} を${BUS_INFO[b].label}バスへ`}
+            title={busNames[b]}
+            aria-label={`${t.name} を「${busNames[b]}」へ`}
             data-testid={`bus-${b}`}
             onClick={() => engine.setBus(t.id, t.bus === b ? null : b)}
           >
-            {BUS_INFO[b].label}
+            <span>{busNames[b]}</span>
           </button>
         ))}
       </div>
