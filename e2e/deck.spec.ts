@@ -54,6 +54,13 @@ test("書き出し中でも 1280 / 1366 / 1440 で Deck の右端に余りが残
       return result;
     });
     console.log(`SLACK-PROBE ${width} ${spacer}`);
+    // oxlint-disable-next-line no-await-in-loop
+    if (width === 1280) console.log("SLACK-PROBE", JSON.stringify(await page.evaluate(() => {
+      const kids = [...document.querySelectorAll(".deck > *")].map((e) => `${e.className}:${e.getBoundingClientRect().width.toFixed(3)}`);
+      // oxlint-disable-next-line consistent-function-scoping
+      const m = (font: string, t: string) => { const s = document.createElement("span"); s.style.cssText = `position:absolute;white-space:nowrap;font:${font}`; s.textContent = t; document.body.append(s); const w = s.getBoundingClientRect().width; s.remove(); return `${font}|${t}=${w}`; };
+      return [kids, m('500 14px "IBM Plex Sans"', "書き出し中"), m('500 14px "IBM Plex Sans"', "Prism River FX"), m('500 14px "IBM Plex Sans"', "あいうえおかきくけこ"), m('500 14px "IBM Plex Sans"', "▾▾▾▾"), m('400 23px "IBM Plex Mono"', "00:03.00"), m('600 11px "IBM Plex Sans"', "バス 1"), m("13px sans-serif", "abc"), m("400 14px system-ui", "MASTER")];
+    })));
     expect(height, `${width}px の Deck の高さ`).toBeLessThan(80);
     expect(spacer, `${width}px の右端の余り`).toBeGreaterThanOrEqual(SLACK);
   }
