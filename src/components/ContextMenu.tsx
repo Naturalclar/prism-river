@@ -7,6 +7,7 @@ export type MenuAt = { x: number; y: number; id: string };
 
 /**
  * クリップ / トラックヘッダの右クリックメニュー（#78）。段1は 複製 / 名前を変更（#253）/ 削除。
+ * 上へ移動 / 下へ移動（#254）もここに置く。
  * テイクが2つ以上あるトラックでは、その下にテイクの一覧も出す（#165）——
  * クリップが短くてテイク表示が隠れていても、ここから切り替えられる。
  * 表示だけの状態なので React のローカル state（App）に置き、Engine には
@@ -17,6 +18,7 @@ export function ContextMenu({
   at,
   track,
   onRename,
+  move,
   onClose,
 }: {
   at: MenuAt;
@@ -24,6 +26,8 @@ export function ContextMenu({
   track: TrackView | undefined;
   /** 「名前を変更」（#253）。ヘッダの名前をその場の入力欄にする。 */
   onRename: (id: string) => void;
+  /** 上 / 下へ動かせるか（#254）。先頭の「上へ」・末尾の「下へ」は押せない。 */
+  move: { up: boolean; down: boolean };
   onClose: () => void;
 }) {
   const box = useRef<HTMLDivElement>(null);
@@ -89,6 +93,27 @@ export function ContextMenu({
         }}
       >
         名前を変更
+      </button>
+      {/* 並べ替え（#254）。ドラッグのつかみ所は細いので、同じ操作をここにも置く。 */}
+      <button
+        role="menuitem"
+        disabled={!move.up}
+        onClick={() => {
+          engine.nudgeTrack(at.id, -1);
+          onClose();
+        }}
+      >
+        上へ移動
+      </button>
+      <button
+        role="menuitem"
+        disabled={!move.down}
+        onClick={() => {
+          engine.nudgeTrack(at.id, 1);
+          onClose();
+        }}
+      >
+        下へ移動
       </button>
       <button
         role="menuitem"

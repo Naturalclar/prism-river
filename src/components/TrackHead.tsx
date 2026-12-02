@@ -5,6 +5,7 @@ import { panLabel } from "../lib/time";
 import { semitoneLabel } from "../lib/stretch";
 import { TrackMeter } from "./LevelMeter";
 import { TrackName } from "./TrackName";
+import { startTrackDrag } from "./trackDrag";
 
 export function TrackHead({
   t,
@@ -41,6 +42,17 @@ export function TrackHead({
         engine.select(t.selected ? null : t.id);
       }}
     >
+      {/* 並べ替えのつかみ所（#254）。左端の色の帯を上下にドラッグする。名前・ボタン・
+          スライダーより前に置き、重なる所では後ろの部品の当たり判定が勝つようにしてある。
+          ボタンにはしない: 幅 10px では 24px の判定が取れず、同じ操作はキーボード
+          （Alt+↑ / Alt+↓）と右クリックメニューにある。読み上げにも出さない。 */}
+      <div
+        className="head-grip"
+        data-testid="track-grip"
+        aria-hidden="true"
+        title="上下にドラッグで並べ替え（Alt+↑ / Alt+↓）"
+        onPointerDown={(e) => startTrackDrag(e, t.id)}
+      />
       {/* 名前は 1 行を幅いっぱいに使う（#161）。S / M / FX / 移調 と同じ行に置くと、
           移調ラベルが伸びるたびに名前が削られ「ドラム 1」でも切れていた。
           削除の ✕ だけはこの行の右端に残す——トグル群から離すと押し間違いも減る。 */}

@@ -458,6 +458,23 @@ input[type=range]::-moz-range-thumb{
 .head > *{flex:none}
 .head::before{content:""; position:absolute; left:0; top:0; bottom:0; width:3px; background:var(--tc)}
 .head-row{display:flex; align-items:center; gap:4px}
+/* 並べ替えのつかみ所（#254）。左の余白（padding 10px）ぶんの幅で、色の帯（::before の 3px）を
+   覆う縦いっぱい。名前・スライダーは 10px から始まるので重ならない。ボタン行とバス行の
+   左端のボタンは当たり判定（#158）が 1px だけ左へはみ出すが、DOM で後ろにあるボタンが勝つ。
+   touch-action:none はタッチの縦ドラッグをスクロールに取られないため。
+   つかめることは、カーソルと、乗せたときに帯が太ることで示す。 */
+.head-grip{position:absolute; left:0; top:0; bottom:0; width:10px; cursor:grab; touch-action:none}
+.head-grip:hover, .head[data-dragging] .head-grip{background:linear-gradient(90deg, var(--tc) 6px, transparent 6px)}
+.head[data-dragging]{opacity:.55}
+.head[data-dragging] .head-grip{cursor:grabbing}
+/* 挿入位置の線。行の上端（末尾の下だけ下端）に、行の内側へ 2px。外側へ出すと
+   1 本目の上では列の端で切れる。 */
+.head[data-drop]::after{
+  content:""; position:absolute; left:0; right:0; height:2px; z-index:1;
+  background:var(--accent); pointer-events:none;
+}
+.head[data-drop="before"]::after{top:0}
+.head[data-drop="after"]::after{bottom:0}
 .head-title{height:14px}
 .head-tools{height:20px; margin-bottom:4px}
 /* 名前はボタン（#236）。ボタンの既定（中央寄せ・余白）を外し、今までの名前と同じ見た目にする。
@@ -835,6 +852,10 @@ button.busname:hover, button.busname:focus-visible{text-decoration-style:solid; 
 .ctxmenu button{text-align:left; padding:6px 10px; border-radius:4px; font-size:12.5px}
 .ctxmenu button:hover{background:var(--accent-soft)}
 .ctxmenu button.danger:hover{background:var(--danger); color:var(--danger-ink)}
+/* 押せない項目（先頭での「上へ移動」など・#254）。消さずに残すのは、項目の位置が
+   トラックごとに変わると押し間違えるため。 */
+.ctxmenu button:disabled{color:var(--text-faint); cursor:default}
+.ctxmenu button:disabled:hover{background:transparent}
 .ctx-sep{height:1px; background:var(--line); margin:3px 0}
 
 /* メトロノームの音量（#213）。ボタンの右クリック / 長押しで開く。長押しの間に

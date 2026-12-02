@@ -37,6 +37,7 @@ import { MP3_KBPS } from "../lib/mp3";
 import { formatLoudness, overshootNote } from "../lib/loudness";
 import { nextNumber, normalizeTrackName, TRACK_NAME_MAX, trackNameIsCut } from "../lib/naming";
 import { computePeaks, type Peaks } from "../lib/peaks";
+import { moveItem } from "../lib/reorder";
 import {
   chosenPass,
   emptyTake,
@@ -907,6 +908,43 @@ export class Engine {
   /** Ctrl+D / Cmd+D から。選択が無ければ何もしない。 */
   duplicateSelected(): void {
     if (this.selectedId) this.duplicate(this.selectedId);
+  }
+
+  /**
+   * トラックを `toIndex` 番（移動後の配列での位置）へ並べ替える（#254）。動いたら true。
+   * 入れ替えるのは配列の順番だけで、ノードには触らない——ミックスは足し算なので
+   * 順番は音に関係せず、再生中でも繋ぎ直さないから途切れない。色もトラックに
+   * 付いたまま動く（順番で塗り直さない）。
+   *
+   * 締め方はループ区間（`setLoop`）と同じ: 保存には載せる（`ProjectMeta.tracks` の順番が
+   * そのまま並び）が、`touched()` にはしない。音が変わらないので、書き出し済みの
+   * レンダー結果は今のミックスのまま使える。
+   *
+   * ログには何も書かない。音量やパンと同じく「ログに書かない操作」なので、直前の
+   * 削除の「元に戻す」も終わらせない（消した後で残りを並べ替えても戻せる）。
+   * 録音先（`recLane`）・選択・開いているパネルは id で持っているので順番に依らない。
+   * 削除の取り消しが覚えているのは番号（`trash.index`）で、戻すときは並べ替えた後の
+   * 並びのその番号へ入る。
+   */
+  moveTrack(id: string, toIndex: number): boolean {
+    const from = this.tracks.findIndex((t) => t.id === id);
+    const next = moveItem(this.tracks, from, toIndex);
+    if (next === this.tracks) return false;
+    this.tracks = [...next];
+    this.emit();
+    this.notifyProjectChanged();
+    return true;
+  }
+
+  /** 1 つ上（-1）/ 下（+1）へ。端ではそれ以上動かない。右クリックメニューから。 */
+  nudgeTrack(id: string, by: -1 | 1): boolean {
+    const from = this.tracks.findIndex((t) => t.id === id);
+    return from >= 0 && this.moveTrack(id, from + by);
+  }
+
+  /** Alt+↑ / Alt+↓ から。選択が無ければ何もしない。 */
+  nudgeSelected(by: -1 | 1): boolean {
+    return this.selectedId !== null && this.nudgeTrack(this.selectedId, by);
   }
 
   /**
