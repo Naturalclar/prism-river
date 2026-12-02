@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { test as base, expect, type Page } from "@playwright/test";
+import { fontsReady, pinFonts } from "./fonts";
 
 export { makeTone } from "./fixture";
 export { expect };
@@ -11,14 +12,31 @@ export type { Page };
  * beforeEach / afterEach と同じ不変条件）。
  */
 export const test = base.extend({
+  /* Web フォント（Google Fonts）への要求は、e2e/fonts/ の同じフォントで返す（#205）。
+     外へ取りに行くとプロキシ等で応答が固まって goto がタイムアウトし、かといって遮断すると
+     端末ごとに違う代替フォントで描かれて、手元と CI で字幅が変わる。コンテキストに掛けるので、
+     spec が `context.newPage()` で開いた別タブにも効く。 */
+  context: async ({ context }, use) => {
+    await pinFonts(context);
+    await use(context);
+  },
   page: async ({ page }, use) => {
     const errors: string[] = [];
     page.on("pageerror", (e) => errors.push(e.message));
-    /* Web フォントの取得は環境（プロキシ等）によって応答が固まることがあり、
-       head の stylesheet が返らないと load / DOMContentLoaded ごと止まって
-       goto や reload がタイムアウトする。表示の検証はフォントに依存しないので、
-       e2e ではフォント取得を遮断して決定的にする。 */
-    await page.route(/https:\/\/fonts\.(googleapis|gstatic)\.com\/.*/, (r) => r.abort());
+    /* 開き直したページもフォントを読み終えてから返す。読み込み前に幅を測ると代替フォントの
+       字幅になるので、spec ごとに待たせるのではなく goto / reload そのものに待ちを足す。 */
+    const goto = page.goto.bind(page);
+    const reload = page.reload.bind(page);
+    page.goto = async (...args) => {
+      const res = await goto(...args);
+      await fontsReady(page);
+      return res;
+    };
+    page.reload = async (...args) => {
+      const res = await reload(...args);
+      await fontsReady(page);
+      return res;
+    };
     await page.goto("/");
     await use(page);
     expect(errors).toEqual([]);
