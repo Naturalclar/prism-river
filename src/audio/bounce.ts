@@ -61,7 +61,10 @@ export async function renderMix(
     }
     /* エフェクトはプレーンなデータからオフライン側のノードを組み直す。組み方は
        リアルタイムと同じ関数（#260）。素通しの要素（EQ 全バンド 0dB・コンプ OFF）は
-       挟まれず、A/B 比較の「FX なし」側は空の配列を渡して直結にする。 */
+       挟まれず、A/B 比較の「FX なし」側は空の配列を渡して直結にする。
+       #241 でフェーダーを FX の後ろへ移すときは、入力（g）・出力（p）に加えて、すぐ下の
+       Room の戻し先（p）も音量ノードへ移す。入力・出力だけ差し替えると Room が
+       フェーダーを通らなくなる（リアルタイム側は `Engine.wireFx` / `syncRoom`）。 */
     const bypass = preview?.bypass === t.id;
     const wire = insertFxChain(off, g, p, bypass ? [] : t.fx.chain);
     if (!bypass && t.fx.room > 0) connectRoom(off, wire.tail, p, t.fx.room);

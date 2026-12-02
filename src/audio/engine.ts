@@ -2973,6 +2973,8 @@ export class Engine {
     } else if (t.roomSend) {
       t.roomSend.gain.value = t.fx.room;
     } else {
+      /* 取り出し口は FX の配列の末尾、戻し先は pan。#241 で配列の出力を音量ノードに
+         変えるときは、戻し先も同じノードに揃える（`wireFx` の申し送りを参照）。 */
       t.roomSend = connectRoom(this.audio(), t.fxWire?.tail ?? t.gain, t.pan, t.fx.room);
     }
   }
@@ -2985,8 +2987,18 @@ export class Engine {
 
   /**
    * gain と pan の間に fx.chain を張る（張ってあれば張り直す）。組み方は
-   * 書き出しと同じ `insertFxChain`。#241 でフェーダーを FX の後ろへ移すときは、
-   * ここと `bounce.ts` の「入力ノード・出力ノード」を差し替える。
+   * 書き出しと同じ `insertFxChain`。
+   *
+   * #241（フェーダーを FX の後ろへ: `source → fade → FX の配列 → 音量 → pan`）への
+   * 申し送り。ここと `bounce.ts` の入力・出力ノードを差し替えるだけでは足りない:
+   * - **FX の入力にする常設ノードが要る。** 今の入力は常設の `t.gain`（音量）だが、
+   *   その前にあるのは再生のたびに作られるノード（`t.src` / `t.fade`）だけ。配列の
+   *   入口になる常設ノードを 1 つ足し、再生ごとのノードはそこへ繋ぐ
+   * - **Room の戻し先も移す。** `syncRoom` は配列の末尾から取って `t.pan` へ戻している。
+   *   出力を音量ノードに変えたら、Room の戻し先も音量ノードにしないと、Room だけが
+   *   フェーダーを通らなくなる（`bounce.ts` も同じ）
+   * - ミュート / ソロは `t.gain` を 0 にして実現している（`balance`）。`syncRoom` の
+   *   「音量 0 なら Room を外す」もそれに依っている
    */
   private wireFx(t: Track): void {
     t.fxWire?.disconnect();

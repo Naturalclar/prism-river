@@ -5,9 +5,9 @@ import {
   findFx,
   fxChainFromLegacy,
   fxIsFlat,
-  isFxChain,
   isLegacyFx,
   normalizeFxChain,
+  readFxChain,
   type FxItem,
 } from "./fx";
 
@@ -22,7 +22,7 @@ describe("defaultFxChain", () => {
     expect(chain.map((x) => x.type)).toEqual(["eq3", "comp"]);
     expect(chain.map((x) => x.on)).toEqual([true, false]);
     expect(fxIsFlat(chain[0])).toBe(true);
-    expect(isFxChain(chain)).toBe(true);
+    expect(readFxChain(chain)).toEqual(chain);
   });
 
   it("呼ぶたびに別の実体を返す（トラック同士で共有しない）", () => {
@@ -53,7 +53,7 @@ describe("fxChainFromLegacy", () => {
   });
 });
 
-describe("isLegacyFx / isFxChain", () => {
+describe("isLegacyFx", () => {
   it("古い形の欠け・型違いを弾く", () => {
     expect(isLegacyFx(legacy)).toBe(true);
     expect(isLegacyFx({ eq: { low: 0, mid: 0 }, comp: legacy.comp })).toBe(false);
@@ -62,18 +62,52 @@ describe("isLegacyFx / isFxChain", () => {
     expect(isLegacyFx(null)).toBe(false);
   });
 
-  it("配列でない・知らない種類・数でないパラメータ・空の id・重複した id を弾く", () => {
-    const [eq, comp] = defaultFxChain();
-    expect(isFxChain([])).toBe(true);
-    expect(isFxChain([comp, eq])).toBe(true);
-    expect(isFxChain({ 0: eq })).toBe(false);
-    expect(isFxChain([{ ...eq, type: "delay" }])).toBe(false);
-    expect(isFxChain([{ ...eq, params: { low: 0, mid: "0", high: 0 } }])).toBe(false);
-    expect(isFxChain([{ ...comp, params: { threshold: -24, ratio: 4, attack: 0.003, release: Number.NaN } }])).toBe(false);
-    expect(isFxChain([{ ...eq, id: "" }])).toBe(false);
-    expect(isFxChain([eq, { ...comp, id: eq.id }])).toBe(false);
-    /* eq3 の id に comp のパラメータ、のような取り違えも弾く。 */
-    expect(isFxChain([{ ...eq, params: comp.params }])).toBe(false);
+});
+
+describe("readFxChain", () => {
+  const [eq, comp] = defaultFxChain();
+
+  it("正しい配列はそのままの値で読める（並びも保つ）。空の配列も正当", () => {
+    expect(readFxChain([])).toEqual([]);
+    expect(readFxChain([comp, eq])).toEqual([comp, eq]);
+  });
+
+  it("配列でない・知らない種類・数でないパラメータ・空の id・重複した id は読まない", () => {
+    expect(readFxChain({ 0: eq })).toBeNull();
+    expect(readFxChain([{ ...eq, type: "delay" }])).toBeNull();
+    /* プロトタイプにある名前を種類として通さない。 */
+    expect(readFxChain([{ ...eq, type: "toString" }])).toBeNull();
+    expect(readFxChain([{ ...eq, params: { low: 0, mid: "0", high: 0 } }])).toBeNull();
+    expect(readFxChain([{ ...comp, params: { ...comp.params, release: Number.NaN } }])).toBeNull();
+    expect(readFxChain([{ ...comp, params: { ...comp.params, ratio: null } }])).toBeNull();
+    expect(readFxChain([{ ...eq, id: "" }])).toBeNull();
+    expect(readFxChain([{ ...eq, on: 1 }])).toBeNull();
+    expect(readFxChain([{ ...eq, params: undefined }])).toBeNull();
+    expect(readFxChain([eq, { ...comp, id: eq.id }])).toBeNull();
+  });
+
+  /* 既にある種類にパラメータを足した版（例: コンプに knee）が、足す前の保存を
+     読めること。全キーを要求すると、足しただけで前の保存がプロジェクトごと読めなくなる。 */
+  it("欠けたパラメータは既定値で補って読む", () => {
+    const partial = [
+      { id: "c", type: "comp", on: true, params: { threshold: -40, ratio: 8 } },
+      { id: "e", type: "eq3", on: true, params: {} },
+    ];
+    expect(readFxChain(partial)).toEqual([
+      { id: "c", type: "comp", on: true, params: { threshold: -40, ratio: 8, attack: 0.003, release: 0.25 } },
+      { id: "e", type: "eq3", on: true, params: { low: 0, mid: 0, high: 0 } },
+    ]);
+  });
+
+  it("知らないパラメータは落とす（別の種類のパラメータが紛れていても、その種類の形に揃う）", () => {
+    const read = readFxChain([{ ...eq, params: { ...eq.params, low: -3, q: 2, ...comp.params } }]);
+    expect(read).toEqual([{ ...eq, params: { low: -3, mid: 0, high: 0 } }]);
+  });
+
+  it("読んだ結果は元のオブジェクトを共有しない", () => {
+    const read = readFxChain([eq]);
+    expect(read?.[0]).not.toBe(eq);
+    expect(read?.[0].params).not.toBe(eq.params);
   });
 });
 

@@ -12,7 +12,7 @@
  */
 
 import { isTimeDisplay, type TimeDisplay } from "./bars";
-import { defaultFxChain, fxChainFromLegacy, isFxChain, isLegacyFx, type FxItem } from "./fx";
+import { defaultFxChain, fxChainFromLegacy, isLegacyFx, readFxChain, type FxItem } from "./fx";
 import { normalizeBpm } from "./grid";
 import { DEFAULT_METRONOME_VOL, normalizeMetronomeVol } from "./metronome";
 
@@ -208,7 +208,11 @@ function readFxMeta(v: unknown): FxMeta | null {
   const f = v as { room?: unknown; chain?: unknown };
   if (f.room !== undefined && !num(f.room)) return null;
   const room = f.room === undefined ? {} : { room: f.room };
-  if (f.chain !== undefined) return isFxChain(f.chain) ? { ...room, chain: f.chain } : null;
+  if (f.chain !== undefined) {
+    /* 欠けたパラメータは既定値で補われ、知らない種類は null になる（方針は lib/fx.ts）。 */
+    const chain = readFxChain(f.chain);
+    return chain ? { ...room, chain } : null;
+  }
   return isLegacyFx(v) ? { ...room, chain: fxChainFromLegacy(v) } : null;
 }
 

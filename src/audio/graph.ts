@@ -68,6 +68,8 @@ export function connectRoom(ctx: BaseAudioContext, from: AudioNode, to: AudioNod
  * 済ませてあり、繋ぎ替えで触るのは外側（前後の要素との間）だけ。
  */
 export type FxUnit = {
+  /** どの種類のノードか。同じ id でも種類が違えば使い回さない（`insertFxChain`）。 */
+  type: FxItem["type"];
   input: AudioNode;
   output: AudioNode;
   /** データの値をノードへ写す。値を書くだけで、繋ぎ直さない（再生中でも途切れない）。 */
@@ -75,37 +77,48 @@ export type FxUnit = {
 };
 
 export function makeFxUnit(ctx: BaseAudioContext, item: FxItem): FxUnit {
-  if (item.type === "eq3") {
-    const low = makeBiquad(ctx, "lowshelf", EQ_LOW_HZ, item.params.low);
-    const mid = makeBiquad(ctx, "peaking", EQ_MID_HZ, item.params.mid);
-    const high = makeBiquad(ctx, "highshelf", EQ_HIGH_HZ, item.params.high);
-    low.connect(mid);
-    mid.connect(high);
-    return {
-      input: low,
-      output: high,
-      set(x) {
-        if (x.type !== "eq3") return;
-        low.gain.value = x.params.low;
-        mid.gain.value = x.params.mid;
-        high.gain.value = x.params.high;
-      },
-    };
+  switch (item.type) {
+    case "eq3": {
+      const low = makeBiquad(ctx, "lowshelf", EQ_LOW_HZ, item.params.low);
+      const mid = makeBiquad(ctx, "peaking", EQ_MID_HZ, item.params.mid);
+      const high = makeBiquad(ctx, "highshelf", EQ_HIGH_HZ, item.params.high);
+      low.connect(mid);
+      mid.connect(high);
+      return {
+        type: "eq3",
+        input: low,
+        output: high,
+        set(x) {
+          if (x.type !== "eq3") return;
+          low.gain.value = x.params.low;
+          mid.gain.value = x.params.mid;
+          high.gain.value = x.params.high;
+        },
+      };
+    }
+    case "comp": {
+      const c = ctx.createDynamicsCompressor();
+      const unit: FxUnit = {
+        type: "comp",
+        input: c,
+        output: c,
+        set(x) {
+          if (x.type !== "comp") return;
+          c.threshold.value = x.params.threshold;
+          c.ratio.value = x.params.ratio;
+          c.attack.value = x.params.attack;
+          c.release.value = x.params.release;
+        },
+      };
+      unit.set(item);
+      return unit;
+    }
+    default: {
+      /* 種類を足して、ここを書き忘れると型エラーになる（別の種類のノードが黙って鳴らないように）。 */
+      const unknown: never = item;
+      throw new Error(`未対応のエフェクト: ${JSON.stringify(unknown)}`);
+    }
   }
-  const c = ctx.createDynamicsCompressor();
-  const unit: FxUnit = {
-    input: c,
-    output: c,
-    set(x) {
-      if (x.type !== "comp") return;
-      c.threshold.value = x.params.threshold;
-      c.ratio.value = x.params.ratio;
-      c.attack.value = x.params.attack;
-      c.release.value = x.params.release;
-    },
-  };
-  unit.set(item);
-  return unit;
 }
 
 /** `insertFxChain` が張った配線。`tail` は `output` の直前のノード（Room の取り出し口）。 */
@@ -125,7 +138,10 @@ export type FxWiring = {
  * `input → output` を直に繋ぐ。
  *
  * - `units`: 「要素の id → ノード」の対応。渡すと、あるものは使い回し、無いものは
- *   作って入れ、配列から消えた id は捨てる。リアルタイム側が持ち続けて、
+ *   作って入れ、配列から消えた id は捨てる。**id が同じでも種類が違えば作り直す**
+ *   （読み込んだ配列の id が、いま持っているノードの id とたまたま重なることがある。
+ *   使い回すと画面と書き出しはコンプなのに再生だけ EQ、のようにずれる）。
+ *   リアルタイム側が持ち続けて、
  *   パラメータは `units.get(id).set(item)` で直に動かす。繋ぎ直しが要るのは
  *   ON / OFF・追加・削除・並べ替えのときだけ
  * - `keepFlat`: 素通しの設定（EQ の全バンド 0dB）も挟んだままにする。リアルタイム側は
@@ -148,7 +164,7 @@ export function insertFxChain(
   for (const item of chain) {
     if (!item.on || (!opts.keepFlat && fxIsFlat(item))) continue;
     let unit = units.get(item.id);
-    if (unit) {
+    if (unit && unit.type === item.type) {
       unit.set(item);
     } else {
       unit = makeFxUnit(ctx, item);

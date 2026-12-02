@@ -123,11 +123,27 @@ describe("decodeMeta", () => {
     expect(decodeMeta(encodeMeta(m))).toEqual(m);
   });
 
-  it("配列の要素が壊れていたら null（知らない種類・欠けたパラメータ・id の重複）", () => {
+  /* パラメータを足した版が、足す前の保存をプロジェクトごと読めなくならないこと。 */
+  it("パラメータが欠けた要素は、既定値で補って読める（知らないパラメータは落ちる）", () => {
+    const chain = [
+      { id: "eq3", type: "eq3", on: true, params: { low: -6 } },
+      { id: "comp", type: "comp", on: true, params: { threshold: -30, knee: 12 } },
+    ];
+    const decoded = decodeMeta(JSON.stringify({ ...meta, tracks: [{ ...track, fx: { room: 0.1, chain } }] }));
+    expect(decoded?.tracks[0].fx).toEqual({
+      room: 0.1,
+      chain: [
+        { id: "eq3", type: "eq3", on: true, params: { low: -6, mid: 0, high: 0 } },
+        { id: "comp", type: "comp", on: true, params: { threshold: -30, ratio: 4, attack: 0.003, release: 0.25 } },
+      ],
+    });
+  });
+
+  it("配列の要素が壊れていたら null（知らない種類・数でないパラメータ・id の重複）", () => {
     const [eq, comp] = track.fx.chain;
     const bad = (chain: unknown) => decodeMeta(JSON.stringify({ ...meta, tracks: [{ ...track, fx: { chain } }] }));
     expect(bad([{ ...eq, type: "phaser" }])).toBeNull();
-    expect(bad([{ ...eq, params: { low: 0, mid: 0 } }])).toBeNull();
+    expect(bad([{ ...eq, params: { low: 0, mid: "0", high: 0 } }])).toBeNull();
     expect(bad([eq, { ...comp, id: eq.id }])).toBeNull();
     expect(bad([{ ...comp, on: "yes" }])).toBeNull();
     expect(bad({})).toBeNull();
