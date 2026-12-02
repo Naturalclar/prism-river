@@ -917,6 +917,10 @@ export class Engine {
     /* ストレッチの世代は detach で消えるので先に控える（戻すときに進める）。 */
     const stretchGen = this.stretchGen.get(id) ?? 0;
     this.detach(t);
+    /* テンポの作り直し（#214）を待っていたトラックは、消えると自分の番が見送られ、
+       番の終わりの組み直しも走らない。先に載った他のトラックがこの 1 本を待って
+       いたなら、ここで組み直す。 */
+    this.rebuildAfterRetime(t);
     /* 2回目の削除は1件目を置き換える。汎用の多段アンドゥはこの範囲外（#159）。 */
     const message = `${t.name} を削除しました。`;
     this.trash = { kind: "track", track: t, index, stretchGen, message, label: t.name };
@@ -1757,7 +1761,12 @@ export class Engine {
     /* 成功しても失敗しても、番が終わったら再生の組み直しを見る（`rebuildAfterRetime`）。 */
     const settle = (t: Track, render: Promise<void>) => render.finally(() => this.rebuildAfterRetime(t));
     for (const t of this.tracks) {
-      if (t.patternBpm === null || t.patternBpm === this.bpm) continue;
+      if (t.patternBpm === null) continue;
+      /* 今の音がこのテンポで作られていても、レンダーが走っている・待っている間は
+         積む。120 → 60 のレンダー中に 120 へ戻すと、`patternBpm` はまだ 120 なので
+         「合っている」ように見えるが、その後で 60 の結果が載ってしまう。次の番で
+         本当に合っていれば、レンダーは何もせずに終わる（`renderDrumsInto` の頭）。 */
+      if (t.patternBpm === this.bpm && !this.patternEdits.has(t)) continue;
       if (t.drums) {
         this.schedulePatternChanges(t, this.pendingDrumChanges, () => t.drums, this.retime<DrumPattern>, (p, edited) => settle(t, this.renderDrumsInto(t, p, edited)));
         n++;

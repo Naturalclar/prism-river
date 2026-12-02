@@ -390,3 +390,75 @@ test("再生中にテンポを変えると、新しい長さの音で 1 回だ�
   expect(after[0].when).toBeCloseTo(after[1].when, 6);
   expect(after[0].offset).toBeCloseTo(after[1].offset, 6);
 });
+
+/* レビュー指摘: 作り直しのレンダー中に元のテンポへ戻すと、「今の音は合っている」と
+   見て何も積まず、その後で古いテンポの結果が載ったままになっていた。 */
+test("テンポを ↓ してすぐ ↑ で戻しても、ドラムも打ち込みもプロジェクトのテンポで終わる（#214）", async ({ page }) => {
+  await menu(page, "追加", "ドラムを追加");
+  await menu(page, "追加", "打ち込みを追加");
+  await setTempo(page, 60);
+  const widths = () =>
+    page.getByTestId("clip").evaluateAll((els) => els.map((el) => Math.round(el.getBoundingClientRect().width)));
+  /* 60BPM: ドラム 2小節＝8 秒、打ち込み 1小節＝4 秒。 */
+  await expect.poll(widths, { timeout: 10_000 }).toEqual([560, 280]);
+
+  await stallRenders(page, 700);
+  await page.getByTestId("bpm").focus();
+  await page.keyboard.press("ArrowDown");
+  await expect(page.getByTestId("bpm")).toHaveValue("59");
+  /* 59 のレンダーが走り始めてから戻す。 */
+  await page.waitForTimeout(150);
+  await page.keyboard.press("ArrowUp");
+  await expect(page.getByTestId("bpm")).toHaveValue("60");
+
+  /* 59 の結果がいったん載っても、最後は 60 の長さに戻る。 */
+  await page.waitForTimeout(2500);
+  await stallRenders(page, 0);
+  await expect.poll(widths, { timeout: 10_000 }).toEqual([560, 280]);
+  await expect(page.locator(".clock i")).toContainText("00:08.00");
+  await page.waitForTimeout(800);
+  expect(await widths()).toEqual([560, 280]);
+});
+
+test("作り直しを待っているトラックを消しても、再生中の他のトラックは新しい音で鳴らし直す（#214）", async ({ page }) => {
+  await page.addInitScript(() => {
+    const starts: { duration: number }[] = [];
+    Object.assign(window, { liveStarts: starts });
+    const start = AudioBufferSourceNode.prototype.start;
+    AudioBufferSourceNode.prototype.start = function (...args) {
+      if (this.context instanceof AudioContext && this.buffer) starts.push({ duration: this.buffer.duration });
+      return start.apply(this, args);
+    };
+  });
+  await page.reload();
+  const liveStarts = () =>
+    page.evaluate(() => (window as Window & { liveStarts?: { duration: number }[] }).liveStarts ?? []);
+
+  await page.setViewportSize({ width: 1280, height: 1100 });
+  await menu(page, "追加", "ドラムを追加");
+  await menu(page, "追加", "打ち込みを追加");
+  /* 途中で再生が終わらないよう、先に遅くして曲を伸ばしておく（ドラム 8 秒）。 */
+  await setTempo(page, 60);
+  await expect(page.locator(".clock i")).toContainText("00:08.00", { timeout: 10_000 });
+  await page.keyboard.press("Space");
+  await expect.poll(async () => (await liveStarts()).length).toBeGreaterThan(1);
+
+  /* 打ち込みは、長くかかる格子の編集（3 秒）のレンダー中にしておく。その後ろに
+     積まれるテンポの作り直しは、自分の番が来る前に消されることになる。 */
+  await stallRenders(page, 3000);
+  await page.getByTestId("roll-60-0").click();
+  await stallRenders(page, 200);
+  await setTempo(page, 40);
+  /* ドラムは先に載る（12 秒＝840px）。組み直しは打ち込みを待って見送られている。 */
+  await expect
+    .poll(async () => Math.round((await page.getByTestId("clip").first().boundingBox())?.width ?? 0), { timeout: 2000 })
+    .toBe(840);
+  expect((await liveStarts()).at(-1)?.duration.toFixed(2)).not.toBe("12.00");
+  await page.getByRole("button", { name: "打ち込み 1 を削除", exact: true }).click();
+  await expect(page.getByTestId("track-head")).toHaveCount(1);
+
+  /* 残ったドラムが、12 秒の新しい音で鳴らし直されている。 */
+  await expect
+    .poll(async () => (await liveStarts()).at(-1)?.duration.toFixed(2), { timeout: 10_000 })
+    .toBe("12.00");
+});
