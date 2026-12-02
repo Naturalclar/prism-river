@@ -12,11 +12,16 @@
  *
  * ブラウザは Playwright のもの（E2E で既に入っている）。別の Chromium を
  * 使うなら CHROMIUM_PATH で指す。
+ *
+ * フォントは E2E と同じく、Google Fonts への要求を e2e/fonts/ のファイルで返す（#205）。
+ * 外へ取りに行くとプロキシの奥で応答が固まりうるうえ、取れなければ端末の代替フォントで
+ * 撮れてしまう。e2e/fonts.ts は Node（22.18 以降）の型除去でそのまま読む。
  */
 import { chromium } from "@playwright/test";
 import { mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { fontsReady, pinFonts } from "../../e2e/fonts.ts";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(HERE, "..", "..");
@@ -32,9 +37,17 @@ const browser = await chromium.launch({
 });
 try {
   const page = await browser.newPage({ viewport: { width: WIDTH, height: HEIGHT } });
+  await pinFonts(page);
   await page.goto(pathToFileURL(join(HERE, "template.html")).href);
   /* Web フォントが乗る前に撮ると、字面が別物になる。 */
-  await page.evaluate(() => document.fonts.ready);
+  await fontsReady(page);
+  /* 固定したフォントで撮れていること。取れていなければ代替フォントの絵をコミットしてしまう。 */
+  const ok = await page.evaluate(() =>
+    ["IBM Plex Sans", "IBM Plex Sans Condensed", "IBM Plex Mono", "Noto Sans JP"].every((family) =>
+      [...document.fonts].some((f) => f.family.replace(/"/g, "") === family && f.status === "loaded"),
+    ),
+  );
+  if (!ok) throw new Error("e2e/fonts/ のフォントを読み込めませんでした");
   mkdirSync(dirname(OUT), { recursive: true });
   await page.screenshot({ path: OUT });
   console.log(`wrote ${OUT} (${WIDTH}x${HEIGHT})`);

@@ -19,16 +19,44 @@ const ALL: Record<"追加" | "書き出し" | "プロジェクト", (string | Re
   ],
 };
 
-/**
- * Deck が1段に収まっていること（2段に折り返すと 100px を超える）。
- * 右端の余り（.spacer の幅）の下限も見たかったが、E2E は Web フォントを遮断していて
- * 余りはフォールバックのフォント次第（手元で 1280 が 65px、CI では 26px、本番の IBM
- * Plex では 42px）なので、環境をまたいで決まった下限を置けない。高さだけを見る。
- */
+/** Deck が1段に収まっていること（2段に折り返すと 100px を超える）。 */
 async function expectOneRow(page: Page) {
   const height = await page.locator(".deck").evaluate((e) => e.getBoundingClientRect().height);
   expect(height).toBeLessThan(80);
 }
+
+/*
+ * 右端の余り（.spacer の幅）の下限（#205）。#195 では E2E が代替フォントで描いていて、余りが
+ * 手元と CI で 40px 近く違ったため下限を置けなかった。今は E2E のフォントを e2e/fonts/ に固定
+ * したので、余りは手元でも CI でも同じ値になる（書き出し中で 1280: 115px / 1366: 104px /
+ * 1440: 114px）。高さだけだと「あと数 px で折り返す」状態を素通りするので、余りで守る。
+ * 下限の 24px は、テストの字形（Noto Sans JP・Symbols 2）と本番の端末のフォント（Mac の
+ * Hiragino など）の差の分の、2文字ぶんほどの逃げ。
+ */
+const SLACK = 24;
+test("書き出し中でも 1280 / 1366 / 1440 で Deck の右端に余りが残る", async ({ page }) => {
+  await load(page, [makeTone("deck7.wav", 440, 1)]);
+  for (const width of [1280, 1366, 1440]) {
+    // oxlint-disable-next-line no-await-in-loop
+    await page.setViewportSize({ width, height: 800 });
+    /* 書き出し中はメニューのボタンが「書き出し」→「書き出し中」に1文字伸びる。本物の書き出しは
+       すぐ終わって測る間がないので、文言だけ差し替えて同じ評価の中で測り、すぐ戻す。 */
+    // oxlint-disable-next-line no-await-in-loop
+    const [spacer, height] = await page.getByTestId("menu-export").evaluate((button) => {
+      const label = button.firstChild as Text;
+      const before = label.data;
+      label.data = "書き出し中";
+      const result = [
+        document.querySelector(".deck > .spacer")!.getBoundingClientRect().width,
+        document.querySelector(".deck")!.getBoundingClientRect().height,
+      ];
+      label.data = before;
+      return result;
+    });
+    expect(height, `${width}px の Deck の高さ`).toBeLessThan(80);
+    expect(spacer, `${width}px の右端の余り`).toBeGreaterThanOrEqual(SLACK);
+  }
+});
 
 test("1366×768 でもアプリ名を出したまま1段に収まる", async ({ page }) => {
   await page.setViewportSize({ width: 1366, height: 768 });

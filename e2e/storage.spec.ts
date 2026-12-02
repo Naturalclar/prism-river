@@ -311,7 +311,7 @@ test("別タブが音声を入れ替えた後の自動保存でも、設定と�
   await waitAutoSaved(page);
   const other = await context.newPage();
   try {
-    await other.route(/https:\/\/fonts\.(googleapis|gstatic)\.com\/.*/, r => r.abort());
+    /* フォントの横取りはコンテキストに掛けてある（helpers.ts・#205）ので、別タブにも効く。 */
     await other.goto("/");
     await expect(other.getByTestId("track-head")).toHaveCount(2);
     await other.getByRole("button", { name: "left を削除", exact: true }).click();
