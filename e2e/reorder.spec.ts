@@ -426,7 +426,9 @@ test("トラックを削除 → 別のトラックを並べ替え → 「元に�
   for (let i = 44 + 44100 * 2; i < 44 + 44100 * 6; i += 2) peak = Math.max(peak, Math.abs(v.getInt16(i, true)));
   expect(peak).toBeGreaterThan(1000);
 
-  /* 戻したあとも並べ替えられ、その順で保存される。 */
+  /* 戻したあとも並べ替えられ、その順で保存される。書き出しのあとフォーカスは Deck の
+     メニューボタンに戻っている（そこでは矢印はメニューのもの）ので、トラックへ移してから押す。 */
+  await heads(page).nth(1).locator(".head-name").focus();
   await page.keyboard.press("Alt+ArrowDown");
   await expect.poll(() => names(page)).toEqual(["delD", "delC", "delB", "delA"]);
   await expect
