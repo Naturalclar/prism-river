@@ -200,6 +200,10 @@ export type Snapshot = {
   duration: number;
   /** プロジェクトのテンポ（BPM・#210）。正本は Engine で、ここは表示用の写し。 */
   bpm: number;
+  /** メトロノーム（#213）が ON か。端末の設定で、プロジェクトには載らない。 */
+  metronome: boolean;
+  /** メトロノームだけの音量（0〜1）。 */
+  metronomeVol: number;
   /** ルーラーと時計の表示（小節・拍 / 時間・#211）。 */
   timeDisplay: TimeDisplay;
   /** 拍の格子へのスナップ（#212）が ON か。端末の設定で、プロジェクトには保存しない。 */
@@ -239,6 +243,11 @@ export type Snapshot = {
   /** WAV / webm / MP3 のどれかが走っている。書き出しは同時に1つだけ（#51）。 */
   exporting: boolean;
   recording: boolean;
+  /**
+   * テンポを変えられない間（#215）。マイク録音中と、止めてからテイクが載るまで。
+   * テンポの欄と TAP を押せなくする（理由は `Engine.setBpm`）。
+   */
+  tempoLocked: boolean;
   openingMic: boolean;
   /**
    * 仮クリップの番号（録音の通し番号と、その中の周）。次の録音や、サイクル

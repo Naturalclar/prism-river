@@ -5,6 +5,7 @@ import { BusName } from "./BusName";
 import { Clock } from "./Clock";
 import { DeckMenu } from "./DeckMenu";
 import { Meters } from "./Meters";
+import { MetronomeKey } from "./MetronomeKey";
 
 const PLAY = "M3 2l11 6-11 6z";
 const PAUSE = "M3 2h4v12H3zM9 2h4v12H9z";
@@ -81,6 +82,8 @@ export function Deck({
             <path d="M4 4h7v2l3-3-3-3v2H2v5h2V4zm8 8H5v-2l-3 3 3 3v-2h9V9h-2v3z" />
           </svg>
         </button>
+        {/* トラックが無くても押せる: 最初の 1 本を録るときにこそ要る（#213）。 */}
+        <MetronomeKey on={snap.metronome} vol={snap.metronomeVol} />
         <button
           className={`key${snap.recording ? " rec" : ""}`}
           title={
@@ -124,7 +127,7 @@ export function Deck({
         </button>
       </div>
 
-      <Clock bpm={snap.bpm} display={snap.timeDisplay} />
+      <Clock bpm={snap.bpm} display={snap.timeDisplay} tempoLocked={snap.tempoLocked} />
 
       <div className="pot">
         <label htmlFor="mVol">Master</label>

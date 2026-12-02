@@ -4,7 +4,7 @@ import { Tapper, type TapTarget } from "./tapper";
 /** Engine の代わり。渡された BPM を覚えるだけ。 */
 function fakeEngine() {
   const listeners = new Set<() => void>();
-  const state = { projectGen: 0 };
+  const state = { projectGen: 0, tempoLocked: false };
   const set: number[] = [];
   const target: TapTarget = {
     getSnapshot: () => state,
@@ -20,6 +20,11 @@ function fakeEngine() {
     /** 新規プロジェクト / 読み込みで入れ替わった。 */
     swapProject() {
       state.projectGen++;
+      for (const fn of listeners) fn();
+    },
+    /** 録音が始まった / テイクが載った。 */
+    lock(on: boolean) {
+      state.tempoLocked = on;
       for (const fn of listeners) fn();
     },
   };
@@ -116,5 +121,30 @@ describe("Tapper", () => {
     expect(seen).toEqual([120, null]);
     vi.advanceTimersByTime(5000);
     expect(e.set).toEqual([]);
+  });
+
+  it("録音中（テンポを変えられない間）は叩いても数えず、途中で始まったら見込みを捨てる（#215）", () => {
+    const e = fakeEngine();
+    const t = new Tapper(e.target);
+    e.lock(true);
+    tapEvery(t, 1000, 500, 6);
+    expect(t.getEstimate()).toBeNull();
+    vi.advanceTimersByTime(5000);
+    expect(e.set).toEqual([]);
+
+    /* 叩いている途中で録音が始まった。 */
+    e.lock(false);
+    tapEvery(t, 20_000, 500, 4);
+    expect(t.getEstimate()).toBe(120);
+    e.lock(true);
+    expect(t.getEstimate()).toBeNull();
+    vi.advanceTimersByTime(5000);
+    expect(e.set).toEqual([]);
+
+    /* 終われば、また叩ける。 */
+    e.lock(false);
+    tapEvery(t, 40_000, 500, 4);
+    vi.advanceTimersByTime(2000);
+    expect(e.set).toEqual([120]);
   });
 });

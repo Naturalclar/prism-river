@@ -121,6 +121,9 @@ button{font:inherit; color:inherit; background:none; border:none; cursor:pointer
   text-align:right; cursor:ns-resize; appearance:textfield; -moz-appearance:textfield;
 }
 .tempo input:focus{cursor:text}
+/* 録音中は変えられない（#215）。他の押せないボタンと同じ薄さ。 */
+.tempo input:disabled,.tap:disabled{opacity:.38; cursor:not-allowed}
+.tap:disabled:hover{border-color:var(--line-strong)}
 .tempo input::-webkit-inner-spin-button,.tempo input::-webkit-outer-spin-button{appearance:none; margin:0}
 .tempo span{color:var(--text-faint); font-size:11px; line-height:12px; letter-spacing:.08em}
 /* 叩いている途中の見込み（#217）。まだプロジェクトに入っていない値だと分かるように。 */
@@ -236,6 +239,13 @@ input[type=range]::-moz-range-thumb{
   #zoom{width:52px}
   /* バス名の前の丸（#156）の 9px×3 ぶんも、ここで取り返す。 */
   .buspot input[type=range]{width:32px}
+}
+/* メトロノームのボタン（#213）で増えた 40px を、1 段に収めるのがぎりぎりの幅でだけ、
+   トランスポートのボタン 6 つの幅と間隔で取り返す（6px×6 ＋ 1px×5）。当たり判定は
+   28×34px で 24px 以上のまま。1260 未満はどのみち折り返すので元の幅。 */
+@media (min-width:1260px) and (max-width:1599px){
+  .key{width:28px}
+  .keys{gap:5px}
 }
 @media (max-width:1259px){
   #mVol{width:88px}
@@ -720,6 +730,14 @@ button.busname:hover, button.busname:focus-visible{text-decoration-style:solid; 
 .ctxmenu button:hover{background:var(--accent-soft)}
 .ctxmenu button.danger:hover{background:var(--danger); color:var(--danger-ink)}
 .ctx-sep{height:1px; background:var(--line); margin:3px 0}
+
+/* メトロノームの音量（#213）。ボタンの右クリック / 長押しで開く。長押しの間に
+   文字選択や iOS の吹き出しが出ないようにする。 */
+.metro-wrap{display:flex}
+.metro-wrap .key{-webkit-touch-callout:none; user-select:none}
+.key svg.metro-icon{fill:none; stroke:currentColor; stroke-width:1.5; stroke-linecap:round; stroke-linejoin:round}
+.metro-menu button{display:flex; align-items:center; gap:6px; min-height:28px; white-space:nowrap}
+.metro-menu button[aria-checked=true]{font-weight:600}
 
 /* Deck のプルダウン（#160）。見た目は右クリックメニューと同じ .ctxmenu を使う。 */
 .deck-menu-btn{white-space:nowrap}

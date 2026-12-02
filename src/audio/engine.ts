@@ -39,6 +39,8 @@ import {
 import { DEFAULT_TIME_DISPLAY, isTimeDisplay, meterOf, snapGridSec, type TimeDisplay } from "../lib/bars";
 import { DEFAULT_BPM, normalizeBpm } from "../lib/grid";
 import { beatMover, type BeatMemo } from "../lib/beatpos";
+import { normalizeMetronomeVol } from "../lib/metronome";
+import { Metronome, type ClickClock } from "./metronome";
 import { clampLoop, loopEnd, loopStart, makeLoop, type LoopRange } from "../lib/loop";
 import { gridReachSec, gridTargetsNear, SNAP_PX, snapEdge, snapMove } from "../lib/snap";
 import { isProjectFileName, packProject, PROJECT_FILE_NAME, unpackProject } from "../lib/projectfile";
@@ -54,7 +56,11 @@ import {
   defaultBusNames,
   gridSnapOn,
   setGridSnapOn,
+  metronomeOn,
+  metronomeVol,
   normalizeBusName,
+  setMetronomeOn,
+  setMetronomeVol,
   takeBlobRanges,
   type BusId,
   type BusNames,
@@ -180,6 +186,10 @@ type Trash = {
     }
 );
 
+/** 2 つのループ区間が同じ値か（どちらも無い、も同じ）。 */
+const sameLoop = (a: LoopRange | null, b: LoopRange | null): boolean =>
+  a === b || (a !== null && b !== null && a.start === b.start && a.end === b.end);
+
 /**
  * テイクのバッファを差し替える（ストレッチの掛け直し・解除）。
  *
@@ -298,6 +308,27 @@ export class Engine {
    * 保存はしない——読み込み直した後は、その時点の位置が新しい元の値になる。
    */
   private beatMemo: BeatMemo | null = null;
+  /**
+   * テンポの変更で切り詰められたループ区間の、切り詰める前の値（#215）。
+   *
+   * 音声は伸びないので、遅くすると区間が曲の終わりより先に出て、`touched()` が
+   * 全長で切り詰める（収まらなければ区間ごと消える）。切り詰めた値だけを次の変更で
+   * 動かすと、↓↑ のたびに区間が縮み、消えた区間は戻らない。`want` に切り詰める前の
+   * 区間（`bpm` のときの秒）を、`got` に切り詰めた結果を控えておき、次のテンポ変更の
+   * ときに区間がまだ `got` のままなら、`want` のほうを動かして切り詰め直す。
+   *
+   * ユーザーが区間を引き直す・解除する、新規・読み込みで捨てる。別の理由（トラックの
+   * 削除など）で区間が変わっていれば `got` と合わないので使われない。保存はしない。
+   * `beatMemo` には混ぜない——あちらは値で引くので、切り詰めた端（＝全長）と同じ値の
+   * 無関係な位置まで巻き込む。
+   */
+  private loopWanted: { want: LoopRange; got: LoopRange | null; bpm: number } | null = null;
+  /* メトロノーム（#213）。ON / OFF と音量は端末の設定で、プロジェクトには載せない
+     （`lib/store.ts` の metronomeOn のコメント）。新規プロジェクトでも戻さない。 */
+  private metroOn = metronomeOn();
+  private metroVol = metronomeVol();
+  private metro = new Metronome(() => this.clickClock(), this.metroVol);
+  private metroQueued = false;
   /** ルーラーと時計を小節・拍で出すか、分・秒で出すか（#211）。2 つで共通の 1 つの設定。 */
   private timeDisplay: TimeDisplay = DEFAULT_TIME_DISPLAY;
   /**
@@ -401,6 +432,7 @@ export class Engine {
   }
 
   private emit(): void {
+    this.syncMetronome();
     this.snap = this.build();
     for (const fn of this.listeners) fn();
     /* 時計の全長やプレイヘッドは DOM 直書きなので、構造が変わったらここでも一度描き直す。 */
@@ -447,6 +479,8 @@ export class Engine {
       loop: this.loop ? { ...this.loop } : null,
       duration: this.total(),
       bpm: this.bpm,
+      metronome: this.metroOn,
+      metronomeVol: this.metroVol,
       timeDisplay: this.timeDisplay,
       gridSnap: this.gridSnap,
       masterVol: this.masterVol,
@@ -467,6 +501,7 @@ export class Engine {
       bouncing: this.bouncing,
       exporting: this.exporting,
       recording: this.rec !== null,
+      tempoLocked: this.tempoLocked(),
       openingMic: this.openingMic,
       recTakeId: this.take ? `${this.recSeq}-${this.recPassNo}` : null,
       recTrackId: this.take ? this.recLane : null,
@@ -1433,6 +1468,7 @@ export class Engine {
     this.halt(true);
     this.seekAt = 0;
     this.loop = null;
+    this.loopWanted = null;
     while (this.tracks.length) this.detach(this.tracks[0]);
     /* 前のプロジェクトのトラックを新しいプロジェクトへ戻せてしまわないように（#159）。 */
     this.trash = null;
@@ -1552,6 +1588,7 @@ export class Engine {
     this.halt(true);
     this.seekAt = 0;
     this.loop = null;
+    this.loopWanted = null;
     while (this.tracks.length) this.detach(this.tracks[0]);
     /* 読み込んだプロジェクトへ、前のプロジェクトのトラックを戻せないように（#159）。 */
     this.trash = null;
@@ -2594,8 +2631,9 @@ export class Engine {
     if (!Number.isFinite(v)) return;
     const next = normalizeBpm(v);
     if (next === this.bpm) return;
-    if (this.rec || this.take) {
-      /* 何も変えていないので、直前の削除の取り消しは終えない（`takeLocked` と同じ）。 */
+    if (this.tempoLocked()) {
+      /* 欄と TAP は録音中は押せなくしてある（`Snapshot.tempoLocked`）。ここは念のための
+         最後の砦。何も変えていないので、直前の削除の取り消しは終えない（`takeLocked` と同じ）。 */
       this.report("録音中はテンポを変えられません。録音を止めてから変えてください。");
       return;
     }
@@ -2609,7 +2647,11 @@ export class Engine {
       return to;
     };
     for (const t of this.tracks) for (const k of eachTake<Take>(t)) k.offset = shift(k.offset);
-    if (this.loop) this.loop = { start: shift(this.loop.start), end: shift(this.loop.end) };
+    /* 前の変更で切り詰められた区間は、切り詰める前の値のほうを動かす（`loopWanted`）。 */
+    const held = this.loopWanted;
+    const from = held && held.bpm === this.bpm && sameLoop(this.loop, held.got) ? held.want : this.loop;
+    const want = from ? { start: shift(from.start), end: shift(from.end) } : null;
+    this.loop = want;
     /* 消してあるものも一緒に動かす。戻したときに、消したときの拍の位置へ戻る（#159）。
        音には効かないので `moved` には数えない。 */
     if (this.trash?.kind === "track") {
@@ -2636,12 +2678,18 @@ export class Engine {
       this.play();
     }
     /* プレイヘッドと時計の描き直しは、下の `touched()` / `emit()` に入っている。 */
-    if (moved || retimed) {
-      this.touched();
-      return;
+    if (moved || retimed) this.touched();
+    else {
+      this.emit();
+      this.notifyProjectChanged();
     }
-    this.emit();
-    this.notifyProjectChanged();
+    /* `touched()` が区間を全長で切り詰めていたら、切り詰める前の値を控える。 */
+    this.loopWanted = want && !sameLoop(this.loop, want) ? { want, got: this.loop, bpm: next } : null;
+  }
+
+  /** テンポを変えられない間か（録音中と、止めてからテイクが載るまで）。理由は `setBpm`。 */
+  private tempoLocked(): boolean {
+    return this.rec !== null || this.take !== null;
   }
 
   /**
@@ -2671,6 +2719,91 @@ export class Engine {
         : "拍の格子へのスナップを OFF にしました。他のクリップの端と 0 秒には今までどおり吸着します。",
     );
     this.emit();
+  }
+
+  /* ── メトロノーム（#213） ──────────────────────────────────────────── */
+
+  /**
+   * ON なら再生中も録音中もクリックを鳴らす（カウントインは無い）。音には混ぜない
+   * ——出力へ直に繋ぐので、書き出しにもメーターにも乗らない（`audio/metronome.ts`）。
+   * ミックスも保存対象も変わらないので `emit()` だけ。ログにも書かない（ループと同じ。
+   * `say()` は直前の削除の取り消しを終えてしまう）。
+   */
+  toggleMetronome(): void {
+    this.metroOn = !this.metroOn;
+    setMetronomeOn(this.metroOn);
+    this.emit();
+  }
+
+  /** メトロノームだけの音量（0〜1）。選んだ大きさが分かるよう、その場で 1 つ鳴らす。 */
+  setMetronomeVol(v: number): void {
+    if (!Number.isFinite(v)) return;
+    this.metroVol = normalizeMetronomeVol(v);
+    setMetronomeVol(this.metroVol);
+    this.metro.setVolume(this.metroVol);
+    /* 止まっているときだけ。再生中・録音中は、メトロノームが OFF でも鳴らさない
+       ——録音中に鳴らすと、試しの 1 音がテイクに回り込む。ON なら次の拍で分かる。 */
+    if (!this.playing && !this.rec) {
+      const ctx = this.audio();
+      if (ctx.state === "suspended") void ctx.resume();
+      this.metro.preview(ctx);
+    }
+    this.emit();
+  }
+
+  /**
+   * クリックを積む時計: オーディオ時計の `at` にタイムラインの `pos` を通る。
+   * 鳴らさないとき（OFF・再生も録音もしていない）は null。
+   *
+   * - 再生中は、聴いている音と同じ時計（`play()` が予約した `startedAt` と `seekAt`）。
+   *   ループの折り返しやシークは `halt` → `play` で予約し直すので、この2つが変わり、
+   *   それを見てクリックも積み直される。
+   * - 再生していない録音（トラックが 0 本・再生位置が末尾・曲の終わりを越えた）は、
+   *   `play()` が何も始めないので再生の時計が無い（`now()` は進まない）。このときは
+   *   録音の時計を使う: 仮クリップを置く位置 `take.at` と、そこに着く時刻 `recT0`。
+   *   録ったテイクはこの位置に置かれるので、クリックは小節線の上に録れる。
+   */
+  private clickClock(): ClickClock | null {
+    const ctx = this.ctx;
+    if (!this.metroOn || !ctx) return null;
+    /* 止める操作をしてから停止イベントが届くまでの間（`rec` はまだ残っている）は、
+       もう録っていないものとして扱う。ここで積むと、止めた直後に 1 つ鳴る。 */
+    const recording = this.rec !== null && this.take !== null && this.rec.recorder.state === "recording";
+    /* 1 小節の拍数は小節・拍の表示（#211）と同じ所から取る（拍子の変更は #219）。 */
+    const base = { ctx, bpm: this.bpm, beatsPerBar: meterOf(this.bpm).beatsPerBar };
+    if (this.playing) {
+      const dur = this.total();
+      /* 録音は曲の終わりを越えても同じ時計で続く（#147）ので、そこで切らない。
+         ループ中は区間の終わりまで——その先は次の周の頭として積み直す。 */
+      const end = this.looping ? loopEnd(this.loop, dur) : recording ? Number.POSITIVE_INFINITY : dur;
+      return { ...base, at: this.startedAt, pos: this.seekAt, end };
+    }
+    if (recording && this.take) {
+      return { ...base, at: this.recT0, pos: this.take.at, end: Number.POSITIVE_INFINITY };
+    }
+    return null;
+  }
+
+  /**
+   * 状態が変わったら、メトロノームの予約を合わせ直す。`emit()` から呼ぶので、再生・
+   * 停止・シーク・ループ・テンポ・録音の開始と終了のどれも通る（経路ごとに呼ぶと、
+   * 呼び忘れた所で「止めたのに鳴り続ける」になる）。
+   *
+   * **その場では合わせず、いまの同期処理が終わってから 1 回だけ**にする。シークや
+   * ループの折り返しは `halt()` → `play()` と続けて `emit()` する。間の「再生して
+   * いないが録音は回っている」一瞬を見ると、録音の時計（＝直前の再生と同じ時計で、
+   * 終わりだけが無い）で区間の終わりちょうどの拍が積まれる。その拍は数 ms 過去なので
+   * すぐ鳴り出し、直後の `play()` では捨てられない——サイクル録音の折り返しごとに、
+   * 周の頭の 60ms 手前で余計な 1 つが鳴った（e2e/metronome.spec.ts の回帰テスト）。
+   * 途中の状態は見ず、落ち着いた状態だけを見る。
+   */
+  private syncMetronome(): void {
+    if (this.metroQueued) return;
+    this.metroQueued = true;
+    queueMicrotask(() => {
+      this.metroQueued = false;
+      this.metro.sync();
+    });
   }
 
   setPxPerSec(v: number): void {
@@ -3331,6 +3464,7 @@ export class Engine {
    */
   setLoop(a: number, b: number): LoopRange | null {
     this.cancelComparison();
+    this.loopWanted = null;
     this.loop = makeLoop(a, b, this.total());
     if (this.loop) {
       this.looping = true;
@@ -3344,6 +3478,8 @@ export class Engine {
 
   clearLoop(): void {
     this.cancelComparison();
+    /* テンポの変更で消えた区間（`loopWanted`）も、解除したら戻さない。 */
+    this.loopWanted = null;
     if (!this.loop) return;
     this.loop = null;
     this.say("ループ範囲を解除しました（全体を繰り返します）。");

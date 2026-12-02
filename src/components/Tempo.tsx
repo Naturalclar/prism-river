@@ -1,4 +1,5 @@
 import {
+  useEffect,
   useLayoutEffect,
   useRef,
   useState,
@@ -29,8 +30,15 @@ const PX_PER_BPM = 3;
  * ドラッグ中もクリップの移動と同じく DOM を直に書き、離したときだけ渡す。
  * タップも同じで、叩いている間は見込みを欄に出すだけにして、叩き終わりに 1 回渡す
  * （`src/audio/tapper.ts`）。欄を触ったらその場で確定し、見えている値から続ける。
+ *
+ * 録音中（`locked`）は欄も TAP も押せない（#215）。テンポを変えるとクリップが拍に付いて
+ * 動くが、録音中は再生を組み直せないので Engine が断る。打てる・叩けるままにすると、
+ * 入れた値が確定の時点で黙って元へ戻る。
  */
-export function Tempo({ bpm }: { bpm: number }) {
+/** 録音中に欄と TAP へ出す説明。 */
+const LOCKED_TITLE = "録音中はテンポを変えられません（録音を止めてから変えてください）";
+
+export function Tempo({ bpm, locked }: { bpm: number; locked: boolean }) {
   /** 打っている途中の文字列。null なら Engine の値をそのまま出す。 */
   const [draft, setDraftState] = useState<string | null>(null);
   /* ポインタのハンドラは同じ描画の中で続けて呼ばれるので、打ちかけの有無は ref でも持つ。 */
@@ -58,6 +66,15 @@ export function Tempo({ bpm }: { bpm: number }) {
     const d = drag.current;
     if (d?.moved && input.current) input.current.value = String(Math.round(d.to * 100) / 100);
   });
+
+  /* 打っている途中・ドラッグの途中で録音が始まったら、やりかけは捨てる（欄は押せなく
+     なるので、blur も pointerup も来ない）。 */
+  useEffect(() => {
+    if (!locked) return;
+    drag.current = null;
+    draftRef.current = null;
+    setDraftState(null);
+  }, [locked]);
 
   const commit = (text: string) => {
     setDraft(null);
@@ -113,7 +130,7 @@ export function Tempo({ bpm }: { bpm: number }) {
 
   return (
     <span className="tempo-line">
-      <label className="tempo">
+      <label className="tempo" title={locked ? LOCKED_TITLE : undefined}>
         <input
           ref={input}
           type="number"
@@ -124,7 +141,8 @@ export function Tempo({ bpm }: { bpm: number }) {
           step="any"
           data-testid="bpm"
           aria-label="テンポ（BPM）"
-          title="テンポ（上下にドラッグ、または数字を打って Enter）"
+          disabled={locked}
+          title={locked ? LOCKED_TITLE : "テンポ（上下にドラッグ、または数字を打って Enter）"}
           /* 桁数に合わせて広げる。固定幅だと 133.33 のような小数が欄からはみ出して切れる。
              6 桁（240.00 まで）で頭打ちにする——長く打ち続けても Deck を折り返させない。 */
           style={{ width: `${Math.min(6, Math.max(3, (draft ?? shown).length)) + 1.2}ch` }}
@@ -176,7 +194,8 @@ export function Tempo({ bpm }: { bpm: number }) {
         className="tap"
         data-testid="tap"
         aria-label="タップテンポ"
-        title="拍に合わせて 4 回以上叩くとテンポになる（T キーでも）"
+        disabled={locked}
+        title={locked ? LOCKED_TITLE : "拍に合わせて 4 回以上叩くとテンポになる（T キーでも）"}
         /* ポインタは押した瞬間に数える（click は離したときで、拍から遅れる）。キーボードや
            支援技術からの click（detail が 0）は、対になる pointerdown が無いのでそこで数える。 */
         onPointerDown={(e) => {

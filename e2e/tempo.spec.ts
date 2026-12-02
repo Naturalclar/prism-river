@@ -370,6 +370,59 @@ test("ループ範囲もテンポに付いて動き、全長の外に出たぶ�
      はみ出したぶんは今までどおり切り詰める（到達しない終端を待ち続けない）。 */
   await typeBpm(page, "40");
   await expect.poll(savedLoop(page), { timeout: 15_000 }).toEqual({ start: 6, end: 8 });
+  /* 切り詰めたのはこのテンポでの見え方だけ。戻せば元の区間が戻る。 */
+  await typeBpm(page, "120");
+  await expect.poll(savedLoop(page), { timeout: 15_000 }).toEqual({ start: 2, end: 4 });
+});
+
+/* レビュー指摘: 曲の終わりで切り詰められた区間を、切り詰めた値のまま次の変更で動かすと、
+   ↓↑ のたびに縮み、収まらずに消えた区間は戻らなかった。 */
+test("曲の終わりにあるループ範囲は、テンポを動かして戻しても縮まず、消えても戻る（#215）", async ({ page }) => {
+  await load(page, [makeTone("tempo-loop-end.wav", 440, 8)]);
+  /* 6〜8 秒（4 小節目）。8 秒は曲の終わり。 */
+  await dragLoop(page, 6, 8);
+  await expect.poll(savedLoop(page), { timeout: 15_000 }).toEqual({ start: 6, end: 8 });
+
+  /* 119 では 6.05〜8.07 秒。8 秒で切り詰められるが、戻せば 6〜8 秒ちょうど。何度でも。 */
+  await bpm(page).focus();
+  for (let i = 0; i < 3; i++) {
+    // oxlint-disable-next-line no-await-in-loop
+    await page.keyboard.press("ArrowDown");
+    // oxlint-disable-next-line no-await-in-loop
+    await expect.poll(async () => (await savedLoop(page)())?.start, { timeout: 15_000 }).toBeCloseTo((6 * 120) / 119, 9);
+    // oxlint-disable-next-line no-await-in-loop
+    expect((await savedLoop(page)())?.end).toBe(8);
+    // oxlint-disable-next-line no-await-in-loop
+    await page.keyboard.press("ArrowUp");
+    // oxlint-disable-next-line no-await-in-loop
+    await expect.poll(savedLoop(page), { timeout: 15_000 }).toEqual({ start: 6, end: 8 });
+  }
+  /* 切り詰められたまま、さらにテンポを動かしても同じ（119 → 118 → 120）。 */
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("ArrowDown");
+  await expect(bpm(page)).toHaveValue("118");
+  await expect.poll(async () => (await savedLoop(page)())?.start, { timeout: 15_000 }).toBeCloseTo((6 * 120) / 118, 9);
+  await page.keyboard.press("ArrowUp");
+  await page.keyboard.press("ArrowUp");
+  await expect.poll(savedLoop(page), { timeout: 15_000 }).toEqual({ start: 6, end: 8 });
+  await page.keyboard.press("Escape");
+
+  /* 80 では 9〜12 秒で、曲（8 秒）に収まらず区間は消える。戻せば元の区間が戻る。 */
+  await typeBpm(page, "80");
+  await waitSavedBpm(page, 80);
+  await expect.poll(savedLoop(page), { timeout: 15_000 }).toBeNull();
+  await expect(page.getByTestId("loop-band")).toBeHidden();
+  await typeBpm(page, "120");
+  await expect.poll(savedLoop(page), { timeout: 15_000 }).toEqual({ start: 6, end: 8 });
+  await expect(page.getByTestId("loop-band")).toBeVisible();
+
+  /* 消えている間に区間を引き直したら、そちらが正。前の区間は戻さない。 */
+  await typeBpm(page, "80");
+  await expect.poll(savedLoop(page), { timeout: 15_000 }).toBeNull();
+  await dragLoop(page, 1.5, 3);
+  await expect.poll(savedLoop(page), { timeout: 15_000 }).toEqual({ start: 1.5, end: 3 });
+  await typeBpm(page, "120");
+  await expect.poll(savedLoop(page), { timeout: 15_000 }).toEqual({ start: 1, end: 2 });
 });
 
 test("動いた位置は、リロードしてもプロジェクトファイル（.prism）で往復しても残る（#215）", async ({ page }) => {
@@ -532,16 +585,35 @@ test("止めた位置も拍に付いて動き、再生中にテンポを変え�
   await expect(page.getByRole("button", { name: "一時停止", exact: true })).toBeVisible();
 });
 
-test("録音中はテンポを変えられない（#215）", async ({ page }) => {
+test("録音中はテンポの欄も TAP も押せず、T で叩いても見込みが出ない（#215）", async ({ page }) => {
   await load(page, [makeTone("tempo-rec.wav", 440, 8)]);
+  const tap = page.getByTestId("tap");
+  await expect(bpm(page)).toBeEnabled();
+  await expect(tap).toBeEnabled();
   await page.getByRole("button", { name: "マイクから録音", exact: true }).click();
   await expect(page.getByTestId("log")).toContainText("録音中");
-  await typeBpm(page, "90");
-  await expect(page.getByTestId("log")).toContainText("録音中はテンポを変えられません");
+
+  await expect(bpm(page)).toBeDisabled();
+  await expect(tap).toBeDisabled();
+  await expect(bpm(page)).toHaveAttribute("title", /録音中はテンポを変えられません/);
+  await expect(tap).toHaveAttribute("title", /録音中はテンポを変えられません/);
+  /* T キーで叩いても、見込みは出ない（出ると、確定の時点で黙って元の値へ戻る）。 */
+  for (let i = 0; i < 5; i++) {
+    // oxlint-disable-next-line no-await-in-loop
+    await page.keyboard.press("t");
+    // oxlint-disable-next-line no-await-in-loop
+    await page.waitForTimeout(300);
+  }
   await expect(bpm(page)).toHaveValue("120");
+  await expect(bpm(page)).not.toHaveAttribute("data-tapping", "");
+
   await page.getByRole("button", { name: "録音を停止", exact: true }).click();
   await expect(page.getByTestId("track-head")).toHaveCount(2, { timeout: 15_000 });
-  /* 止めれば変えられる。 */
+  /* テイクが載れば、また変えられる。録音中に叩いた分が後から確定することもない。 */
+  await expect(bpm(page)).toBeEnabled();
+  await expect(tap).toBeEnabled();
+  await page.waitForTimeout(2300);
+  await expect(bpm(page)).toHaveValue("120");
   await typeBpm(page, "90");
   await expect(bpm(page)).toHaveValue("90");
 });
