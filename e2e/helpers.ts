@@ -305,16 +305,55 @@ export async function capturedSamples(page: Page) {
 }
 
 /** 自動保存の完了を、ブラウザに確定したメタデータから確認する。 */
-export async function savedProject(page: Page): Promise<import("../src/lib/store").ProjectMeta | null> {
-  return page.evaluate(() => new Promise((resolve, reject) => {
+/**
+ * 保存のトラックを、#255 より前の読み方でも引けるようにした形。v4 の保存はソースと
+ * クリップを分けて持つ（`sources` / `clips`）ので、先頭のクリップとそのソースの値を
+ * トラック直下（`srcName` / `offset` / トリム / フェード）にも写し、テイクが 2 つ以上なら
+ * `takes`（先頭のクリップが使っているテイクの枠は null）も足す。クリップが無いトラックは
+ * 写す値が無いので、`srcName` だけ先頭のソースのものになる。
+ */
+export type SavedTrack = import("../src/lib/store").TrackMeta & {
+  srcName: string;
+  offset: number;
+  trimStart: number;
+  trimEnd: number;
+  fadeIn: number;
+  fadeOut: number;
+  takes?: ({ srcName: string; offset: number } | null)[];
+};
+
+export function flatTrack(t: import("../src/lib/store").TrackMeta): SavedTrack {
+  const c = t.clips[0];
+  const used = c ? t.sources[c.source] : t.sources[0];
+  return {
+    ...(t as SavedTrack),
+    srcName: used?.srcName ?? "",
+    ...(c ? { offset: c.offset, trimStart: c.trimStart, trimEnd: c.trimEnd, fadeIn: c.fadeIn, fadeOut: c.fadeOut } : {}),
+    ...(t.sources.length > 1
+      ? { takes: t.sources.map((k, i) => (c && i === c.source ? null : { srcName: k.srcName, offset: k.home.offset })) }
+      : {}),
+  };
+}
+
+export async function savedProject(
+  page: Page,
+): Promise<(Omit<import("../src/lib/store").ProjectMeta, "tracks"> & { tracks: SavedTrack[] }) | null> {
+  const raw = await page.evaluate(() => new Promise<string | null>((resolve, reject) => {
     const open = indexedDB.open("prism-river");
     open.addEventListener("error", () => reject(open.error));
     open.addEventListener("success", () => {
       const db = open.result;
       const req = db.transaction("project").objectStore("project").get("current");
-      req.addEventListener("success", () => resolve(req.result ? JSON.parse(req.result.json) : null));
+      req.addEventListener("success", () => resolve(req.result ? (req.result.json as string) : null));
       req.addEventListener("error", () => reject(req.error));
       db.close();
     });
   }));
+  if (!raw) return null;
+  const meta = JSON.parse(raw) as import("../src/lib/store").ProjectMeta;
+  /* 書いたのが v4 の形でなければ（古い版の保存を置いた試験など）、そのまま返す。 */
+  if (!Array.isArray(meta.tracks) || !meta.tracks.every((t) => Array.isArray(t.sources) && Array.isArray(t.clips))) {
+    return meta as unknown as Omit<import("../src/lib/store").ProjectMeta, "tracks"> & { tracks: SavedTrack[] };
+  }
+  return { ...meta, tracks: meta.tracks.map(flatTrack) };
 }

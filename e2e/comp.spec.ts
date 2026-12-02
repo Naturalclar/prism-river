@@ -152,13 +152,24 @@ test("knee / makeup の無い古い保存を読んでも音が変わらず、新
     if (e.name !== "project.json") return e;
     const meta = JSON.parse(new TextDecoder().decode(e.data)) as {
       version: number;
-      tracks: { fx: { chain: { type: string; params: Record<string, number> }[] } }[];
+      tracks: (Record<string, unknown> & {
+        fx: { chain: { type: string; params: Record<string, number> }[] };
+        sources?: { srcName: string }[];
+        clips?: (Record<string, number> & { source: number })[];
+      })[];
     };
     const comp = meta.tracks[0].fx.chain.find((x) => x.type === "comp")!;
     expect(comp.params).toMatchObject({ threshold: -30, knee: 30, makeup: 0 });
     delete comp.params.knee;
     delete comp.params.makeup;
     meta.version = 3;
+    /* v3 の形（使っているテイクがトラック直下）に戻す。v5（#255）はソースとクリップを分けて持つ。 */
+    for (const t of meta.tracks) {
+      const { source, ...place } = t.clips?.[0] ?? { source: 0 };
+      Object.assign(t, { srcName: t.sources?.[source]?.srcName, ...place });
+      delete t.sources;
+      delete t.clips;
+    }
     return { name: e.name, data: new TextEncoder().encode(JSON.stringify(meta)) };
   });
   const old = putBytes("old-comp.prism", buildZip(legacy));

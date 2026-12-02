@@ -111,14 +111,19 @@ import {
   type ProjectMeta,
 } from "../lib/store";
 import {
-  addTake,
-  dropTake,
-  eachTake,
-  insertTake,
-  keepOnlyActive,
-  swapTake,
-  takeAfterDrop,
-} from "../lib/takes";
+  carve,
+  clipAt,
+  clipPlays,
+  endOf,
+  lengthOf,
+  placeOf,
+  rescalePlaces,
+  retarget,
+  splitPlace,
+  unusedSources,
+  type Anchor,
+  type ClipPlace,
+} from "../lib/clips";
 import type { MeterLevel } from "../lib/meter";
 import { clamp } from "../lib/time";
 import { MIN_CLIP, keepTrimOnResize, retimeTrim, trimEndTo, trimStartTo } from "../lib/trim";
@@ -137,10 +142,10 @@ import { collectRecording, openMic, releaseRecording, type RecSession } from "./
 import {
   defaultFx,
   HUE,
-  TAKE_KEYS,
+  type Clip,
   type FxTarget,
   type Snapshot,
-  type Take,
+  type Source,
   type Telemetry,
   type Track,
 } from "./types";
@@ -148,7 +153,7 @@ import {
 /* 型と定数は types.ts が正本。コンポーネントは従来どおりここから import できる。 */
 export { BUS_COLOR, CLIP_PAD, HUE, LANE_H } from "./types";
 export { BUS_IDS, BUS_NAME_MAX, limitBusName, type BusId } from "../lib/store";
-export type { FxTarget, Snapshot, Take, Telemetry, Track, TrackFx, TrackView } from "./types";
+export type { Clip, ClipView, FxTarget, Snapshot, Source, Telemetry, Track, TrackFx, TrackView } from "./types";
 
 /* 拡張子は入口の粗い篩。実際に読めるかは decodeAudioData（ブラウザ依存）が決める。
    opus / oga / webm / weba も通す — 自前の webm 書き出しを読み戻せるように（#22）。 */
@@ -231,10 +236,13 @@ type Trash = {
   | {
       kind: "takes";
       track: Track;
-      /** 消したテイクと元の番号。番号の小さい順。 */
-      items: { take: Take; index: number }[];
-      /** 使っていたテイクを消したか（戻すときに、また使う状態へ戻す）。 */
-      wasActive: boolean;
+      /** 消したテイク（ソース）と元の番号。番号の小さい順。 */
+      items: { take: Source; index: number }[];
+      /**
+       * 使っていたテイクを消したときの、消す前のクリップの並び（戻すときに、また使う
+       * 状態へ戻す）。使っていないテイクだけを消したなら null。
+       */
+      clips: ClipsState | null;
       /** 消したときのトラックのストレッチ設定。戻すテイクに掛かっているのはこれ。 */
       stretch: StretchParams | null;
     }
@@ -258,57 +266,174 @@ type Edit = HistoryEntry & {
 };
 
 /**
- * クリップの形（移動・トリム・フェードで変わるもの）。ドラッグの前後を控える（#251）。
+ * クリップの並びの控え（#251 / #255）。移動・トリム・フェード・分割・クリップの削除・
+ * テイクの切り替えの前後を、クリップごとに「どのソースを・どう置いていたか」で控える。
+ * クリップのオブジェクトは同じものを握り直すので、戻したクリップの選択や波形の
+ * キャッシュの扱いが、新しく作り直すより単純になる。
  *
- * `len` は控えたときのバッファの全長。トリムとフェードはバッファの中の秒数なので、
- * 音が作り直されて長さが変わる（ストレッチ・テンポ変更でのパターンの作り直し）と、
- * 同じ秒数が別の場所を指す。書き戻すときは今の全長との比で伸縮する（`fitBuffer` が
+ * `len` は控えたときのソースのバッファの全長。トリムとフェードはバッファの中の秒数
+ * なので、音が作り直されて長さが変わる（ストレッチ・テンポ変更でのパターンの作り直し）と、
+ * 同じ秒数が別の場所を指す。書き戻すときは今の全長との比で伸縮する（`refit` が
  * 作り直しのときにしているのと同じ規則）。
  */
-type ClipShape = {
-  offset: number;
-  trimStart: number;
-  trimEnd: number;
-  fadeIn: number;
-  fadeOut: number;
-  len: number;
-};
+type ClipState = { clip: Clip; source: Source; place: ClipPlace; len: number };
+type ClipsState = ClipState[];
+
+function clipsState(t: Track): ClipsState {
+  return t.clips.map((c) => ({ clip: c, source: c.source, place: placeOf(c), len: c.source.buf.duration }));
+}
+
+function sameClips(a: ClipsState, b: ClipsState): boolean {
+  return (
+    a.length === b.length &&
+    a.every((x, i) => {
+      const y = b[i];
+      return (
+        x.clip === y.clip &&
+        x.source === y.source &&
+        x.len === y.len &&
+        (Object.keys(x.place) as (keyof ClipPlace)[]).every((k) => x.place[k] === y.place[k])
+      );
+    })
+  );
+}
 
 /** 履歴の表示名に使う、エフェクトの呼び名（「EQ（ボーカル）」）。 */
 function fxLabel(item: FxItem): string {
   return item.type === "comp" ? "コンプ" : "EQ";
 }
 
-function clipShape(t: Track): ClipShape {
-  return {
-    offset: t.offset,
-    trimStart: t.trimStart,
-    trimEnd: t.trimEnd,
-    fadeIn: t.fadeIn,
-    fadeOut: t.fadeOut,
-    len: t.buf.duration,
-  };
+/** トラック・ソース・クリップの id。保存（`m.id`）の形 `t[a-z0-9]+` に合わせる。 */
+let idSeq = 0;
+function newId(prefix: string): string {
+  return `${prefix}${Date.now().toString(36)}${(idSeq++).toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+}
+
+/** バッファ全体を `at` 秒に置く置き方（読み込んだまま・録ったまま）。 */
+function wholePlace(buf: AudioBuffer, offset = 0, trimStart = 0, trimEnd = buf.duration): ClipPlace {
+  return { offset, trimStart, trimEnd, fadeIn: 0, fadeOut: 0 };
 }
 
 /**
- * テイクのバッファを差し替える（ストレッチの掛け直し・解除）。
+ * ソースを作る。`place` は録った・読み込んだときの置き方で、録った位置（`origin`）と
+ * 丸ごと使うときの置き方（`home`）の最初の値になる。`buf` は等倍で渡すこと
+ * （`origin` / `home` は等倍の秒で持つ）。
+ */
+function makeSource(srcName: string, srcBytes: Blob, buf: AudioBuffer, decodeMs: number, place: ClipPlace): Source {
+  return {
+    id: newId("s"),
+    srcName,
+    srcBytes,
+    buf,
+    /* 等倍のうちは同じ実体。ストレッチをかけたときだけ2本になる（#25）。 */
+    rawBuf: buf,
+    decodeMs,
+    origin: { offset: place.offset, trimStart: place.trimStart },
+    home: placeOf(place),
+  };
+}
+
+function makeClip(source: Source, place: ClipPlace): Clip {
+  return { id: newId("c"), source, ...placeOf(place), src: null, fade: null, peaks: null };
+}
+
+/**
+ * ソースのバッファの秒と等倍の秒の比（使うときの秒 ÷ 等倍の秒）。ストレッチが掛かって
+ * いればその長さの比、掛かっていない（等倍・ストレッチ待ち）なら、トラックの設定で
+ * 使うときの比（`timeRatio`。待っているソースの長さは、掛かった後の長さで見せる）。
+ */
+function usedScale(t: Track, k: Source): number {
+  if (k.buf !== k.rawBuf) return k.rawBuf.duration > 0 ? k.buf.duration / k.rawBuf.duration : 1;
+  return t.stretch ? timeRatio(t.stretch) : 1;
+}
+
+/** 等倍の秒で持っている置き方を、そのソースを使うときの秒へ（`usedScale`）。 */
+function usedPlace(t: Track, k: Source, p: ClipPlace): ClipPlace {
+  const s = usedScale(t, k);
+  if (s === 1) return placeOf(p);
+  return { offset: p.offset, trimStart: p.trimStart * s, trimEnd: p.trimEnd * s, fadeIn: p.fadeIn * s, fadeOut: p.fadeOut * s };
+}
+
+/** 使うときの秒の置き方を、等倍の秒へ（`usedPlace` の逆）。保存と `home` の控えに使う。 */
+function rawPlace(t: Track, k: Source, p: ClipPlace): ClipPlace {
+  const s = usedScale(t, k);
+  if (s === 1) return placeOf(p);
+  return { offset: p.offset, trimStart: p.trimStart / s, trimEnd: p.trimEnd / s, fadeIn: p.fadeIn / s, fadeOut: p.fadeOut / s };
+}
+
+/** 録った位置を、そのソースを使うときの秒で（`retarget` の基準）。 */
+function usedOrigin(t: Track, k: Source): Anchor {
+  return { offset: k.origin.offset, trimStart: k.origin.trimStart * usedScale(t, k) };
+}
+
+/** 置き方をバッファの長さに収める（保存の値・控えの値を書き戻すとき）。 */
+function clampPlace(p: ClipPlace, len: number): ClipPlace {
+  const trimEnd = clamp(p.trimEnd, 0, len);
+  const trimStart = clamp(p.trimStart, 0, trimEnd);
+  const eff = trimEnd - trimStart;
+  const fadeIn = clamp(p.fadeIn, 0, eff);
+  return { offset: Math.max(0, p.offset), trimStart, trimEnd, fadeIn, fadeOut: clamp(p.fadeOut, 0, Math.max(0, eff - fadeIn)) };
+}
+
+function putPlace(c: Clip, p: ClipPlace): void {
+  c.offset = p.offset;
+  c.trimStart = p.trimStart;
+  c.trimEnd = p.trimEnd;
+  c.fadeIn = p.fadeIn;
+  c.fadeOut = p.fadeOut;
+  c.peaks = null;
+}
+
+/**
+ * ソースのバッファを差し替える（ストレッチの掛け直し・解除・パターンの作り直し）。
+ * まとめて渡すのは、分割したクリップのつなぎ目を保つため（`rescalePlaces` はトラックの
+ * 中で一番前のクリップの頭を基準に、全クリップの位置を同じ比で動かす）。
  *
  * `rescale` はトリム・フェードを新しい尺に比例させるかどうか。ユーザー操作
  * では要る（0.5倍速にした瞬間に「後半を捨てるトリム」が曲の真ん中を指す、
  * という音では気づけないズレになる）が、保存の復元では**保存済みの値が
  * すでにストレッチ後の秒数**なので比例させてはいけない。
+ * `origin` / `home` は等倍の秒で持っているので、ここでは触らない。
  */
-function fitBuffer(k: Take, buf: AudioBuffer, rescale: boolean): void {
-  const from = k.buf.duration;
-  const to = buf.duration;
-  k.buf = buf;
-  k.peaks = null;
+function refit(t: Track, bufs: Map<Source, AudioBuffer>, rescale: boolean): void {
+  const lengths = t.clips.map((c): [number, number] | null => {
+    const next = bufs.get(c.source);
+    return next ? [c.source.buf.duration, next.duration] : null;
+  });
+  for (const [k, buf] of bufs) k.buf = buf;
+  for (const c of t.clips) if (bufs.has(c.source)) c.peaks = null;
   if (!rescale) return;
-  k.trimStart = clamp(rescaleSeconds(k.trimStart, from, to), 0, to);
-  k.trimEnd = clamp(rescaleSeconds(k.trimEnd, from, to), k.trimStart, to);
-  const eff = k.trimEnd - k.trimStart;
-  k.fadeIn = clamp(rescaleSeconds(k.fadeIn, from, to), 0, eff);
-  k.fadeOut = clamp(rescaleSeconds(k.fadeOut, from, to), 0, Math.max(0, eff - k.fadeIn));
+  const next = rescalePlaces(t.clips, lengths);
+  t.clips.forEach((c, i) => {
+    if (lengths[i]) putPlace(c, next[i]);
+  });
+}
+
+/**
+ * `[start, end)` にかかるクリップを切り詰める（#255 のパンチイン・#258 の選び直しと同じ
+ * 規則）。区間の中に収まるクリップは外し、またぐクリップは外側だけ残す（両側にはみ出す
+ * クリップは 2 つになる）。前側の部分は元のクリップのオブジェクトを使い回す。
+ */
+function carveClips(clips: Clip[], start: number, end: number): Clip[] {
+  const parts = carve(clips, start, end);
+  const used = new Set<Clip>();
+  return parts.map(({ index, place }) => {
+    const c = clips[index];
+    if (used.has(c)) return makeClip(c.source, place);
+    used.add(c);
+    putPlace(c, place);
+    return c;
+  });
+}
+
+/** いちばん前（タイムライン上で先）のクリップ。無ければ null。 */
+function earliest(clips: Clip[]): Clip | null {
+  return clips.reduce<Clip | null>((m, c) => (!m || c.offset < m.offset ? c : m), null);
+}
+
+/** クリップが指しているソース（重複なし・クリップの並び順）。 */
+function usedSources(t: Track): Source[] {
+  return [...new Set(t.clips.map((c) => c.source))];
 }
 
 /**
@@ -488,6 +613,12 @@ export class Engine {
     undoesPlan: () => this.history.undoTop?.plan === true,
   });
   private selectedId: string | null = null;
+  /**
+   * 選択の 2 段目（#255）。波形をクリックしたクリップ。いつも選択中のトラック
+   * （`selectedId`）の中のクリップで、ヘッダをクリックすると外れる（トラックだけの選択）。
+   * Delete・テイクの切り替え・分割はクリップが選ばれていればそれに効く。
+   */
+  private selectedClipId: string | null = null;
   private fxId: string | null = null;
   private drumsId: string | null = null;
   private rollId: string | null = null;
@@ -550,7 +681,7 @@ export class Engine {
    * は動かしている間ずっと Track を直に書き換えるので、最初の 1 回の前に控えて
    * おき、離したとき（`commitOffset` など）に「掴む前 → 離した形」を 1 件積む。
    */
-  private grabbed: { track: Track; shape: ClipShape } | null = null;
+  private grabbed: { track: Track; state: ClipsState } | null = null;
   /** ポインタを押している間（`pointerHeld`）。 */
   private held = false;
   /** 戻す / やり直すが始めた、まだ終わっていない非同期の処理の数（`settle`）。 */
@@ -614,11 +745,18 @@ export class Engine {
         panv: t.panv,
         mute: t.mute,
         solo: t.solo,
-        offset: t.offset,
-        duration: t.trimEnd - t.trimStart,
-        trimStart: t.trimStart,
-        fadeIn: t.fadeIn,
-        fadeOut: t.fadeOut,
+        clips: t.clips.map((c) => ({
+          id: c.id,
+          offset: c.offset,
+          duration: c.trimEnd - c.trimStart,
+          trimStart: c.trimStart,
+          fadeIn: c.fadeIn,
+          fadeOut: c.fadeOut,
+          selected: t.id === this.selectedId && c.id === this.selectedClipId,
+          takeIndex: t.sources.indexOf(c.source),
+          sourceId: c.source.id,
+          takeOk: t.sources.map((k) => this.takeFits(t, c, k)),
+        })),
         bus: t.bus,
         fx: { room: t.fx.room, chain: cloneFxChain(t.fx.chain) },
         dimmed: t.mute || (solo && !t.solo),
@@ -627,15 +765,15 @@ export class Engine {
         stretching: this.stretching.has(t.id),
         drums: t.drums ? { ...t.drums, hits: { ...t.drums.hits } } : null,
         roll: t.roll ? { ...t.roll, notes: [...t.roll.notes] } : null,
-        takeCount: t.takes.length,
-        takeIndex: t.takeIndex,
-        takes: eachTake<Take>(t).map((k) => ({
-          /* 退避中でストレッチ待ち（等倍のまま）のテイクは、使えば設定ぶん伸縮する。 */
-          duration:
-            (k.trimEnd - k.trimStart) * (t.stretch && k !== t && k.buf === k.rawBuf ? timeRatio(t.stretch) : 1),
-          offset: k.offset,
-        })),
-        takeRev: t.takeRev,
+        takeCount: t.sources.length,
+        takes: t.sources.map((k) => {
+          /* クリップが 1 つでそのテイクを使っているなら、今のクリップの長さと位置。
+             ほかは丸ごと使ったときの置き方（ストレッチ待ちのテイクも掛かった後の長さ）。 */
+          const only = t.clips.length === 1 && t.clips[0].source === k ? t.clips[0] : null;
+          const p = only ?? usedPlace(t, k, k.home);
+          return { duration: p.trimEnd - p.trimStart, offset: p.offset };
+        }),
+        splittable: this.takesAllowed(t),
       })),
       pxPerSec: this.pxPerSec,
       playing: this.playing,
@@ -1120,7 +1258,11 @@ export class Engine {
     }
   }
 
-  private push(name: string, srcName: string, srcBytes: Blob, buf: AudioBuffer, ms: number): Track {
+  /**
+   * トラックを 1 本足す。音声はソース 1 つ・クリップ 1 つ（`place` の置き方。省けば
+   * 0 秒にバッファ全体）。`buf` は等倍で渡すこと。
+   */
+  private push(name: string, srcName: string, srcBytes: Blob, buf: AudioBuffer, ms: number, place: ClipPlace = wholePlace(buf)): Track {
     const ctx = this.audio();
     const gain = ctx.createGain();
     const pan = ctx.createStereoPanner();
@@ -1131,43 +1273,29 @@ export class Engine {
     const fxUnits: Track["fxUnits"] = new Map();
     const fxWire = insertFxChain(ctx, gain, pan, fx.chain, { units: fxUnits, keepFlat: true });
     if (this.master) pan.connect(this.master);
+    const source = makeSource(srcName, srcBytes, buf, ms, place);
     const t: Track = {
-      id: `t${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`,
+      id: newId("t"),
       name,
-      srcName,
-      srcBytes,
+      sources: [source],
+      clips: [makeClip(source, place)],
       midiChannel: null,
       drums: null,
       roll: null,
       patternTempo: null,
-      buf,
-      /* 等倍のうちは同じ実体。ストレッチをかけたときだけ2本になる（#25）。 */
-      rawBuf: buf,
       stretch: null,
       gain,
       pan,
-      src: null,
       vol: 0.85,
       panv: 0,
       mute: false,
       solo: false,
-      offset: 0,
-      trimStart: 0,
-      trimEnd: buf.duration,
-      fadeIn: 0,
-      fadeOut: 0,
-      fade: null,
       bus: null,
       fx,
       fxUnits,
       fxWire,
       roomSend: null,
       color: HUE[this.nextHue++ % HUE.length],
-      decodeMs: ms,
-      peaks: null,
-      takes: [null],
-      takeIndex: 0,
-      takeRev: 0,
     };
     gain.gain.value = t.vol;
     this.tracks.push(t);
@@ -1177,13 +1305,48 @@ export class Engine {
     return t;
   }
 
-  /** クリックでの選択。`null` で解除。トグルは呼び出し側が行う。 */
+  /**
+   * トラックの選択（ヘッダのクリック・トラック名の Enter）。`null` で解除。トグルは
+   * 呼び出し側が行う。クリップの選択（2 段目・#255）は外れる。
+   */
   select(id: string | null): void {
-    if (this.selectedId === id) return;
+    if (this.selectedId === id && this.selectedClipId === null) return;
     this.cancelComparison();
     this.selectedId = id;
+    this.selectedClipId = null;
     this.followSelection();
     this.emit();
+  }
+
+  /**
+   * クリップの選択（波形のクリック・#255）。そのクリップのトラックも選ばれる。
+   * `null` ならクリップの選択だけを外す（トラックの選択は残す）。
+   */
+  selectClip(trackId: string, clipId: string | null): void {
+    const t = this.find(trackId);
+    if (!t) return;
+    const clip = clipId === null ? null : (t.clips.find((c) => c.id === clipId) ?? null);
+    if (this.selectedId === t.id && this.selectedClipId === (clip?.id ?? null)) return;
+    this.cancelComparison();
+    this.selectedId = t.id;
+    this.selectedClipId = clip?.id ?? null;
+    this.followSelection();
+    this.emit();
+  }
+
+  /** Escape から（#255）。クリップが選ばれていればその選択だけを外す。外したら true。 */
+  deselectClip(): boolean {
+    if (this.selectedClipId === null) return false;
+    this.selectedClipId = null;
+    this.emit();
+    return true;
+  }
+
+  /** 選択中のクリップ（選択中のトラックの中にあるときだけ）。 */
+  private selectedClip(): { track: Track; clip: Clip } | null {
+    const t = this.selectedId ? this.find(this.selectedId) : undefined;
+    const clip = t?.clips.find((c) => c.id === this.selectedClipId);
+    return t && clip ? { track: t, clip } : null;
   }
 
   /**
@@ -1200,9 +1363,14 @@ export class Engine {
     if (this.stretchId) this.stretchId = t.id;
   }
 
-  /** Delete キーから。選択が無ければ何もしない。 */
+  /**
+   * Delete キーから。クリップが選ばれていればそのクリップ（#255）、トラックだけが
+   * 選ばれていればトラックを消す。選択が無ければ何もしない。
+   */
   removeSelected(): void {
-    if (this.selectedId) this.remove(this.selectedId);
+    const sel = this.selectedClip();
+    if (sel) this.removeClip(sel.track.id, sel.clip.id);
+    else if (this.selectedId) this.remove(this.selectedId);
   }
 
   /** Ctrl+D / Cmd+D から。選択が無ければ何もしない。 */
@@ -1281,35 +1449,31 @@ export class Engine {
    * トラックを複製して元の直後に挿入し、複製側を選択する（#77）。
    * `buf` と `srcBytes` は再生・保存時に読むだけの不変データなので**参照を共有**
    * する——コピーすると PCM がまるごと倍になるだけ（10分ステレオ1本で約202MB）。
-   * 共有のぶん、テレメトリの RAM 表示（トラックごとの合計）は実メモリより
-   * 大きく出るが、表示は現状のままにしてある。
+   * テレメトリの RAM 表示は同じバッファを 1 回だけ数える（#255 の分割と同じ）。
    */
   duplicate(id: string): void {
     const src = this.find(id);
     if (!src) return;
     /* 複製はまだ履歴に積めない（#251 の段 2）。 */
     this.endUndo();
-    const t = this.push(`${src.name} のコピー`, src.srcName, src.srcBytes, src.buf, 0);
+    const first = src.sources[0];
+    const t = this.push(`${src.name} のコピー`, first.srcName, first.srcBytes, first.rawBuf, 0);
     /* push は末尾に足すので、元の直後へ並べ直す。 */
     this.tracks.splice(this.tracks.indexOf(t), 1);
     this.tracks.splice(this.tracks.indexOf(src) + 1, 0, t);
-    t.rawBuf = src.rawBuf;
     t.stretch = src.stretch ? { ...src.stretch } : null;
     t.vol = src.vol;
     t.panv = src.panv;
     t.pan.pan.value = src.panv;
     t.mute = src.mute;
     /* solo は写さない（複製した瞬間に2本ソロになるのは紛らわしい）。 */
-    t.offset = src.offset;
-    t.trimStart = src.trimStart;
-    t.trimEnd = src.trimEnd;
-    t.fadeIn = src.fadeIn;
-    t.fadeOut = src.fadeOut;
-    /* 使っていないテイクも連れていく（#162）。バッファと元ファイルは本体と同じく
-       参照の共有。波形のキャッシュだけは持ち越さない（片方のトリムで描き直した
-       ピークを、もう片方が自分のものとして読まないように）。 */
-    t.takes = src.takes.map((k) => (k ? { ...k, peaks: null } : null));
-    t.takeIndex = src.takeIndex;
+    /* ソースもクリップも全部連れていく（#162 / #255）。バッファと元ファイルは参照の
+       共有。ソースは別のオブジェクトにして、複製した側のクリップは複製した側のソースを
+       指す（片方のテイクを消しても、もう片方のクリップが消えたソースを指さない）。
+       波形のキャッシュは持ち越さない。 */
+    const copies = new Map(src.sources.map((k) => [k, { ...k, id: newId("s"), origin: { ...k.origin }, home: placeOf(k.home) }]));
+    t.sources = src.sources.map((k) => copies.get(k) as Source);
+    t.clips = src.clips.map((c) => makeClip(copies.get(c.source) as Source, c));
     /* fx は applyFx でデータとノードの両方へ（配線込み）。 */
     this.applyFx(t, src.fx);
     t.bus = src.bus;
@@ -1431,7 +1595,10 @@ export class Engine {
   /** トラックをミックスから外す。取り消し用には取っておかない（呼び出し側の責任）。 */
   private detach(t: Track): void {
     const id = t.id;
-    if (this.selectedId === id) this.selectedId = null;
+    if (this.selectedId === id) {
+      this.selectedId = null;
+      this.selectedClipId = null;
+    }
     if (this.fxId === id) this.fxId = null;
     if (this.drumsId === id) this.drumsId = null;
     if (this.rollId === id) this.rollId = null;
@@ -1458,11 +1625,12 @@ export class Engine {
     return this.tracks.find((t) => t.id === id);
   }
 
-  /* ── テイク（#162） ────────────────────────────────────────────────── */
+  /* ── テイク（#162）とクリップ（#255） ─────────────────────────────── */
 
   /**
-   * テイクを重ねられるトラックか。ドラム / 打ち込みはパターンが音の正本で、
-   * 編集のたびに `srcBytes` と音を丸ごと作り直す——別の音声を並べて持つ余地が無い。
+   * テイクを重ねられる・クリップを分割できるトラックか。ドラム / 打ち込みはパターンが
+   * 音の正本で、編集のたびに `srcBytes` と音を丸ごと作り直す——別の音声を並べて持つ
+   * 余地も、切った位置を保つ余地も無い（#255 の決定 4: 切るならパターンを編集する）。
    */
   private takesAllowed(t: Track): boolean {
     return !t.drums && !t.roll;
@@ -1500,17 +1668,38 @@ export class Engine {
     }
   }
 
-  /** このテイクを使う前に、ストレッチを掛ける待ちが入るか（`stretchTake` が実際に計算する条件）。 */
-  private awaitsStretch(t: Track, take: Take): boolean {
-    return t.stretch !== null && take.buf === take.rawBuf;
+  /** このソースを使う前に、ストレッチを掛ける待ちが入るか（`stretchSource` が実際に計算する条件）。 */
+  private awaitsStretch(t: Track, k: Source): boolean {
+    return t.stretch !== null && k.buf === k.rawBuf;
   }
 
-  private takeChanged(t: Track, message: string): void {
-    t.takeRev++;
+  private takeChanged(message: string): void {
     this.refreshTelemetry();
     this.rebuildIfPlaying();
     this.report(message);
     this.touched();
+  }
+
+  /**
+   * クリップ `c` でテイク `k` を選べるか（#255 の決定 2）。クリップが 1 つのトラックでは
+   * テイクを丸ごと差し替えるので、いつでも選べる（今までと同じ動き）。分割したクリップは
+   * タイムライン上の範囲を保って中身だけを差し替えるので、`k` がその区間を録っていな
+   * ければ選べない。
+   */
+  private takeFits(t: Track, c: Clip, k: Source): boolean {
+    if (t.clips.length <= 1 || c.source === k) return true;
+    return retarget(c, usedOrigin(t, c.source), usedOrigin(t, k), k.rawBuf.duration * usedScale(t, k)) !== null;
+  }
+
+  /**
+   * テイクの操作の対象のクリップ。`clipId` を渡されればそれ、無ければ選択中のクリップ、
+   * それも無ければクリップが 1 つだけのトラックのそのクリップ。決まらなければ null。
+   */
+  private takeClip(t: Track, clipId?: string | null): Clip | null {
+    if (clipId) return t.clips.find((c) => c.id === clipId) ?? null;
+    const sel = this.selectedClip();
+    if (sel?.track === t) return sel.clip;
+    return t.clips.length === 1 ? t.clips[0] : null;
   }
 
   /**
@@ -1541,31 +1730,22 @@ export class Engine {
       return false;
     }
     if (generation !== this.projectGeneration || !this.tracks.includes(t)) return false;
-    return this.attachTake(t, [
-      {
-        srcName: file.name,
-        srcBytes: file,
-        buf: raw,
-        rawBuf: raw,
-        offset: t.offset,
-        trimStart: 0,
-        trimEnd: raw.duration,
-        fadeIn: 0,
-        fadeOut: 0,
-        decodeMs: ms,
-        peaks: null,
-      },
-    ]);
+    return this.attachTake(t, [makeSource(file.name, file, raw, ms, wholePlace(raw, t.clips[0]?.offset ?? 0))]);
   }
 
   /**
-   * デコード済みの音をテイクとして載せる。まとめて何テイクでも足せて（サイクル
+   * デコード済みの音をテイク（ソース）として載せる。まとめて何テイクでも足せて（サイクル
    * 録音・#166）、そのうち `use` 番目を使う。どれも等倍（`buf === rawBuf`）で
    * 渡すこと。トラックにストレッチが掛かっていれば、使うテイクには載せる前に
    * 同じ設定を掛ける——掛けずに載せると、切り替えた瞬間だけ元の速さ・高さで鳴る。
-   * 使わないテイクは等倍のまま退避し、次に使うときに掛かる。
+   * 使わないテイクは等倍のまま置き、次に使うときに掛かる。
+   *
+   * 使うテイクの置き方（#255）: クリップが 1 つ以下なら、今までどおりそのテイクを丸ごと
+   * 使う（前のテイクの置き方は控えておく）。分割したトラックでは、新しいテイクの範囲に
+   * かかる今のクリップを切り詰めて、その範囲を新しいテイクのクリップにする（パンチイン。
+   * #258 の「区間を選び直すと前のクリップを切り詰めて置き換える」と同じ規則）。
    */
-  private async attachTake(t: Track, takes: Take[], use = 0, onAttach?: () => void): Promise<boolean> {
+  private async attachTake(t: Track, takes: Source[], use = 0, onAttach?: () => void): Promise<boolean> {
     /* デコードを待つ間にストレッチが走り出していたら載せない。その結果は
        「計算を始めたときに使っていたテイク」のものなので、ここで使うテイクを
        入れ替えると、新しいテイクの上に別のテイクの音が載る。 */
@@ -1573,7 +1753,7 @@ export class Engine {
     const chosen = takes[use];
     if (!chosen) return false;
     try {
-      if (!(await this.stretchTake(t, chosen))) return false;
+      if (!(await this.stretchSource(t, chosen))) return false;
     } catch (err) {
       this.report(`${t.name} のテイクを足せませんでした（${err instanceof Error ? err.message : String(err)}）`);
       return false;
@@ -1581,81 +1761,81 @@ export class Engine {
     if (!this.tracks.includes(t) || !this.takesAllowed(t)) return false;
     this.decodeTotal += takes.reduce((n, k) => n + k.decodeMs, 0);
     onAttach?.();
-    const base = t.takes.length;
-    for (const k of takes) addTake<Take>(t, k, TAKE_KEYS);
-    /* 足した順に並べたうえで、使うテイクへ戻す（最後に足したものなら何もしない）。 */
-    swapTake<Take>(t, base + use, TAKE_KEYS);
+    const base = t.sources.length;
+    t.sources.push(...takes);
+    const place = clampPlace(usedPlace(t, chosen, chosen.home), chosen.buf.duration);
+    if (t.clips.length > 1) {
+      t.clips = [...carveClips(t.clips, place.offset, endOf(place)), makeClip(chosen, place)];
+    } else if (t.clips.length === 1) {
+      const c = t.clips[0];
+      c.source.home = rawPlace(t, c.source, c);
+      c.source = chosen;
+      putPlace(c, place);
+    } else {
+      t.clips = [makeClip(chosen, place)];
+    }
     this.takeChanged(
-      t,
       takes.length > 1
-        ? `${t.name} — テイク ${base + 1}〜${base + takes.length} を足しました（使うのはテイク ${t.takeIndex + 1}）。`
-        : `${t.name} — テイク ${t.takeIndex + 1} を足しました（${(chosen.trimEnd - chosen.trimStart).toFixed(2)}s）。`,
+        ? `${t.name} — テイク ${base + 1}〜${base + takes.length} を足しました（使うのはテイク ${base + use + 1}）。`
+        : `${t.name} — テイク ${base + 1} を足しました（${lengthOf(place).toFixed(2)}s）。`,
     );
     return true;
   }
 
   /**
-   * 使うテイクを切り替える。再生中ならその場で音も切り替わる。
-   * `index` は 0 始まり。範囲外・いま使っているテイクなら何もしない。
+   * 使うテイクを切り替える（#255 の決定 2: クリップ単位）。再生中ならその場で音も切り替わる。
+   * `index` は 0 始まり。`clipId` を省くと選択中のクリップ（クリップが 1 つのトラックなら
+   * そのクリップ）。範囲外・いま使っているテイク・その区間を録っていないテイクなら何もしない。
    */
-  selectTake(id: string, index: number): Promise<boolean> {
-    return this.switchTake(id, index, true);
+  selectTake(id: string, index: number, clipId?: string | null): Promise<boolean> {
+    return this.switchTake(id, index, clipId ?? null);
   }
 
-  /**
-   * `selectTake` の中身。`record` が true なら、切り替えを履歴に 1 件積む（#251）。
-   * 戻す / やり直すときは false で呼ぶ——切り替えは await を挟むことがあり、
-   * `History` の「戻している最中は積まない」が届かない。
-   */
-  private async switchTake(id: string, index: number, record: boolean): Promise<boolean> {
+  private async switchTake(id: string, index: number, clipId: string | null): Promise<boolean> {
     const t = this.find(id);
-    const take = t?.takes[index];
+    const take = t?.sources[index];
     if (!t || !take) return false;
+    const c = this.takeClip(t, clipId);
+    if (!c || c.source === take) return false;
     if (this.takeLocked(t)) return false;
+    if (!this.takeFits(t, c, take)) {
+      this.report(`${t.name} — テイク ${index + 1} はこのクリップの区間を録っていないので選べません。`);
+      return false;
+    }
     try {
-      if (!(await this.stretchTake(t, take))) return false;
+      if (!(await this.stretchSource(t, take))) return false;
     } catch (err) {
       this.report(`${t.name} のテイクを切り替えられませんでした（${err instanceof Error ? err.message : String(err)}）`);
       return false;
     }
-    /* 待っている間に他のテイクが消えて番号がずれていても、同じテイクへ切り替える。 */
-    const from = t.takeIndex;
-    if (!this.tracks.includes(t) || !swapTake<Take>(t, t.takes.indexOf(take), TAKE_KEYS)) return false;
-    if (record) {
-      const to = t.takeIndex;
-      /* 番号で控える。切り替えは並びを変えず、並びを変える削除は履歴の上で必ず
-         先に戻る。録音の着地は末尾に足すだけなので、前の番号はずれない。 */
-      const go = (at: number) => {
-        const next = t.takes[at];
-        if (!this.tracks.includes(t) || !next) return false;
-        this.needTakeFree(t);
-        if (this.awaitsStretch(t, next)) {
-          this.settle(this.switchTake(t.id, at, false));
-          return true;
-        }
-        /* 待つものが無ければその場で切り替える。同じタスクの中で次の 1 件が続けて
-           戻されても、使うテイクはもう替わっている。 */
-        if (!swapTake<Take>(t, at, TAKE_KEYS)) return false;
-        this.takeChanged(t, `${t.name} — テイク ${t.takeIndex + 1} / ${t.takes.length} に切り替えました。`);
-        return true;
-      };
-      this.grabbed = null;
-      this.history.push({
-        label: `テイクの切り替え（${t.name}）`,
-        says: true,
-        undo: () => go(from),
-        redo: () => go(to),
-      });
+    /* 待っている間にクリップやテイクが消えていたら、切り替える相手が違うのでやめる。 */
+    if (!this.tracks.includes(t) || !t.clips.includes(c) || !t.sources.includes(take) || c.source === take) return false;
+    const before = clipsState(t);
+    if (t.clips.length === 1) {
+      /* 丸ごとの差し替え（#162 の動き）。今の置き方を控え、差し替え先の置き方を使う。 */
+      c.source.home = rawPlace(t, c.source, c);
+      c.source = take;
+      putPlace(c, clampPlace(usedPlace(t, take, take.home), take.buf.duration));
+    } else {
+      const p = retarget(c, usedOrigin(t, c.source), usedOrigin(t, take), take.buf.duration);
+      if (!p) return false;
+      c.source = take;
+      putPlace(c, p);
     }
-    this.takeChanged(t, `${t.name} — テイク ${t.takeIndex + 1} / ${t.takes.length} に切り替えました。`);
+    /* 戻すのはクリップの並びの控え（`putClips`）。控えたソースは使っていた＝ストレッチが
+       掛かっているので、戻すときに待つものは無い（設定が変わる編集は履歴を空にする）。 */
+    this.recordClips(t, `テイクの切り替え（${t.name}）`, before, () => `${t.name} — テイク ${t.sources.indexOf(c.source) + 1} / ${t.sources.length} に切り替えました。`);
+    this.takeChanged(`${t.name} — テイク ${index + 1} / ${t.sources.length} に切り替えました。`);
     return true;
   }
 
   /**
-   * テイクを消す。最後の1つは消せない（それはトラックの削除）。使っている
-   * テイクを消したら、直前のテイクに切り替わる。消したテイクは履歴の 1 件として
-   * 取っておき、ログの「元に戻す」か Ctrl+Z / Cmd+Z で戻せる（#188。トラックの
-   * 削除と同じ仕組み・#159 / #251）。
+   * テイクを消す。最後の1つは消せない（それはトラックの削除）。クリップが 1 つの
+   * トラックで使っているテイクを消したら、直前のテイク（先頭なら次）に切り替わる。
+   * 分割したクリップが使っているテイクは消せない（#255。どのクリップを何に差し替えるかが
+   * 決まらないため。先にクリップを消すか、別のテイクに切り替える）。消したテイクは
+   * 履歴の 1 件として取っておき、ログの「元に戻す」か Ctrl+Z / Cmd+Z で戻せる
+   * （#188。トラックの削除と同じ仕組み・#159 / #251）。
    */
   removeTake(id: string, index: number): Promise<boolean> {
     return this.dropTakeAt(id, index, null);
@@ -1667,71 +1847,82 @@ export class Engine {
    */
   private async dropTakeAt(id: string, index: number, again: Edit | null): Promise<boolean> {
     const t = this.find(id);
-    if (!t || t.takes.length <= 1) return false;
-    if (!Number.isInteger(index) || index < 0 || index >= t.takes.length) return false;
+    if (!t || t.sources.length <= 1) return false;
+    if (!Number.isInteger(index) || index < 0 || index >= t.sources.length) return false;
     if (this.takeLocked(t)) return false;
-    const wasActive = index === t.takeIndex;
-    if (wasActive) {
+    const take = t.sources[index];
+    const users = t.clips.filter((c) => c.source === take);
+    if (users.length && t.clips.length > 1) {
+      this.report(`${t.name} のテイク ${index + 1} は分割したクリップが使っているので消せません。先にクリップを消すか、別のテイクに切り替えてください。`);
+      return false;
+    }
+    const clip = users[0] ?? null;
+    const next = clip ? t.sources[index > 0 ? index - 1 : 1] : null;
+    if (clip && next) {
       /* 切り替え先がストレッチ待ちなら、消す前に掛けておく。 */
-      const next = t.takes[takeAfterDrop(index)];
       try {
         /* 待つものが無いときは await を挟まない（履歴からのやり直しが、呼び出しの中で
            消し終わるように。`step` の `settling`）。 */
-        if (!next || (this.awaitsStretch(t, next) && !(await this.stretchTake(t, next)))) return false;
+        if (this.awaitsStretch(t, next) && !(await this.stretchSource(t, next))) return false;
       } catch (err) {
         this.report(`${t.name} のテイクを消せませんでした（${err instanceof Error ? err.message : String(err)}）`);
         return false;
       }
       /* 待っている間に並びが変わったら、消す相手が違うのでやめる。 */
-      if (!this.tracks.includes(t) || t.takeIndex !== index || t.takes[takeAfterDrop(index)] !== next) {
+      if (!this.tracks.includes(t) || t.sources[index] !== take || clip.source !== take || t.clips.length !== 1 || !t.sources.includes(next)) {
         return false;
       }
     }
-    const take = dropTake<Take>(t, index, TAKE_KEYS);
-    if (!take) return false;
+    const before = clip ? clipsState(t) : null;
+    if (clip && next) {
+      take.home = rawPlace(t, take, clip);
+      clip.source = next;
+      putPlace(clip, clampPlace(usedPlace(t, next, next.home), next.buf.duration));
+    }
+    t.sources.splice(index, 1);
     const label = `${t.name} のテイク ${index + 1}`;
     const edit: Edit = again ?? {
       label: `${label} の削除`,
       says: true,
       undo: () => this.restoreTakes(edit),
       redo: () => {
-        if (!this.tracks.includes(t) || t.takes.length <= 1 || index >= t.takes.length) return false;
+        const at = edit.trash?.kind === "takes" ? edit.trash.items[0]?.take : undefined;
+        const i = at ? t.sources.indexOf(at) : -1;
+        if (!this.tracks.includes(t) || t.sources.length <= 1 || i < 0) return false;
         this.needTakeFree(t);
         /* 消し直しは await を挟むことがある。済むまでは控えを空にしておき、その間に
            （または消し直せずに）戻されても、居るテイクを二重に差し込まない。 */
         if (edit.trash?.kind === "takes") edit.trash.items = [];
         /* 切り替え先にストレッチを掛ける待ちが無ければ、この呼び出しの中で消し終わる。 */
-        const next = index === t.takeIndex ? t.takes[takeAfterDrop(index)] : null;
-        const work = this.dropTakeAt(t.id, index, edit);
-        if (next && this.awaitsStretch(t, next)) this.settle(work);
+        const using = t.clips.length === 1 && t.clips[0].source === at;
+        const to = using ? t.sources[i > 0 ? i - 1 : 1] : null;
+        const work = this.dropTakeAt(t.id, i, edit);
+        if (to && this.awaitsStretch(t, to)) this.settle(work);
         else void work;
         return true;
       },
     };
-    this.trashTakes(edit, t, [{ take, index }], wasActive, label, `${label} を削除しました。`);
-    if (wasActive) {
-      t.takeRev++;
-      this.rebuildIfPlaying();
-    }
+    this.trashTakes(edit, t, [{ take, index }], before, label, `${label} を削除しました。`);
+    if (clip) this.rebuildIfPlaying();
     this.refreshTelemetry();
     this.touched();
     return true;
   }
 
   /**
-   * 使っているテイク以外を全部消す（採用テイクが決まったあとの片付け）。
-   * 鳴っている音は変わらない。まとめて「元に戻す」で戻せる（#188）。
+   * どのクリップからも指されていないテイクを全部消す（採用テイクが決まったあとの片付け・
+   * #258 の読み替え）。鳴っている音は変わらない。まとめて「元に戻す」で戻せる（#188）。
    */
   removeOtherTakes(id: string): boolean {
     const t = this.find(id);
-    if (!t || t.takes.length <= 1) return false;
+    if (!t || !this.unusedTakes(t).length) return false;
     if (this.takeLocked(t)) return false;
     const edit: Edit = {
       label: "",
       says: true,
       undo: () => this.restoreTakes(edit),
       redo: () => {
-        if (!this.tracks.includes(t) || t.takes.length <= 1) return false;
+        if (!this.tracks.includes(t) || !this.unusedTakes(t).length) return false;
         this.needTakeFree(t);
         this.dropOtherTakes(t, edit);
         return true;
@@ -1741,11 +1932,18 @@ export class Engine {
     return true;
   }
 
+  /** どのクリップからも指されていないテイクの番号（小さい順）。 */
+  private unusedTakes(t: Track): number[] {
+    return unusedSources(t.sources.length, t.clips.map((c) => t.sources.indexOf(c.source)));
+  }
+
   private dropOtherTakes(t: Track, edit: Edit): void {
-    const items = keepOnlyActive<Take>(t);
+    const drop = this.unusedTakes(t);
+    const items = drop.map((index) => ({ take: t.sources[index], index }));
+    t.sources = t.sources.filter((_, i) => !drop.includes(i));
     const label = `${t.name} の使っていないテイク ${items.length} つ`;
     edit.label = `${label} の削除`;
-    this.trashTakes(edit, t, items, false, label, `${label} を削除しました。`);
+    this.trashTakes(edit, t, items, null, label, `${label} を削除しました。`);
     /* 鳴っているテイクは同じなので、再生は組み直さない（途切れさせない）。 */
     this.refreshTelemetry();
     this.touched();
@@ -1759,8 +1957,8 @@ export class Engine {
   private trashTakes(
     edit: Edit,
     t: Track,
-    items: { take: Take; index: number }[],
-    wasActive: boolean,
+    items: { take: Source; index: number }[],
+    clips: ClipsState | null,
     label: string,
     message: string,
   ): void {
@@ -1769,7 +1967,7 @@ export class Engine {
       kind: "takes",
       track: t,
       items,
-      wasActive,
+      clips,
       stretch: t.stretch ? { ...t.stretch } : null,
       label,
       message,
@@ -1782,8 +1980,9 @@ export class Engine {
   }
 
   /**
-   * 消したテイクを、元の番号へ戻す（#188）。位置・トリム・フェードはテイクが
-   * 持っているのでそのまま。使っていたテイクを消していたなら、また使う状態へ戻す。
+   * 消したテイクを、元の番号へ戻す（#188）。録った位置と丸ごと使うときの置き方は
+   * テイクが持っているのでそのまま。使っていたテイクを消していたなら、クリップの並びを
+   * 消す前へ戻して、また使う状態にする。
    *
    * 消してから戻すまでの間に、録音の着地でテイクが足されていることがある（裏の
    * 処理なので取り消しは終わらない・#192）。足されたテイクは消さず、戻したテイクの
@@ -1798,17 +1997,15 @@ export class Engine {
        いる。ここへ違う設定のまま来ることは無いはずだが、もし違えば、古い設定が
        掛かったテイクをそのまま戻さない（等倍に戻し、次に使うときに掛け直す）。 */
     const same = s.stretch?.tempo === t.stretch?.tempo && s.stretch?.semitones === t.stretch?.semitones;
-    let first = -1;
     for (const { take, index } of s.items) {
-      if (!same && take.buf !== take.rawBuf) fitBuffer(take, take.rawBuf, true);
-      const at = insertTake<Take>(t, index, take);
-      if (first < 0) first = at;
+      if (!same) take.buf = take.rawBuf;
+      t.sources.splice(Math.max(0, Math.min(index, t.sources.length)), 0, take);
     }
     /* 計算中のストレッチは、いま使っているテイクへ結果を載せる。その間は使う
-       テイクを入れ替えない（番号だけ戻す）。 */
-    const reuse = s.wasActive && same && !this.stretching.has(t.id) && swapTake<Take>(t, first, TAKE_KEYS);
-    if (reuse) {
-      t.takeRev++;
+       テイクを入れ替えない（並びだけ戻す）。 */
+    const reuse = s.clips !== null && same && !this.stretching.has(t.id) && s.clips.every((x) => t.sources.includes(x.source));
+    if (reuse && s.clips) {
+      this.putClipsNow(t, s.clips);
       this.rebuildIfPlaying();
     }
     this.refreshTelemetry();
@@ -1819,15 +2016,97 @@ export class Engine {
   }
 
   /**
-   * 選択中のトラックのテイクを前後に送る（キーボード用）。`step` は -1 / +1。
-   * 端では止まる（回り込むと、最後のテイクから不意に最初へ飛ぶ）。
+   * 選択中のクリップのテイクを前後に送る（キーボード用・#255 でクリップ単位）。`step` は
+   * -1 / +1。分割したクリップでは、その区間を録っていないテイクを飛ばす。端では止まる
+   * （回り込むと、最後のテイクから不意に最初へ飛ぶ）。
    */
   stepTakeOfSelected(step: -1 | 1): void {
     const t = this.selectedId ? this.find(this.selectedId) : undefined;
-    if (!t || t.takes.length <= 1) return;
-    const next = t.takeIndex + step;
-    if (next < 0 || next >= t.takes.length) return;
-    void this.selectTake(t.id, next);
+    if (!t || t.sources.length <= 1) return;
+    const c = this.takeClip(t);
+    if (!c) {
+      this.report(`${t.name} はクリップが複数あります。テイクを送るクリップを選んでください。`);
+      return;
+    }
+    for (let i = t.sources.indexOf(c.source) + step; i >= 0 && i < t.sources.length; i += step) {
+      if (!this.takeFits(t, c, t.sources[i])) continue;
+      void this.selectTake(t.id, i, c.id);
+      return;
+    }
+  }
+
+  /**
+   * 再生ヘッドの位置で、クリップを 2 つに分ける（#255）。`clipId` を省くと選択中の
+   * クリップ。選んでいなければ、トラックのクリップのうち再生ヘッドにかかっているもの。
+   * 再生ヘッドがクリップの外・端に近すぎる（最短長より短くなる）なら何もしない。
+   *
+   * 分けたクリップは同じソースを指すので PCM は増えない。切る位置はサンプルの境目に
+   * 丸めるので、分けただけでは音は変わらない（書き出しも一致する）。後半を選ぶ。
+   * 履歴に積み、Undo で 1 つに戻る。分けられたら true。
+   */
+  splitAtPlayhead(id?: string, clipId?: string | null): boolean {
+    const t = id ? this.find(id) : this.selectedId ? this.find(this.selectedId) : undefined;
+    if (!t) {
+      if (!id) this.say("分割するクリップ（かトラック）を選んでください。");
+      return false;
+    }
+    if (!this.takesAllowed(t)) {
+      this.say(`${t.name} はパターンから音を作るトラックなので、クリップを分割できません。切るならパターンを編集してください。`);
+      return false;
+    }
+    const at = this.now();
+    const sel = this.selectedClip();
+    const c =
+      (clipId ? t.clips.find((x) => x.id === clipId) : sel?.track === t ? sel.clip : null) ??
+      t.clips[clipAt(t.clips, at)] ??
+      null;
+    if (!c) {
+      this.say(`${t.name} — 再生ヘッドの位置にクリップがありません。`);
+      return false;
+    }
+    const halves = splitPlace(c, at, c.source.buf.sampleRate);
+    if (!halves) {
+      this.say(`${t.name} — 再生ヘッドがクリップの外か、端に近すぎるので分割しません。`);
+      return false;
+    }
+    const before = clipsState(t);
+    const right = makeClip(c.source, halves[1]);
+    putPlace(c, halves[0]);
+    t.clips.splice(t.clips.indexOf(c) + 1, 0, right);
+    this.selectedId = t.id;
+    this.selectedClipId = right.id;
+    this.recordClips(t, `クリップの分割（${t.name}）`, before);
+    this.rebuildIfPlaying();
+    this.say(`${t.name} を ${at.toFixed(2)}s で分割しました（クリップ ${t.clips.length} つ）。`);
+    this.touched();
+    return true;
+  }
+
+  /**
+   * クリップを消す（#255）。最後の 1 つを消しても空のトラックは残す（決定 5。トラックは
+   * FX や音量の設定を持っている）。ソース（テイク）は残す。ドラム / 打ち込みのクリップは
+   * パターンの音そのものなので、クリップだけは消さずにトラックを消す。履歴に積む。
+   */
+  removeClip(id: string, clipId: string): void {
+    const t = this.find(id);
+    const c = t?.clips.find((x) => x.id === clipId);
+    if (!t || !c) return;
+    if (!this.takesAllowed(t)) {
+      this.remove(id);
+      return;
+    }
+    const before = clipsState(t);
+    this.stopClip(c);
+    t.clips = t.clips.filter((x) => x !== c);
+    if (this.selectedClipId === c.id) this.selectedClipId = null;
+    this.recordClips(t, `クリップの削除（${t.name}）`, before);
+    this.rebuildIfPlaying();
+    this.say(
+      t.clips.length
+        ? `${t.name} のクリップを削除しました（残り ${t.clips.length} つ）。`
+        : `${t.name} のクリップを削除しました。トラックは空のまま残っています（トラックごと消すならヘッダを選んで Delete）。`,
+    );
+    this.touched();
   }
 
   /**
@@ -1847,30 +2126,33 @@ export class Engine {
     }
     for (const t of all) {
       names.push(t.name);
-      for (const k of eachTake<Take>(t)) names.push(k.srcName);
+      for (const k of t.sources) names.push(k.srcName);
     }
     return nextNumber(names, prefix);
   }
 
   /** 波形描画用。React には流さず、Clip から直に読む。トリム範囲だけ畳む。 */
-  peaksFor(id: string, cols: number): Peaks | null {
-    const t = this.find(id);
-    if (!t) return null;
-    if (!t.peaks || t.peaks.cols !== cols) {
-      const data = t.buf.getChannelData(0);
-      const a = Math.floor(t.trimStart * t.buf.sampleRate);
-      const b = Math.min(data.length, Math.ceil(t.trimEnd * t.buf.sampleRate));
-      t.peaks = computePeaks(data.subarray(a, b), cols);
+  peaksFor(id: string, clipId: string, cols: number): Peaks | null {
+    const c = this.find(id)?.clips.find((x) => x.id === clipId);
+    if (!c) return null;
+    if (!c.peaks || c.peaks.cols !== cols) {
+      const buf = c.source.buf;
+      const data = buf.getChannelData(0);
+      const a = Math.floor(c.trimStart * buf.sampleRate);
+      const b = Math.min(data.length, Math.ceil(c.trimEnd * buf.sampleRate));
+      c.peaks = computePeaks(data.subarray(a, b), cols);
     }
-    return t.peaks;
+    return c.peaks;
   }
 
   private refreshTelemetry(): void {
-    /* 使っていないテイクの PCM もメモリには乗っている（#162）。 */
-    const ram = this.tracks.reduce(
-      (n, t) => n + eachTake<Take>(t).reduce((m, k) => m + k.buf.length * k.buf.numberOfChannels * 4, 0),
-      0,
-    );
+    /* 使っていないテイクの PCM もメモリには乗っている（#162）。同じバッファは 1 回だけ
+       数える——分割したクリップ（#255）と複製したトラック（#77）は参照を共有していて、
+       実際のメモリは増えていない。 */
+    const bufs = new Set<AudioBuffer>();
+    for (const t of this.tracks) for (const k of t.sources) bufs.add(k.buf);
+    let ram = 0;
+    for (const b of bufs) ram += b.length * b.numberOfChannels * 4;
     this.telemetry = {
       ...this.telemetry,
       decoded: this.decodeTotal ? `${this.decodeTotal.toFixed(0)} ms` : "—",
@@ -2078,54 +2360,40 @@ export class Engine {
     };
     for (let i = 0; i < meta.tracks.length; i++) {
       const m = meta.tracks[i];
-      const slots = m.takes ?? [null];
       const mine = blobs.slice(ranges[i].start, ranges[i].start + ranges[i].count);
-      if (mine.length !== slots.length || mine.some((b) => !(b instanceof Blob))) {
+      if (mine.length !== m.sources.length || mine.some((b) => !(b instanceof Blob))) {
         throw new Error(`${m.name} の音声が足りません`);
       }
+      /* パターンが音の正本のトラック（ドラム / 打ち込み）はソース 1 つ・クリップ 1 つ
+         （`takesAllowed`）。手で書き換えた保存に余分があっても、載せずに捨てる。 */
+      const pattern = isDrumsFile({ name: m.sources[0].srcName }) || isRollFile({ name: m.sources[0].srcName });
+      const sourceMetas = pattern ? m.sources.slice(0, 1) : m.sources;
+      const clipMetas = pattern
+        ? [m.clips.find((c) => c.source === 0) ?? { source: 0, ...m.sources[0].home }]
+        : m.clips;
+      const stretch = normalizeStretch(m.stretch);
+      const used = new Set(clipMetas.map((c) => c.source));
       /* ingest と同じく1つずつ。並列に読むと PCM が一度にメモリへ乗る。
          テイクは全部ここでデコードする（#163）。使うときまで遅らせると、
-         切り替えのたびにデコード待ちが入り、失敗もそこで初めて分かる。 */
-      const at = slots.indexOf(null);
-      const stretch = normalizeStretch(m.stretch);
-      // oxlint-disable-next-line no-await-in-loop
-      const active = await decode(m.srcName, mine[at], m.midiChannel, {
-        offset: m.offset,
-        trimStart: m.trimStart,
-        stretch: isIdentity(stretch) ? null : stretch,
-      });
-      // oxlint-disable-next-line no-await-in-loop
-      const stretched = isIdentity(stretch) ? null : await stretchInWorker(ctx, active.buf, stretch);
-      const parked: (Take | null)[] = [];
-      for (let j = 0; j < slots.length; j++) {
-        const k = slots[j];
-        if (!k) {
-          parked.push(null);
-          continue;
-        }
+         切り替えのたびにデコード待ちが入り、失敗もそこで初めて分かる。
+         ストレッチはクリップが使っているソースにだけ掛け、使っていないソースは等倍の
+         まま置く（次に使うときに掛かる・`stretchSource`）。 */
+      const decoded = [];
+      for (let j = 0; j < sourceMetas.length; j++) {
+        /* ドラム / 打ち込みは置かれた位置のテンポで鳴らす（#216）。クリップは 1 つ。 */
+        const at = pattern ? clipMetas[0] : undefined;
         // oxlint-disable-next-line no-await-in-loop
-        const d = await decode(k.srcName, mine[j], m.midiChannel);
-        /* 使っていないテイクは等倍のまま置く。保存値も等倍の秒数（`TakeMeta`）。
-           ストレッチは次に使うときに掛かる（`stretchTake`）。 */
-        const trimEnd = clamp(k.trimEnd, 0, d.buf.duration);
-        const trimStart = clamp(k.trimStart, 0, trimEnd);
-        const eff = trimEnd - trimStart;
-        const fadeIn = clamp(k.fadeIn, 0, eff);
-        parked.push({
-          srcName: k.srcName,
-          srcBytes: d.blob,
-          buf: d.buf,
-          rawBuf: d.buf,
-          offset: Math.max(0, k.offset),
-          trimStart,
-          trimEnd,
-          fadeIn,
-          fadeOut: clamp(k.fadeOut, 0, Math.max(0, eff - fadeIn)),
-          decodeMs: d.ms,
-          peaks: null,
-        });
+        const d = await decode(
+          sourceMetas[j].srcName,
+          mine[j],
+          m.midiChannel,
+          at && { offset: at.offset, trimStart: at.trimStart, stretch: isIdentity(stretch) ? null : stretch },
+        );
+        // oxlint-disable-next-line no-await-in-loop
+        const stretched = used.has(j) && !isIdentity(stretch) ? (await stretchInWorker(ctx, d.buf, stretch)).buf : null;
+        decoded.push({ ...d, stretched });
       }
-      prepared.push({ m, ...active, stretch, stretched, parked });
+      prepared.push({ m, decoded, sourceMetas, clipMetas, stretch });
     }
 
     this.resetRecordingForProject();
@@ -2138,41 +2406,50 @@ export class Engine {
        履歴は丸ごと前のプロジェクトのものなので空にする（#251）。 */
     this.history.clear();
     this.grabbed = null;
-    for (const { m, blob, buf, ms, drums, roll, resizedFrom, lt, stretch, stretched, parked } of prepared) {
-      this.decodeTotal += ms + parked.reduce((n, k) => n + (k?.decodeMs ?? 0), 0);
-      const t = this.push(m.name, m.srcName, blob, buf, ms);
+    for (const { m, decoded, sourceMetas, clipMetas, stretch } of prepared) {
+      this.decodeTotal += decoded.reduce((n, d) => n + d.ms, 0);
+      const first = decoded[0];
+      const t = this.push(m.name, sourceMetas[0].srcName, first.blob, first.buf, first.ms);
       if (typeof m.id === "string" && /^t[a-z0-9]+$/.test(m.id) && !this.find(m.id)) t.id = m.id;
       t.midiChannel = m.midiChannel ?? null;
-      t.drums = drums;
-      t.roll = roll;
-      t.patternTempo = drums || roll ? lt : null;
-      /* ストレッチはトリムより先にかける（#25）。保存されているトリム・フェードは
-         ストレッチ後の秒数なので、順序を逆にすると二重に伸縮する。 */
-      if (stretched) this.putStretched(t, stretched.buf, stretch, false);
+      t.drums = first.drums;
+      t.roll = first.roll;
+      t.patternTempo = first.drums || first.roll ? first.lt : null;
+      t.stretch = isIdentity(stretch) ? null : stretch;
+      t.sources = sourceMetas.map((k, j) => {
+        const d = decoded[j];
+        const src = makeSource(k.srcName, d.blob, d.buf, d.ms, wholePlace(d.buf));
+        /* ストレッチはトリムより先にかける（#25）。クリップのトリム・フェードは
+           ストレッチ後の秒数なので、順序を逆にすると二重に伸縮する。 */
+        if (d.stretched) src.buf = d.stretched;
+        /* 録った位置と丸ごと使うときの置き方は等倍の秒。v3 までの保存から移した、使って
+           いたテイク（`used`）だけはストレッチ後の秒なので、長さの比で等倍へ直す。 */
+        const back = k.used && d.stretched ? d.buf.duration / d.stretched.duration : 1;
+        src.origin = { offset: k.origin.offset, trimStart: clamp(k.origin.trimStart * back, 0, d.buf.duration) };
+        src.home = clampPlace(
+          { offset: k.home.offset, trimStart: k.home.trimStart * back, trimEnd: k.home.trimEnd * back, fadeIn: k.home.fadeIn * back, fadeOut: k.home.fadeOut * back },
+          d.buf.duration,
+        );
+        return src;
+      });
+      t.clips = clipMetas.map((c) => {
+        const src = t.sources[c.source];
+        const place = clampPlace(c, src.buf.duration);
+        /* 拍子を変えた直後、格子の組み直しが載る前に保存されたプロジェクト（#219）。保存された
+           トリムは組み直す前の長さのものなので、拍子を変えたときと同じ持ち越し方をする
+           （右端まで使っていたクリップは、伸びた格子の右端まで）。保存の秒数はストレッチ後。 */
+        const resizedFrom = decoded[c.source].resizedFrom;
+        if (resizedFrom !== null) {
+          const from = resizedFrom * (t.stretch ? timeRatio(t.stretch) : 1);
+          Object.assign(place, keepTrimOnResize({ trimStart: place.trimStart, trimEnd: Math.min(c.trimEnd, from), fadeIn: place.fadeIn, fadeOut: place.fadeOut }, from, src.buf.duration));
+        }
+        return makeClip(src, place);
+      });
       t.vol = clamp(m.vol, 0, 1.4);
       t.panv = clamp(m.panv, -1, 1);
       t.pan.pan.value = t.panv;
       t.mute = m.mute;
       t.solo = m.solo;
-      t.offset = Math.max(0, m.offset);
-      t.trimEnd = clamp(m.trimEnd, 0, t.buf.duration);
-      t.trimStart = clamp(m.trimStart, 0, t.trimEnd);
-      const eff = t.trimEnd - t.trimStart;
-      t.fadeIn = clamp(m.fadeIn, 0, eff);
-      t.fadeOut = clamp(m.fadeOut, 0, Math.max(0, eff - t.fadeIn));
-      /* 拍子を変えた直後、格子の組み直しが載る前に保存されたプロジェクト（#219）。保存された
-         トリムは組み直す前の長さのものなので、拍子を変えたときと同じ持ち越し方をする
-         （右端まで使っていたクリップは、伸びた格子の右端まで）。保存の秒数はストレッチ後。 */
-      if (resizedFrom !== null) {
-        const from = resizedFrom * (stretched ? timeRatio(stretch) : 1);
-        Object.assign(t, keepTrimOnResize({ trimStart: t.trimStart, trimEnd: Math.min(m.trimEnd, from), fadeIn: t.fadeIn, fadeOut: t.fadeOut }, from, t.buf.duration));
-      }
-      /* パターンが音の正本のトラックにはテイクを重ねられない（`takesAllowed`）。
-         手で書き換えた保存にあっても、載せずに捨てる。 */
-      if (parked.length > 1 && this.takesAllowed(t)) {
-        t.takes = parked;
-        t.takeIndex = parked.indexOf(null);
-      }
       this.applyFx(t, m.fx);
       t.color = m.color;
       t.bus = m.bus ?? null;
@@ -2226,7 +2503,7 @@ export class Engine {
 
     const bytes = new Blob([encodeDrumPattern(pattern)], { type: "application/json" });
     t.drums = pattern;
-    t.srcBytes = bytes;
+    t.sources[0].srcBytes = bytes;
     this.putPatternAudio(t, raw, buf, need, edited, resized);
     this.report(
       `${t.name} — ${localTempoLabel(need)} / ${pattern.bars}小節 / ${hits}発 / ${buf.duration.toFixed(2)}s（レンダー ${ms.toFixed(0)}ms）`,
@@ -2394,8 +2671,10 @@ export class Engine {
     /* テンポが 1 つの曲は、どこに置いても同じ時計（今までどおり）。 */
     if (isSingle(this.tempo)) return [{ step: 0, bpm: this.tempo[0].bpm }];
     const ratio = t.stretch ? timeRatio(t.stretch) : 1;
-    const trimSec = edited ? 0 : t.trimStart / ratio;
-    return localTempo(this.tempo, patternAnchor(this.tempo, t.offset, trimSec, t.patternTempo), n);
+    /* ドラム / 打ち込みのクリップはいつも 1 つ（#255）。 */
+    const c = t.clips[0];
+    const trimSec = edited || !c ? 0 : c.trimStart / ratio;
+    return localTempo(this.tempo, patternAnchor(this.tempo, c?.offset ?? 0, trimSec, t.patternTempo), n);
   }
 
   /**
@@ -2412,37 +2691,40 @@ export class Engine {
     /** 拍子の変更で格子の長さ（ステップ数）が変わった。中身は同じで、尻に無音が足されただけ。 */
     resized: boolean,
   ): void {
+    /* ドラム / 打ち込みはソース 1 つ・クリップ 1 つ（分割の対象外・#255）。 */
+    const source = t.sources[0];
+    const c = t.clips[0];
     const before = {
-      trimStart: t.trimStart, trimEnd: t.trimEnd, fadeIn: t.fadeIn, fadeOut: t.fadeOut,
-      duration: t.buf.duration, tempo: t.patternTempo ?? tempo,
+      trimStart: c.trimStart, trimEnd: c.trimEnd, fadeIn: c.fadeIn, fadeOut: c.fadeOut,
+      duration: source.buf.duration, tempo: t.patternTempo ?? tempo,
     };
-    t.rawBuf = raw;
+    source.rawBuf = raw;
     t.patternTempo = tempo;
     const was = constantBpm(before.tempo);
     const bpm = constantBpm(tempo);
     if (was === null || bpm === null) {
       /* テンポの変わり目をまたぐ（またいでいた）パターン（#216）。尺の比を一律に掛けると
          変わり目の前後で切る場所がずれるので、切ってある場所をステップで保つ。 */
-      this.putStretched(t, buf, t.stretch, false);
+      this.putStretched(t, new Map([[source, buf]]), t.stretch, false);
       if (!edited) {
         const ratio = t.stretch ? timeRatio(t.stretch) : 1;
-        Object.assign(t, retimeTrim(before, before.tempo, tempo, ratio, before.duration, buf.duration));
+        Object.assign(c, retimeTrim(before, before.tempo, tempo, ratio, before.duration, buf.duration));
       }
     } else {
       /* テンポだけが変わったときは、トリムとフェードを尺の比率で保つ（#214）。
          中身は同じなので、切ってあった場所は新しいテンポでも同じ拍に当たる。 */
-      this.putStretched(t, buf, t.stretch, !edited && !resized);
+      this.putStretched(t, new Map([[source, buf]]), t.stretch, !edited && !resized);
       /* 拍子の変更で長さが変わったときは、尺の比率では保てない（伸びたのは尻の無音で、
          打点の秒は変わっていない）。秒のまま保ち、テンポも同時に変わっていればその
          比率だけ掛ける（#219）。 */
-      if (resized) Object.assign(t, keepTrimOnResize(before, before.duration, buf.duration, was / bpm));
+      if (resized) Object.assign(c, keepTrimOnResize(before, before.duration, buf.duration, was / bpm));
     }
+    /* 丸ごと使うときの置き方も新しい尺へ（保存に載る。等倍の秒）。 */
+    source.origin = { offset: c.offset, trimStart: 0 };
+    source.home = wholePlace(raw, c.offset);
     if (!edited) return;
     // パターンの編集後は新しい尺全体を使う。
-    t.trimStart = 0;
-    t.trimEnd = buf.duration;
-    t.fadeIn = 0;
-    t.fadeOut = 0;
+    putPlace(c, wholePlace(buf, c.offset));
   }
 
   /**
@@ -2534,7 +2816,7 @@ export class Engine {
     const currentRoll = { ...roll, octave: t.roll.octave };
     const bytes = new Blob([encodeRoll(currentRoll)], { type: "application/json" });
     t.roll = currentRoll;
-    t.srcBytes = bytes;
+    t.sources[0].srcBytes = bytes;
     this.putPatternAudio(t, r.buf, buf, need, edited, resized);
     this.report(
       `${t.name} — ${localTempoLabel(need)} / ${roll.bars}小節 / ${roll.notes.length}音 / ${buf.duration.toFixed(2)}s（レンダー ${r.ms.toFixed(0)}ms）`,
@@ -2751,7 +3033,7 @@ export class Engine {
 
   /** 録り直しの録音先にできるか。マイク録音で作った音声のトラックだけ。 */
   private retakeable(t: Track): boolean {
-    return this.takesAllowed(t) && REC_SRC.test(t.srcName);
+    return this.takesAllowed(t) && REC_SRC.test(t.sources[0].srcName);
   }
 
   /** いま ● を押したら録り直しになるトラック。選択中の録音トラック、無ければ null。 */
@@ -2827,24 +3109,12 @@ export class Engine {
    * 元ファイルも周ごとの WAV にする——録音の webm は途中で切れず、全テイクに
    * 同じ webm を持たせると、保存も復元後のメモリもテイクの数だけ膨らむ。
    */
-  private cutPasses(buf: AudioBuffer, name: string, spans: ReturnType<typeof passSpans>, ms: number): Take[] {
+  private cutPasses(buf: AudioBuffer, name: string, spans: ReturnType<typeof passSpans>, ms: number): Source[] {
     const ctx = this.audio();
     return spans.map((span, i) => {
       const cut = slicePhrase(ctx, buf, span.from, span.to - span.from);
-      return {
-        srcName: `${name}-${i + 1}.wav`,
-        srcBytes: encodeWav(cut),
-        buf: cut,
-        rawBuf: cut,
-        offset: span.offset,
-        trimStart: 0,
-        trimEnd: cut.duration,
-        fadeIn: 0,
-        fadeOut: 0,
-        /* デコードは録音全体で1回。先頭のテイクに載せて、合計を合わせる。 */
-        decodeMs: i === 0 ? ms : 0,
-        peaks: null,
-      };
+      /* デコードは録音全体で1回。先頭のテイクに載せて、合計を合わせる。 */
+      return makeSource(`${name}-${i + 1}.wav`, encodeWav(cut), cut, i === 0 ? ms : 0, wholePlace(cut, span.offset));
     });
   }
 
@@ -2859,26 +3129,15 @@ export class Engine {
     passes: RecPass[],
     spans: ReturnType<typeof passSpans>,
     ms: number,
-  ): Take {
+  ): Source {
     /* 保存（#18）用に、エンコード済みの録音チャンクを元ファイルとして持たせる。 */
     const ext = blob.type.includes("ogg") ? "ogg" : blob.type.includes("mp4") ? "m4a" : "webm";
     /* 短すぎて周が1つも残らなかったときも、長さ 0 のクリップにはしない
        （`takeSpan` が最短の実効長を残す）。 */
     const whole = takeSpan(emptyTake(passes[0]?.at ?? 0, passes[0]?.from ?? 0), buf.duration, MIN_CLIP);
     const span = spans[0] ?? { offset: whole.offset, from: whole.trimStart, to: buf.duration };
-    return {
-      srcName: `${name}.${ext}`,
-      srcBytes: blob,
-      buf,
-      rawBuf: buf,
-      offset: span.offset,
-      trimStart: span.from,
-      trimEnd: span.to,
-      fadeIn: 0,
-      fadeOut: 0,
-      decodeMs: ms,
-      peaks: null,
-    };
+    /* 録った位置は「バッファの lead 秒目が、録り始めた位置に録れていた」（#255）。 */
+    return makeSource(`${name}.${ext}`, blob, buf, ms, wholePlace(buf, span.offset, span.from, span.to));
   }
 
   /** 停止後の後始末とトラック化。着地するまでの約束を `landing` に置く（#164）。 */
@@ -2953,12 +3212,14 @@ export class Engine {
       const use = spans.length > 1 ? chosenPass(spans) : 0;
       const first = takes[0];
       const where =
-        `${buf.numberOfChannels}ch / ${buf.sampleRate}Hz / 位置 ${takes[use].offset.toFixed(2)}s / デコード ${ms.toFixed(0)}ms`;
+        `${buf.numberOfChannels}ch / ${buf.sampleRate}Hz / 位置 ${takes[use].home.offset.toFixed(2)}s / デコード ${ms.toFixed(0)}ms`;
       /** ログの書き出し。`retake` は録り直し（既にあるトラックへ足した）かどうか。 */
-      const landed = (t: Track, retake: boolean) =>
-        takes.length > 1
-          ? `${t.name} — ${takes.length} 周を ${takes.length} テイクに分けました（使うのはテイク ${t.takeIndex + 1}）/ ${where}`
-          : `${t.name} — ${retake ? `テイク ${t.takeIndex + 1} / ` : ""}${(first.trimEnd - first.trimStart).toFixed(2)}s / ${where}`;
+      const landed = (t: Track, retake: boolean) => {
+        const no = t.sources.indexOf(takes[use]) + 1;
+        return takes.length > 1
+          ? `${t.name} — ${takes.length} 周を ${takes.length} テイクに分けました（使うのはテイク ${no}）/ ${where}`
+          : `${t.name} — ${retake ? `テイク ${no} / ` : ""}${lengthOf(first.home).toFixed(2)}s / ${where}`;
+      };
 
       /* 録り直し: 録音先に新しいテイクとして載せる。録音中に録音先が消された・
          ストレッチの計算が走っている、などで載せられなければ、録った音を
@@ -2976,16 +3237,14 @@ export class Engine {
 
       /* 録り直しに回して載せられなかったテイクには、録音先のストレッチが掛かって
          いることがある。新しいトラックは等倍なので、掛かったぶんは戻す。 */
-      for (const k of takes) if (k.buf !== k.rawBuf) fitBuffer(k, k.rawBuf, true);
+      for (const k of takes) k.buf = k.rawBuf;
       this.decodeTotal += ms;
       dropProvisional();
-      const t = this.push(name, first.srcName, first.srcBytes, first.buf, ms);
-      /* 組み直しの前に入れること。 */
-      t.offset = first.offset;
-      t.trimStart = first.trimStart;
-      t.trimEnd = first.trimEnd;
-      for (const k of takes.slice(1)) addTake<Take>(t, k, TAKE_KEYS);
-      swapTake<Take>(t, use, TAKE_KEYS);
+      const chosen = takes[use];
+      const t = this.push(name, chosen.srcName, chosen.srcBytes, chosen.buf, ms, chosen.home);
+      /* 組み直しの前に入れること。全テイクを並べ、使うテイクを指すクリップを 1 つ置く。 */
+      t.sources = takes;
+      t.clips[0].source = chosen;
       /* デコード中に再生が始まっていたら、録音トラックもその場から鳴らす（#50）。
          ● での停止は再生も止める（#147）が、デバイス切断などで録音だけが
          止まったときや、デコード中に再生し直したときはここで拾う。
@@ -3430,7 +3689,15 @@ export class Engine {
       if (to !== sec) moved = true;
       return to;
     };
-    for (const t of this.tracks) for (const k of eachTake<Take>(t)) k.offset = shift(k.offset);
+    /* クリップの位置と、ソースの録った位置・丸ごと使うときの位置（#255）を同じ規則で動かす。
+       同じ値は同じ値へ動くので、分割したクリップの組と録った位置の関係も崩れない。 */
+    for (const t of this.tracks) {
+      for (const c of t.clips) c.offset = shift(c.offset);
+      for (const k of t.sources) {
+        k.origin.offset = mover.move(k.origin.offset);
+        k.home.offset = mover.move(k.home.offset);
+      }
+    }
     /* 前の変更で切り詰められた区間は、切り詰める前の値のほうを動かす（`loopWanted`）。 */
     const held = this.loopWanted;
     const from = held && held.tempo === this.tempo && sameLoop(this.loop, held.got) ? held.want : this.loop;
@@ -3439,15 +3706,24 @@ export class Engine {
     /* 消して履歴に取ってあるものも一緒に動かす。戻したときに、消したときの拍の位置へ
        戻る（#159）。音には効かないので `moved` には数えない。やり直し側の 1 件が持つ
        トラック / テイクは今のトラックの中に戻っていることがあるので、二重に動かさない。 */
-    const seen = new Set<Take>(this.tracks.flatMap((t) => eachTake<Take>(t)));
-    const park = (k: Take) => {
-      if (seen.has(k)) return;
-      seen.add(k);
-      k.offset = mover.move(k.offset);
+    const seenClips = new Set<Clip>(this.tracks.flatMap((t) => t.clips));
+    const seenSources = new Set<Source>(this.tracks.flatMap((t) => t.sources));
+    const parkSource = (k: Source) => {
+      if (seenSources.has(k)) return;
+      seenSources.add(k);
+      k.origin.offset = mover.move(k.origin.offset);
+      k.home.offset = mover.move(k.home.offset);
+    };
+    const parkClip = (c: Clip) => {
+      if (seenClips.has(c)) return;
+      seenClips.add(c);
+      c.offset = mover.move(c.offset);
     };
     for (const { trash } of this.history.entries()) {
-      if (trash?.kind === "track") eachTake<Take>(trash.track).forEach(park);
-      else if (trash) for (const { take } of trash.items) park(take);
+      if (trash?.kind === "track") {
+        trash.track.clips.forEach(parkClip);
+        trash.track.sources.forEach(parkSource);
+      } else if (trash) for (const { take } of trash.items) parkSource(take);
     }
     const seek = mover.move(at);
     this.beatMemo = mover.memo;
@@ -3718,55 +3994,108 @@ export class Engine {
 
   setPxPerSec(v: number): void {
     this.pxPerSec = v;
-    for (const t of this.tracks) t.peaks = null;
+    for (const t of this.tracks) for (const c of t.clips) c.peaks = null;
     this.emit();
   }
 
   /* ── クリップの移動 ────────────────────────────────────────────────── */
 
-  /** ドラッグの最初の 1 回の前に、掴む前の形を控える（#251。`grabbed` のコメント）。 */
+  /** ドラッグ中のクリップ。 */
+  private clipOf(id: string, clipId: string): { t: Track; c: Clip } | null {
+    const t = this.find(id);
+    const c = t?.clips.find((x) => x.id === clipId);
+    return t && c ? { t, c } : null;
+  }
+
+  /** ドラッグの最初の 1 回の前に、掴む前の並びを控える（#251。`grabbed` のコメント）。 */
   private grab(t: Track): void {
-    if (this.grabbed?.track !== t) this.grabbed = { track: t, shape: clipShape(t) };
+    if (this.grabbed?.track !== t) this.grabbed = { track: t, state: clipsState(t) };
   }
 
   /**
    * ドラッグを離したとき（`commitOffset` / `commitTrim` / `commitFade`）に、掴む前の
-   * 形 → 離した形を履歴に 1 件積む（#251）。途中の値は積まない。移動もトリムも
-   * フェードも同じ 5 つの値の組なので、戻し方は 1 通りで済む（左端のトリムは
-   * 開始位置も一緒に動く）。
+   * 並び → 離した並びを履歴に 1 件積む（#251）。途中の値は積まない。
    */
   private recordClip(t: Track, label: string): void {
-    const before = this.grabbed?.track === t ? this.grabbed.shape : null;
+    const before = this.grabbed?.track === t ? this.grabbed.state : null;
     this.grabbed = null;
-    if (!before) return;
-    const after = clipShape(t);
-    if ((Object.keys(after) as (keyof ClipShape)[]).every((k) => after[k] === before[k])) return;
-    /* 値はテイクごとのもの。録音の着地で使うテイクが替わっていたら、別のテイクへは書かない
-       （その 1 件は捨てる）。履歴からのテイクの切り替えが載る途中なら `step` が先に止める。 */
-    const take = t.takeIndex;
-    const put = (s: ClipShape): boolean => {
-      if (!this.tracks.includes(t) || t.takeIndex !== take) return false;
-      /* 控えた後に音が作り直されて全長が変わっていたら、今の全長との比で伸縮して
-         から書く（`ClipShape.len`）。作り直しが「予約されただけでまだ載っていない」
-         ときもこれで合う: 今の（古い）全長に合わせて書いた値を、後から載る作り直しが
-         `fitBuffer` で同じ比だけ伸縮し直す。開始位置はタイムライン上の秒なので動かさない。 */
-      const len = t.buf.duration;
-      const fit = (v: number) => rescaleSeconds(v, s.len, len);
-      t.offset = Math.max(0, s.offset);
-      t.trimStart = clamp(fit(s.trimStart), 0, Math.max(0, len - MIN_CLIP));
-      t.trimEnd = clamp(fit(s.trimEnd), Math.min(len, t.trimStart + MIN_CLIP), len);
-      const eff = t.trimEnd - t.trimStart;
-      t.fadeIn = clamp(fit(s.fadeIn), 0, eff);
-      t.fadeOut = clamp(fit(s.fadeOut), 0, Math.max(0, eff - t.fadeIn));
-      t.peaks = null;
+    if (before) this.recordClips(t, label, before);
+  }
+
+  /**
+   * クリップの並びの編集（移動・トリム・フェード・分割・クリップの削除・テイクの切り替え）を
+   * 履歴に 1 件積む（#251 / #255）。`before` は編集の前の控え。何も変わっていなければ積まない。
+   * 戻す / やり直すは控えた並びをそのまま書き戻す（`putClips`）。`says` を渡すと、戻した
+   * ときのログの文をそれで出す（テイクの切り替え）。
+   */
+  private recordClips(t: Track, label: string, before: ClipsState, says?: () => string): void {
+    this.grabbed = null;
+    const after = clipsState(t);
+    if (sameClips(before, after)) return;
+    const put = (s: ClipsState): boolean => {
+      if (!this.tracks.includes(t)) return false;
+      /* 控えたソースが今もトラックに居ること（テイクの削除は履歴の上で必ず先に戻る）。 */
+      if (!s.every((x) => t.sources.includes(x.source))) return false;
+      if (says) this.needTakeFree(t);
+      this.putClips(t, s, says);
+      return true;
+    };
+    this.history.push({ label, says: says !== undefined, undo: () => put(before), redo: () => put(after) });
+  }
+
+  /**
+   * 控えたクリップの並びを書き戻す。ストレッチ待ちのソース（控えた後に設定が変わり、
+   * 等倍へ戻された）があれば、掛け終えてから書く（`settle` で数える）。
+   */
+  private putClips(t: Track, s: ClipsState, says?: () => string): void {
+    const waiting = [...new Set(s.map((x) => x.source))].filter((k) => this.awaitsStretch(t, k));
+    const done = () => {
+      this.putClipsNow(t, s);
       /* 置き場所でテンポが変わるドラム / 打ち込み（#216）は、戻した位置のテンポで作り直す
          （`commitOffset` と同じ）。動かした先のテンポの音のまま残さない。 */
       this.retimePatterns();
       this.rebuildIfPlaying();
+      if (says) this.message = says();
       this.touched();
-      return true;
     };
-    this.history.push({ label, undo: () => put(before), redo: () => put(after) });
+    if (!waiting.length) {
+      done();
+      return;
+    }
+    this.settle(
+      (async () => {
+        for (const k of waiting) {
+          // oxlint-disable-next-line no-await-in-loop
+          if (!(await this.stretchSource(t, k))) return;
+        }
+        if (this.tracks.includes(t)) done();
+      })(),
+    );
+  }
+
+  /**
+   * 控えた並びをその場で書く。控えた後に音が作り直されて全長が変わっていたら、今の全長
+   * との比で伸縮してから書く（`ClipState.len`）。作り直しが「予約されただけでまだ載って
+   * いない」ときもこれで合う: 今の（古い）全長に合わせて書いた値を、後から載る作り直しが
+   * `refit` で同じ比だけ伸縮し直す。開始位置はタイムライン上の秒なので動かさない。
+   */
+  private putClipsNow(t: Track, s: ClipsState): void {
+    const keep = new Set(s.map((x) => x.clip));
+    for (const c of t.clips) if (!keep.has(c)) this.stopClip(c);
+    t.clips = s.map(({ clip, source, place, len }) => {
+      clip.source = source;
+      const now = source.buf.duration;
+      const fit = (v: number) => rescaleSeconds(v, len, now);
+      const trimStart = clamp(fit(place.trimStart), 0, Math.max(0, now - MIN_CLIP));
+      const trimEnd = clamp(fit(place.trimEnd), Math.min(now, trimStart + MIN_CLIP), now);
+      const eff = trimEnd - trimStart;
+      const fadeIn = clamp(fit(place.fadeIn), 0, eff);
+      putPlace(clip, { offset: Math.max(0, place.offset), trimStart, trimEnd, fadeIn, fadeOut: clamp(fit(place.fadeOut), 0, Math.max(0, eff - fadeIn)) });
+      return clip;
+    });
+    if (this.selectedClipId !== null && !t.clips.some((c) => c.id === this.selectedClipId) && this.selectedId === t.id) {
+      this.selectedClipId = null;
+    }
   }
 
   /**
@@ -3774,13 +4103,14 @@ export class Engine {
    * 直に動かす（trimTo と同じ形。再描画はしない）。`snap: false`
    * （Shift ドラッグ）で素通しになる。
    */
-  nudgeOffset(id: string, offset: number, snap = true): { offset: number; snapped: boolean } | null {
-    const t = this.find(id);
-    if (!t) return null;
+  nudgeOffset(id: string, clipId: string, offset: number, snap = true): { offset: number; snapped: boolean } | null {
+    const hit = this.clipOf(id, clipId);
+    if (!hit) return null;
+    const { t, c } = hit;
     this.grab(t);
     const raw = Math.max(0, offset);
     if (!snap) {
-      t.offset = raw;
+      c.offset = raw;
       return { offset: raw, snapped: false };
     }
     /* しきい値はピクセルで持つ。ズームインするほど精密になる。 */
@@ -3788,24 +4118,27 @@ export class Engine {
        （理由は snapMove）。 */
     const r = snapMove(
       raw,
-      t.trimEnd - t.trimStart,
-      this.snapTargets(t),
+      c.trimEnd - c.trimStart,
+      this.snapTargets(c),
       this.gridTargets(raw),
       SNAP_PX / this.pxPerSec,
     );
-    t.offset = r.offset;
+    c.offset = r.offset;
     return { offset: r.offset, snapped: r.snapped !== null };
   }
 
   /**
-   * スナップ点: 0 秒と、自分以外のクリップの開始・終端（実効長）。
-   * 移動・トリム・ループ区間（#88）で共有する。`self` が null なら全クリップ。
+   * スナップ点: 0 秒と、自分以外のクリップの開始・終端（実効長）。同じトラックの
+   * 別のクリップ（分割した片割れ）も含む（#255）。移動・トリム・ループ区間（#88）で
+   * 共有する。`self` が null なら全クリップ。
    */
-  private snapTargets(self: Track | null): number[] {
+  private snapTargets(self: Clip | null): number[] {
     const targets = [0];
     for (const x of this.tracks) {
-      if (x === self) continue;
-      targets.push(x.offset, x.offset + (x.trimEnd - x.trimStart));
+      for (const c of x.clips) {
+        if (c === self) continue;
+        targets.push(c.offset, endOf(c));
+      }
     }
     return targets;
   }
@@ -3831,11 +4164,12 @@ export class Engine {
   }
 
   /** ドラッグを離したときに呼ぶ。ここで初めて React と再生を組み直す。 */
-  commitOffset(id: string): void {
-    const t = this.find(id);
-    if (!t) return;
+  commitOffset(id: string, clipId: string): void {
+    const hit = this.clipOf(id, clipId);
+    if (!hit) return;
+    const { t, c } = hit;
     this.recordClip(t, `クリップの移動（${t.name}）`);
-    this.say(`${t.name} の開始位置: ${t.offset.toFixed(2)}s`);
+    this.say(`${t.name} の開始位置: ${c.offset.toFixed(2)}s`);
     /* テンポトラックのある曲では、ドラム / 打ち込みは置かれた位置のテンポで鳴る（#216）。
        違うテンポの所へ動かしたら作り直す（同じなら何もしない）。 */
     this.retimePatterns();
@@ -3852,14 +4186,16 @@ export class Engine {
    */
   trimTo(
     id: string,
+    clipId: string,
     edge: "start" | "end",
     sec: number,
     snap = true,
   ): { offset: number; trimStart: number; duration: number; snapped: boolean } | null {
-    const t = this.find(id);
-    if (!t) return null;
+    const hit = this.clipOf(id, clipId);
+    if (!hit) return null;
+    const { t, c } = hit;
     this.grab(t);
-    const span = { offset: t.offset, trimStart: t.trimStart, trimEnd: t.trimEnd };
+    const span = { offset: c.offset, trimStart: c.trimStart, trimEnd: c.trimEnd };
 
     /* `sec` はバッファ内の時刻、スナップ点はタイムライン上の時刻なので変換する。
        `timeline = offset + (sec - trimStart)` は、左端（offset が連動して動く）でも
@@ -3869,41 +4205,41 @@ export class Engine {
     let point: number | null = null;
     if (snap) {
       const at = toTimeline(sec);
-      const targets = [...this.snapTargets(t), ...this.gridTargets(at)];
+      const targets = [...this.snapTargets(c), ...this.gridTargets(at)];
       const r = snapEdge(at, targets, SNAP_PX / this.pxPerSec);
       point = r.snapped;
       if (point !== null) want = sec + (r.at - toTimeline(sec));
     }
 
-    const next = edge === "start" ? trimStartTo(span, want) : trimEndTo(span, t.buf.duration, want);
-    if (next.trimStart !== t.trimStart || next.trimEnd !== t.trimEnd || next.offset !== t.offset) {
-      t.trimStart = next.trimStart;
-      t.trimEnd = next.trimEnd;
-      t.offset = next.offset;
-      t.peaks = null;
+    const next = edge === "start" ? trimStartTo(span, want) : trimEndTo(span, c.source.buf.duration, want);
+    if (next.trimStart !== c.trimStart || next.trimEnd !== c.trimEnd || next.offset !== c.offset) {
+      c.trimStart = next.trimStart;
+      c.trimEnd = next.trimEnd;
+      c.offset = next.offset;
+      c.peaks = null;
     }
 
     /* 最短長（MIN_CLIP）やバッファ全長に阻まれてスナップ点まで届かないことがある。
        届いていないのに枠を光らせると嘘になるので、クランプ後の実際の端で判定する。 */
-    const landed =
-      edge === "start" ? t.offset : t.offset + (t.trimEnd - t.trimStart);
+    const landed = edge === "start" ? c.offset : endOf(c);
     const snapped = point !== null && Math.abs(landed - point) < 1e-6;
 
     return {
-      offset: t.offset,
-      trimStart: t.trimStart,
-      duration: t.trimEnd - t.trimStart,
+      offset: c.offset,
+      trimStart: c.trimStart,
+      duration: c.trimEnd - c.trimStart,
       snapped,
     };
   }
 
   /** トリムのドラッグを離したときに呼ぶ。 */
-  commitTrim(id: string): void {
-    const t = this.find(id);
-    if (!t) return;
+  commitTrim(id: string, clipId: string): void {
+    const hit = this.clipOf(id, clipId);
+    if (!hit) return;
+    const { t, c } = hit;
     this.recordClip(t, `トリム（${t.name}）`);
     this.say(
-      `${t.name} をトリム: 実効 ${(t.trimEnd - t.trimStart).toFixed(2)}s（頭 ${t.trimStart.toFixed(2)}s）`,
+      `${t.name} をトリム: 実効 ${(c.trimEnd - c.trimStart).toFixed(2)}s（頭 ${c.trimStart.toFixed(2)}s）`,
     );
     this.rebuildIfPlaying();
     this.touched();
@@ -3919,24 +4255,32 @@ export class Engine {
     this.emit();
   }
 
+  /**
+   * ピッチ解析用に、ループ区間とトラックが重なる所の PCM を写す。クリップが複数あれば
+   * （#255）、区間の頭から最初に重なるクリップの中だけ。
+   */
   copyPitchPhrase(id: string) {
     const t = this.find(id);
-    if (!t || !this.loop) return null;
-    const start = Math.max(this.loop.start, t.offset);
-    const end = Math.min(this.loop.end, start + MAX_PITCH_SECONDS, t.offset + t.trimEnd - t.trimStart);
+    const loop = this.loop;
+    if (!t || !loop) return null;
+    const c = earliest(t.clips.filter((x) => endOf(x) > loop.start && x.offset < loop.end));
+    if (!c) return null;
+    const start = Math.max(loop.start, c.offset);
+    const end = Math.min(loop.end, start + MAX_PITCH_SECONDS, endOf(c));
     if (end <= start) return null;
-    const sampleRate = t.buf.sampleRate;
-    const first = Math.round((start - t.offset + t.trimStart) * sampleRate);
-    const last = Math.round((end - t.offset + t.trimStart) * sampleRate);
+    const buf = c.source.buf;
+    const sampleRate = buf.sampleRate;
+    const first = Math.round((start - c.offset + c.trimStart) * sampleRate);
+    const last = Math.round((end - c.offset + c.trimStart) * sampleRate);
     // A phase-inverted stereo recording can cancel if summed. Analyze its strongest channel.
     let strongest = 0, bestEnergy = -1;
-    for (let ch = 0; ch < t.buf.numberOfChannels; ch++) {
-      const data = t.buf.getChannelData(ch);
+    for (let ch = 0; ch < buf.numberOfChannels; ch++) {
+      const data = buf.getChannelData(ch);
       let energy = 0;
       for (let i = first; i < Math.min(last, data.length); i += 8) energy += data[i] ** 2;
       if (energy > bestEnergy) { strongest = ch; bestEnergy = energy; }
     }
-    return { pcm: t.buf.getChannelData(strongest).slice(first, last), sampleRate, start };
+    return { pcm: buf.getChannelData(strongest).slice(first, last), sampleRate, start };
   }
 
   private clearRoom(t: Track): void {
@@ -4086,23 +4430,25 @@ export class Engine {
   /* ── フェード ──────────────────────────────────────────────────────── */
 
   /** フェードハンドルのドラッグ中に呼ぶ。クランプ後の値を返す（DOM 直書き用）。 */
-  fadeTo(id: string, edge: "in" | "out", sec: number): { fadeIn: number; fadeOut: number } | null {
-    const t = this.find(id);
-    if (!t) return null;
+  fadeTo(id: string, clipId: string, edge: "in" | "out", sec: number): { fadeIn: number; fadeOut: number } | null {
+    const hit = this.clipOf(id, clipId);
+    if (!hit) return null;
+    const { t, c } = hit;
     this.grab(t);
-    const eff = t.trimEnd - t.trimStart;
-    if (edge === "in") t.fadeIn = clamp(sec, 0, Math.max(0, eff - t.fadeOut));
-    else t.fadeOut = clamp(sec, 0, Math.max(0, eff - t.fadeIn));
-    return { fadeIn: t.fadeIn, fadeOut: t.fadeOut };
+    const eff = c.trimEnd - c.trimStart;
+    if (edge === "in") c.fadeIn = clamp(sec, 0, Math.max(0, eff - c.fadeOut));
+    else c.fadeOut = clamp(sec, 0, Math.max(0, eff - c.fadeIn));
+    return { fadeIn: c.fadeIn, fadeOut: c.fadeOut };
   }
 
   /** フェードのドラッグを離したときに呼ぶ。 */
-  commitFade(id: string): void {
-    const t = this.find(id);
-    if (!t) return;
+  commitFade(id: string, clipId: string): void {
+    const hit = this.clipOf(id, clipId);
+    if (!hit) return;
+    const { t, c } = hit;
     this.recordClip(t, `フェード（${t.name}）`);
     this.say(
-      `${t.name} のフェード: イン ${t.fadeIn.toFixed(2)}s / アウト ${t.fadeOut.toFixed(2)}s`,
+      `${t.name} のフェード: イン ${c.fadeIn.toFixed(2)}s / アウト ${c.fadeOut.toFixed(2)}s`,
     );
     this.rebuildIfPlaying();
     this.touched();
@@ -4143,32 +4489,33 @@ export class Engine {
   }
 
   /**
-   * ストレッチ結果をトラック（＝使っているテイク）に載せる。`rescale` の意味は
-   * `fitBuffer` を参照。
+   * ストレッチ結果をトラックに載せる（`bufs` はソース → 掛けた後のバッファ。クリップが
+   * 使っているソースの全部）。`rescale` の意味は `refit` を参照。
    */
   private putStretched(
     t: Track,
-    buf: AudioBuffer,
+    bufs: Map<Source, AudioBuffer>,
     params: StretchParams | null,
     rescale: boolean,
   ): void {
     /* 設定はテイク間で共通（#162）。変わったら、使っていないテイクに掛かっている
        古い設定のぶんは捨てて等倍へ戻す。掛け直しは次に使うときでよい——
-       聴かないテイクまで毎回計算すると、テイクの数だけ待たされる。 */
+       聴かないテイクまで毎回計算すると、テイクの数だけ待たされる。録った位置と
+       丸ごと使うときの置き方は等倍の秒で持っているので、戻しても直すものは無い。 */
     const cur = t.stretch;
     if (cur?.tempo !== params?.tempo || cur?.semitones !== params?.semitones) {
-      for (const k of t.takes) if (k && k.buf !== k.rawBuf) fitBuffer(k, k.rawBuf, true);
+      for (const k of t.sources) if (!bufs.has(k) && k.buf !== k.rawBuf) k.buf = k.rawBuf;
     }
-    fitBuffer(t, buf, rescale);
+    refit(t, bufs, rescale);
     t.stretch = params;
   }
 
   /**
-   * 使っていない・これから足すテイクを、トラックのストレッチ設定に合わせる（#162）。
-   * 等倍のトラックと、もう掛かっているテイクは何もしない。待っている間に設定が
+   * 使っていない・これから使うソースを、トラックのストレッチ設定に合わせる（#162）。
+   * 等倍のトラックと、もう掛かっているソースは何もしない。待っている間に設定が
    * 変わった・トラックが消えたときは false（古い設定の音を載せない）。
    */
-  private async stretchTake(t: Track, take: Take): Promise<boolean> {
+  private async stretchSource(t: Track, take: Source): Promise<boolean> {
     const params = t.stretch;
     if (!params || take.buf !== take.rawBuf) return true;
     const id = t.id;
@@ -4179,7 +4526,7 @@ export class Engine {
     try {
       const { buf } = await stretchInWorker(this.audio(), take.rawBuf, params);
       if (gen !== this.stretchGen.get(id) || !this.tracks.includes(t)) return false;
-      fitBuffer(take, buf, true);
+      refit(t, new Map([[take, buf]]), true);
       return true;
     } finally {
       if (gen === this.stretchGen.get(id)) {
@@ -4200,9 +4547,12 @@ export class Engine {
     this.halt();
     this.stopAudition();
     const ctx = this.audio();
-    const endOfClip = track.offset + track.trimEnd - track.trimStart;
     const cursor = this.now();
-    const start = Math.max(track.offset, this.loop?.start ?? (cursor < endOfClip ? cursor : track.offset));
+    /* 試聴するクリップ（#255）: 区間の頭か再生位置にかかっているもの、無ければ先頭。 */
+    const c = track.clips[clipAt(track.clips, this.loop?.start ?? cursor)] ?? earliest(track.clips);
+    if (!c) throw new Error("トラックと重なる試聴区間を選んでください。");
+    const endOfClip = endOf(c);
+    const start = Math.max(c.offset, this.loop?.start ?? (cursor < endOfClip ? cursor : c.offset));
     const end = Math.min(endOfClip, this.loop?.end ?? endOfClip, start + 5);
     if (end - start < 1 / ctx.sampleRate) throw new Error("トラックと重なる試聴区間を選んでください。");
 
@@ -4215,10 +4565,10 @@ export class Engine {
       // Resume inside the input gesture. Coalesce repeated half-step changes before copying PCM.
       await Promise.all([ctx.resume(), new Promise(resolve => setTimeout(resolve, 180))]);
       controller.signal.throwIfAborted();
-      const local = track.trimStart + start - track.offset;
-      const original = slicePhrase(ctx, track.buf, local, end - start);
+      const local = c.trimStart + start - c.offset;
+      const original = slicePhrase(ctx, c.source.buf, local, end - start);
       const params = normalizeStretch({ tempo: track.stretch?.tempo ?? 1, semitones });
-      const raw = slicePhrase(ctx, track.rawBuf, local * params.tempo, (end - start) * params.tempo);
+      const raw = slicePhrase(ctx, c.source.rawBuf, local * params.tempo, (end - start) * params.tempo);
       const candidate = isIdentity(params) ? raw : (await stretchInWorker(ctx, raw, params, controller.signal)).buf;
       controller.signal.throwIfAborted();
       if (!this.monitor) return;
@@ -4252,10 +4602,7 @@ export class Engine {
     check();
     const commit = (states: PitchState[]) => {
       idle();
-      for (const { track, buf, raw, stretch } of states) {
-        track.rawBuf = raw;
-        this.putStretched(track, buf, stretch, false);
-      }
+      for (const { track, bufs, stretch } of states) this.putStretched(track, bufs, stretch, false);
       this.rebuildIfPlaying();
       this.touched();
     };
@@ -4311,7 +4658,7 @@ export class Engine {
          捨てる。その後始末は世代が合わず走らないため、表示はここで消す——
          消さないと「計算中」のまま残り、テイクの操作も塞がる（#162）。 */
       this.stretching.delete(id);
-      this.putStretched(t, t.rawBuf, null, true);
+      this.putStretched(t, new Map(usedSources(t).map((k) => [k, k.rawBuf])), null, true);
       this.report(`${t.name} — 等倍に戻しました。`);
       this.rebuildIfPlaying();
       this.touched();
@@ -4325,14 +4672,29 @@ export class Engine {
     try {
       if (ctx.state === "suspended") await ctx.resume();
       if (gen !== this.stretchGen.get(id) || !this.tracks.includes(t)) return;
-      const { buf, ms } = await stretchInWorker(ctx, t.rawBuf, next);
-      /* 古い世代・消えたトラックの結果は捨てる（表示中の音を勝手に差し替えない）。 */
-      if (gen !== this.stretchGen.get(id) || !this.tracks.includes(t)) return;
-      this.putStretched(t, buf, next, true);
-      const rate = ms > 0 ? t.rawBuf.duration / (ms / 1000) : 0;
-      this.telemetry.stretch = `${this.stretchLabel(next)} / ${t.rawBuf.duration.toFixed(1)}s → ${ms.toFixed(0)}ms（実時間の約${Math.round(rate)}倍速）`;
+      /* クリップが使っているソースに全部掛ける（#255。分割したクリップは同じソースを指すので
+         1 回ぶん）。使っていないソースは次に使うときに掛かる（`stretchSource`）。 */
+      const bufs = new Map<Source, AudioBuffer>();
+      let ms = 0;
+      let rawSec = 0;
+      for (const k of usedSources(t)) {
+        // oxlint-disable-next-line no-await-in-loop
+        const r = await stretchInWorker(ctx, k.rawBuf, next);
+        /* 古い世代・消えたトラックの結果は捨てる（表示中の音を勝手に差し替えない）。 */
+        if (gen !== this.stretchGen.get(id) || !this.tracks.includes(t)) return;
+        bufs.set(k, r.buf);
+        ms += r.ms;
+        rawSec += k.rawBuf.duration;
+      }
+      /* 待っている間にクリップの並びが変わり、掛けていないソースを使うようになっていたら、
+         古い並びの結果は載せない（次の操作で掛け直す）。 */
+      if (usedSources(t).some((k) => !bufs.has(k))) return;
+      this.putStretched(t, bufs, next, true);
+      const rate = ms > 0 ? rawSec / (ms / 1000) : 0;
+      this.telemetry.stretch = `${this.stretchLabel(next)} / ${rawSec.toFixed(1)}s → ${ms.toFixed(0)}ms（実時間の約${Math.round(rate)}倍速）`;
+      const len = t.clips.reduce((n, c) => n + lengthOf(c), 0);
       this.report(
-        `${t.name} — ${this.stretchLabel(next)} / ${buf.duration.toFixed(2)}s（ストレッチ ${ms.toFixed(0)}ms）`,
+        `${t.name} — ${this.stretchLabel(next)} / ${len.toFixed(2)}s（ストレッチ ${ms.toFixed(0)}ms）`,
       );
       this.rebuildIfPlaying();
       this.touched();
@@ -4352,7 +4714,7 @@ export class Engine {
   /* ── トランスポート ────────────────────────────────────────────────── */
 
   total(): number {
-    return this.tracks.reduce((m, t) => Math.max(m, t.offset + this.lengthOf(t)), 0);
+    return this.tracks.reduce((m, t) => t.clips.reduce((n, c) => Math.max(n, c.offset + this.lengthOf(t, c)), m), 0);
   }
 
   /**
@@ -4362,8 +4724,8 @@ export class Engine {
    * まま全長を出すと、動かしたばかりのループ区間や再生位置が「全長の外」として
    * 切り詰められ、戻らなくなる。先読みは保存（`projectMetaOf`）と同じ `settledTrim`。
    */
-  private lengthOf(t: Track): number {
-    const s = settledTrim(t, t.patternTempo && this.neededTempo(t), this.timeSig);
+  private lengthOf(t: Track, c: Clip): number {
+    const s = settledTrim(t, c, t.patternTempo && this.neededTempo(t), this.timeSig);
     return s.trimEnd - s.trimStart;
   }
 
@@ -4381,21 +4743,27 @@ export class Engine {
   }
 
   private stopSrc(t: Track): void {
-    if (t.fade) {
+    for (const c of t.clips) this.stopClip(c);
+  }
+
+  /** クリップの再生ノードを止めて外す（#255。クリップごとに 1 つずつ持つ）。 */
+  private stopClip(c: Clip): void {
+    if (c.fade) {
       try {
-        t.fade.disconnect();
+        c.fade.disconnect();
       } catch {
         /* 既に切れている */
       }
-      t.fade = null;
+      c.fade = null;
     }
-    if (!t.src) return;
+    if (!c.src) return;
     try {
-      t.src.stop();
+      c.src.stop();
+      c.src.disconnect();
     } catch {
       /* 既に止まっている */
     }
-    t.src = null;
+    c.src = null;
   }
 
   play(): void {
@@ -4412,25 +4780,28 @@ export class Engine {
       /* 録り直しの録音先は、録音が終わるまで鳴らさない（#164）。 */
       if (t === this.recTarget) continue;
       this.syncRoom(t);
-      const eff = t.trimEnd - t.trimStart;
-      const local = this.seekAt - t.offset;
-      if (local >= eff) continue;
-      const s = ctx.createBufferSource();
-      s.buffer = t.buf;
-      /* フェードは音量ミキサー（t.gain）とは別の GainNode に張る。 */
-      if (t.fadeIn > 0 || t.fadeOut > 0) {
-        const f = ctx.createGain();
-        scheduleFades(f.gain, at - local, eff, t.fadeIn, t.fadeOut);
-        s.connect(f);
-        f.connect(t.gain);
-        t.fade = f;
-      } else {
-        s.connect(t.gain);
+      /* クリップごとに AudioBufferSourceNode を 1 つ（#255）。どこから鳴らすかは書き出しと
+         同じ `clipPlays` が決める。同じソースを指すクリップは同じバッファを読むだけなので、
+         PCM は増えない。 */
+      for (const p of clipPlays(t.clips, this.seekAt)) {
+        const c = t.clips[p.index];
+        const eff = c.trimEnd - c.trimStart;
+        const s = ctx.createBufferSource();
+        s.buffer = c.source.buf;
+        /* フェードは音量ミキサー（t.gain）とは別の GainNode に張る。 */
+        if (c.fadeIn > 0 || c.fadeOut > 0) {
+          const f = ctx.createGain();
+          scheduleFades(f.gain, at + (c.offset - this.seekAt), eff, c.fadeIn, c.fadeOut);
+          s.connect(f);
+          f.connect(t.gain);
+          c.fade = f;
+        } else {
+          s.connect(t.gain);
+        }
+        /* トリムは非破壊なので、start の第2・第3引数でバッファ内の範囲を切る。 */
+        s.start(at + (p.at - this.seekAt), p.start, p.dur);
+        c.src = s;
       }
-      /* トリムは非破壊なので、start の第2・第3引数でバッファ内の範囲を切る。 */
-      if (local >= 0) s.start(at, t.trimStart + local, eff - local);
-      else s.start(at - local, t.trimStart, eff);
-      t.src = s;
     }
     this.playing = true;
     this.emit();

@@ -373,7 +373,8 @@ test("名前はリロード後も .prism の往復でも残り、音声の元フ
   expect(new Set(entries.map((e) => e.name))).toEqual(new Set(["audio/0.wav", "project.json"]));
   const meta = JSON.parse(new TextDecoder().decode(entries.find((e) => e.name === "project.json")!.data));
   expect(meta.tracks).toHaveLength(1);
-  expect(meta.tracks[0]).toMatchObject({ name: "ボーカル 本番", srcName: "keepA.wav" });
+  /* 元ファイル名はソース（#255）が持つ。 */
+  expect(meta.tracks[0]).toMatchObject({ name: "ボーカル 本番", sources: [{ srcName: "keepA.wav" }] });
 
   page.once("dialog", (d) => void d.accept());
   await menu(page, "プロジェクト", "新規プロジェクト");

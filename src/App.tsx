@@ -544,9 +544,27 @@ export default function App() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (ownsKeys(e.target, e.key, e.altKey || e.ctrlKey || e.metaKey)) return;
+      /* 選択中のクリップ（#255）、クリップを選んでいなければ選択中のトラックを消す。 */
       if (e.code === "Delete" || e.code === "Backspace") {
         e.preventDefault();
         engine.removeSelected();
+        return;
+      }
+      /* 再生ヘッドでクリップを分割（#255）。Logic と同じ Ctrl+T / ⌘T と、修飾キーなしの S。
+         Ctrl+T / ⌘T はブラウザの「新しいタブ」なので、多くのブラウザではページに届かない
+         （届く環境＝ホーム画面に置いたアプリなどでだけ効く）。どこでも効くのは S。 */
+      if (
+        (isLetter(e, "t") && (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey) ||
+        (isLetter(e, "s") && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey)
+      ) {
+        e.preventDefault();
+        if (!e.repeat) engine.splitAtPlayhead();
+        return;
+      }
+      /* Escape はクリップの選択だけを外す（#255。トラックの選択は残る）。クリップを選んで
+         いなければ横取りしない（トラック名のボタンの Escape・#253 に任せる）。 */
+      if (e.key === "Escape" && !e.defaultPrevented && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey) {
+        if (engine.deselectClip()) e.preventDefault();
         return;
       }
       /* Ctrl+D / Cmd+D で選択中トラックの複製（#77）。preventDefault で
@@ -579,7 +597,8 @@ export default function App() {
         }
         return;
       }
-      /* , と . で選択中トラックのテイクを前後に送る（#165）。< > の位置で、
+      /* , と . で選択中のクリップ（#255。クリップが 1 つのトラックならトラックの選択でも）の
+         テイクを前後に送る（#165）。< > の位置で、
          JIS / US どちらの配列でも同じ場所にある。修飾キーつきは横取りしない。 */
       if ((e.key === "," || e.key === ".") && !e.ctrlKey && !e.metaKey && !e.altKey) {
         e.preventDefault();
@@ -694,8 +713,11 @@ export default function App() {
           e.preventDefault();
           const id = hit.getAttribute("data-track-id");
           if (!id) return;
-          engine.select(id);
-          setMenu({ x: e.clientX, y: e.clientY, id });
+          /* クリップ（とそのテイクの表示）の上ならクリップを選ぶ（#255）。ヘッダならトラック。 */
+          const clipId = hit.getAttribute("data-clip-id");
+          if (clipId) engine.selectClip(id, clipId);
+          else engine.select(id);
+          setMenu({ x: e.clientX, y: e.clientY, id, ...(clipId ? { clipId } : {}) });
         }}
         onDragEnter={(e) => {
           e.preventDefault();

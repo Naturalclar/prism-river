@@ -9,7 +9,7 @@ import type { TimeDisplay } from "../lib/bars";
 import type { TimeSig } from "../lib/grid";
 import type { StretchParams } from "../lib/stretch";
 import type { TempoMap, LocalTempo } from "../lib/tempomap";
-import type { TakeHost } from "../lib/takes";
+import type { Anchor, ClipPlace } from "../lib/clips";
 
 /* 先頭3色は騒霊三姉妹の色（HANDOFF「命名と構造」）。グループバス3本の色にも使う。
    4本目以降は同系統から外して、隣り合うトラックが混ざらないようにする。 */
@@ -43,13 +43,15 @@ export const defaultFx = (): TrackFx => ({ room: 0, chain: defaultFxChain() });
 export type FxTarget = { kind: "track"; id: string };
 
 /**
- * テイクごとに持つもの（#162）。1本のトラックは音声をいくつも持てて、そのうち
- * 1つだけを鳴らす。使っているテイクのぶんは `Track` 直下にそのまま展開して
- * あり、使っていないテイクが `Track.takes` に退避している（`lib/takes.ts`）。
+ * 音声（ソース・#255）。テイク（#162）はこれそのもの。1 本のトラックはソースをいくつも
+ * 持ち、どれをどこで鳴らすかはクリップ（`Clip`）が決める。ソースはクリップ間で参照を
+ * 共有するので、分割しても PCM は増えず、保存する音声ファイルも増えない。
  *
  * 録音中の仮クリップ（`lib/rectake.ts` の `RecTake`）とは別物。
  */
-export type Take = {
+export type Source = {
+  /** トラックの中で一意。クリップがどのソースを指すかの保存（番号）とは別に、画面の鍵に使う。 */
+  id: string;
   /** 元ファイル名（拡張子つき）と、その中身。保存（#18）でそのまま書く。 */
   srcName: string;
   srcBytes: Blob;
@@ -59,44 +61,55 @@ export type Take = {
    * メモリは増えない。比率を変えるときは必ずここからかけ直す——かかった音に
    * 重ねがけすると戻せなくなるうえ、回数ぶん音が痩せる。
    *
-   * 退避中のテイクは、トラックの `stretch` が変わると等倍（`buf === rawBuf`）へ
-   * 戻しておき、次に使うときに掛け直す（`Engine.selectTake`）。
+   * どのクリップからも指されていないソースは、トラックの `stretch` が変わると等倍
+   * （`buf === rawBuf`）へ戻しておき、次に使うときに掛け直す（`Engine.stretchSource`）。
    */
   rawBuf: AudioBuffer;
-  offset: number;
-  /** バッファ内のトリム範囲（秒）。非破壊で、再生時に範囲指定するだけ。 */
-  trimStart: number;
-  trimEnd: number;
-  /** フェードの長さ（秒、クリップ実効長基準）。0 で無効。 */
-  fadeIn: number;
-  fadeOut: number;
   decodeMs: number;
-  peaks: Peaks | null;
+  /**
+   * 録った位置（#255）。テイクをクリップ単位で差し替えるときの基準。タイムラインの秒は
+   * テンポで拍に付いて動く（#215）。**バッファの中の秒は等倍（`rawBuf`）の秒**——
+   * 使っていないソースはストレッチを掛けずに置くので、その単位に揃えておく。
+   */
+  origin: Anchor;
+  /**
+   * このテイクを丸ごと使うときの置き方（#162 の動き）。クリップが 1 つのトラックで
+   * テイクを切り替えると、今の置き方をこちらへ控え、差し替え先のこれを使う——
+   * 戻したときにトリムやフェードが残っている。バッファの中の秒は等倍の秒。
+   */
+  home: ClipPlace;
 };
 
 /**
- * `Take` のキー。切り替えで入れ替えるのはこれだけ（音量や FX は動かさない）。
- * `Record<keyof Take, …>` から作るので、`Take` にフィールドを足して
- * ここに書き忘れると型エラーになる（入れ替え漏れは音では気づけない）。
+ * クリップ（#255）。どのソースの / どこからどこまでを（トリム）/ タイムラインのどこに
+ * （`offset`）/ どんなフェードで鳴らすか。トリムとフェードは `source.buf` の中の秒
+ * （ストレッチが掛かっていれば掛かった後の秒）。クリップが指すソースには必ずトラックの
+ * ストレッチが掛かっている。
  */
-const TAKE_SHAPE: Record<keyof Take, true> = {
-  srcName: true,
-  srcBytes: true,
-  buf: true,
-  rawBuf: true,
-  offset: true,
-  trimStart: true,
-  trimEnd: true,
-  fadeIn: true,
-  fadeOut: true,
-  decodeMs: true,
-  peaks: true,
+export type Clip = ClipPlace & {
+  id: string;
+  source: Source;
+  /** 再生セッションごとに作る。停止時に外す。 */
+  src: AudioBufferSourceNode | null;
+  /** 再生セッションごとに作るフェード用 GainNode。停止時に外す。 */
+  fade: GainNode | null;
+  /** 波形のキャッシュ（トリム範囲だけを畳んだもの）。 */
+  peaks: Peaks | null;
 };
-export const TAKE_KEYS = Object.keys(TAKE_SHAPE) as (keyof Take)[];
 
-export type Track = TakeHost<Take> & {
+export type Track = {
   id: string;
   name: string;
+  /**
+   * ソースの一覧（#255）。並びはテイクの番号で、保存する音声の並びでもある。
+   * 1 つ以上ある（最後のクリップを消してもソースは残る）。
+   */
+  sources: Source[];
+  /**
+   * クリップの並び（#255）。空のこともある（最後のクリップを消しても空のトラックは残す）。
+   * ドラム / 打ち込みはいつもちょうど 1 つ（分割の対象外）。
+   */
+  clips: Clip[];
   /** MIDI 由来なら元のチャンネル、そうでなければ null（#46）。 */
   midiChannel: number | null;
   /** アプリ内で作ったドラムパターン（#54）。生成トラックはこれが音の正本。 */
@@ -115,13 +128,10 @@ export type Track = TakeHost<Take> & {
   stretch: StretchParams | null;
   gain: GainNode;
   pan: StereoPannerNode;
-  src: AudioBufferSourceNode | null;
   vol: number;
   panv: number;
   mute: boolean;
   solo: boolean;
-  /** 再生セッションごとに作るフェード用 GainNode。停止時に外す。 */
-  fade: GainNode | null;
   /** 割り当てバス。null は Master 直結（既定）。 */
   bus: BusId | null;
   fx: TrackFx;
@@ -131,8 +141,33 @@ export type Track = TakeHost<Take> & {
   fxWire: FxWiring | null;
   roomSend: ReturnType<typeof connectRoom> | null;
   color: string;
-  /** 使っているテイクが入れ替わるたびに進める（`TrackView.takeRev`）。 */
-  takeRev: number;
+};
+
+/** クリップの読み取り専用の姿（#255）。 */
+export type ClipView = {
+  id: string;
+  offset: number;
+  /** トリム後の実効長（秒）。 */
+  duration: number;
+  /** バッファ内のトリム開始（秒）。端ドラッグの基準値。 */
+  trimStart: number;
+  /** フェードの長さ（秒）。 */
+  fadeIn: number;
+  fadeOut: number;
+  /** 波形のクリックで選択中（#255。トラックの選択の内側の 2 段目）。 */
+  selected: boolean;
+  /** 指しているソースの番号（＝テイクの番号・0 始まり）。 */
+  takeIndex: number;
+  /**
+   * 指しているソースの id。テイクを切り替えても長さが変わらないとクリップの幅も
+   * 変わらないので、波形の描き直しはこれで起こす（#165）。
+   */
+  sourceId: string;
+  /**
+   * テイクごとに、このクリップで選べるか（#255）。分割したクリップでは、差し替え先が
+   * その区間を録っていなければ選べない。クリップが 1 つのトラックでは全部選べる。
+   */
+  takeOk: boolean[];
 };
 
 /** React に渡す読み取り専用の姿。AudioNode は含めない。 */
@@ -144,19 +179,16 @@ export type TrackView = {
   panv: number;
   mute: boolean;
   solo: boolean;
-  offset: number;
-  /** トリム後の実効長（秒）。 */
-  duration: number;
-  /** バッファ内のトリム開始（秒）。端ドラッグの基準値。 */
-  trimStart: number;
-  /** フェードの長さ（秒）。 */
-  fadeIn: number;
-  fadeOut: number;
+  /** クリップの並び（#255）。空のこともある。 */
+  clips: ClipView[];
   bus: BusId | null;
   fx: TrackFx;
   /** ミュート、または他がソロ中で自分はソロでない。 */
   dimmed: boolean;
-  /** クリックで選択中。Delete キーの削除対象。 */
+  /**
+   * 選択中（ヘッダのクリック、または波形のクリック）。クリップが選ばれていなければ、
+   * Delete キーはトラックを消す。
+   */
   selected: boolean;
   /** タイムストレッチの設定（#25）。null は等倍で、パネルの表示元。 */
   stretch: StretchParams | null;
@@ -166,20 +198,15 @@ export type TrackView = {
   drums: DrumPattern | null;
   /** 打ち込みトラックならそのノート列。ピアノロールの表示元（#55）。 */
   roll: RollPattern | null;
-  /** テイクの数（#162）。録り直していないトラックは 1。 */
+  /** テイク（ソース）の数（#162）。録り直していないトラックは 1。 */
   takeCount: number;
-  /** いま使っているテイクの番号（0 始まり）。 */
-  takeIndex: number;
   /**
-   * 全テイクの一覧（#165）。切り替えメニューに出す。`duration` は使ったときの
+   * 全テイクの一覧（#165）。切り替えメニューに出す。`duration` は丸ごと使ったときの
    * 実効長（秒）——ストレッチ待ちのテイクも、掛かった後の長さで出す。
    */
   takes: { duration: number; offset: number }[];
-  /**
-   * 使っているテイクが入れ替わるたびに進む番号（#165）。同じ長さのテイクへ
-   * 切り替えるとクリップの幅が変わらないので、波形の描き直しはこれで起こす。
-   */
-  takeRev: number;
+  /** クリップを再生ヘッドで分割できるトラックか（#255。ドラム / 打ち込みは対象外）。 */
+  splittable: boolean;
 };
 
 export type Telemetry = {

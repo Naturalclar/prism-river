@@ -4,6 +4,12 @@ import { blobSrcNames } from "./store";
 import { buildZip, readZip } from "./zip";
 import { audioEntryName, looseSrcNames, missingAudio, packProject, packRawSave, unpackProject } from "./projectfile";
 
+const take = (srcName: string) => ({ srcName, offset: 0, trimStart: 0, trimEnd: 1, fadeIn: 0, fadeOut: 0 });
+
+function source(srcName: string, offset = 0) {
+  return { srcName, origin: { offset, trimStart: 0 }, home: { offset, trimStart: 0, trimEnd: 2, fadeIn: 0, fadeOut: 0 } };
+}
+
 const meta: ProjectMeta = {
   version: PROJECT_VERSION,
   savedAt: 1756200000000,
@@ -14,39 +20,29 @@ const meta: ProjectMeta = {
   tracks: [
     {
       name: "a",
-      srcName: "a.mp3",
       vol: 0.5,
       panv: 0,
       mute: false,
       solo: false,
-      offset: 1,
-      trimStart: 0,
-      trimEnd: 2,
-      fadeIn: 0,
-      fadeOut: 0,
       fx: defaultFxMeta(),
       color: "#6E8FD4",
       bus: "strings",
+      sources: [source("a.mp3", 1)],
+      clips: [{ source: 0, offset: 1, trimStart: 0, trimEnd: 2, fadeIn: 0, fadeOut: 0 }],
     },
     {
       name: "ドラム 1",
-      srcName: "ドラム 1.drums.json",
       vol: 0.85,
       panv: 0,
       mute: false,
       solo: false,
-      offset: 0,
-      trimStart: 0,
-      trimEnd: 2,
-      fadeIn: 0,
-      fadeOut: 0,
       fx: defaultFxMeta(),
       color: "#E8735A",
+      sources: [source("ドラム 1.drums.json")],
+      clips: [{ source: 0, offset: 0, trimStart: 0, trimEnd: 2, fadeIn: 0, fadeOut: 0 }],
     },
   ],
 };
-
-const take = (srcName: string) => ({ srcName, offset: 0, trimStart: 0, trimEnd: 1, fadeIn: 0, fadeOut: 0 });
 
 const bytes = async (b: Blob) => new Uint8Array(await b.arrayBuffer());
 
@@ -67,10 +63,10 @@ describe("packProject / unpackProject", () => {
     expect(audioEntryName(1, "noext")).toBe("audio/1.bin");
   });
 
-  /* テイク（#163）: 音声はテイクの数だけ入り、拡張子はテイクごとの元ファイルから。 */
+  /* テイク（#163）: 音声はソース（テイク）の数だけ入り、拡張子はソースごとの元ファイルから。 */
   const withTakes: ProjectMeta = {
     ...meta,
-    tracks: [{ ...meta.tracks[0], takes: [take("t1.webm"), null, take("t3.ogg")] }, meta.tracks[1]],
+    tracks: [{ ...meta.tracks[0], sources: [source("t1.webm"), source("a.mp3", 1), source("t3.ogg")], clips: [{ ...meta.tracks[0].clips[0], source: 1 }] }, meta.tracks[1]],
   };
 
   it("テイクを重ねたトラックは、全テイクの音声ごと往復する", async () => {
@@ -128,12 +124,17 @@ describe("packProject / unpackProject", () => {
 describe("packRawSave / looseSrcNames", () => {
   const withTakes: ProjectMeta = {
     ...meta,
-    tracks: [{ ...meta.tracks[0], takes: [take("t1.webm"), null, take("t3.ogg")] }, meta.tracks[1]],
+    tracks: [{ ...meta.tracks[0], sources: [source("t1.webm"), source("a.mp3", 1), source("t3.ogg")], clips: [{ ...meta.tracks[0].clips[0], source: 1 }] }, meta.tracks[1]],
   };
 
   it("読める保存なら、元ファイル名の並びは blobSrcNames と同じ", () => {
     expect(looseSrcNames(JSON.stringify(withTakes))).toEqual(blobSrcNames(withTakes));
     expect(looseSrcNames(JSON.stringify(meta))).toEqual(blobSrcNames(meta));
+  });
+
+  it("v3 までの保存（テイクの枠）からも同じ並びで拾う", () => {
+    const v3 = { version: 3, tracks: [{ srcName: "a.mp3", takes: [take("t1.webm"), null, take("t3.ogg")] }, { srcName: "b.wav" }] };
+    expect(looseSrcNames(JSON.stringify(v3))).toEqual(["t1.webm", "a.mp3", "t3.ogg", "b.wav"]);
   });
 
   it("検証に通らないメタからも、分かる範囲で名前を拾う", () => {

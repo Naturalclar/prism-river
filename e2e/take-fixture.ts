@@ -1,11 +1,28 @@
 import { readFileSync } from "node:fs";
 import { makeTone, putBytes } from "./fixture";
-import { packProject } from "../src/lib/projectfile";
-import { defaultFxMeta, PROJECT_VERSION, type ProjectMeta, type TrackMeta } from "../src/lib/store";
+import { audioEntryName } from "../src/lib/projectfile";
+import { buildZip } from "../src/lib/zip";
+import { defaultFxMeta, type LegacyTrackMeta, type ProjectMeta } from "../src/lib/store";
 
-/** テイク（#162）を持つプロジェクトを、UI を通さずに組むための土台。 */
+/**
+ * テイク（#162）を持つプロジェクトを、UI を通さずに組むための土台。v3 の形（使っている
+ * テイクがトラック直下、残りが `takes`）で書く——#255 の後は読み込みで v4 の形
+ * （ソースとクリップ）へ移すので、移す道筋もこれで通る。
+ */
+type V3Meta = Omit<ProjectMeta, "tracks"> & { tracks: LegacyTrackMeta[] };
 
-export const track = (name: string, srcName: string, extra: Partial<TrackMeta> = {}): TrackMeta => ({
+/** v3 の形のまま `.prism` に詰める。音声の並びは v3 の数え方（トラック順、その中でテイク順）。 */
+async function packV3(meta: V3Meta, blobs: Blob[]): Promise<Blob> {
+  const names = meta.tracks.flatMap((t) => (t.takes ? t.takes.map((k) => k?.srcName ?? t.srcName) : [t.srcName]));
+  const entries = [{ name: "project.json", data: new TextEncoder().encode(JSON.stringify(meta)) }];
+  for (let i = 0; i < blobs.length; i++) {
+    // oxlint-disable-next-line no-await-in-loop
+    entries.push({ name: audioEntryName(i, names[i] ?? ""), data: new Uint8Array(await blobs[i].arrayBuffer()) });
+  }
+  return new Blob([buildZip(entries)], { type: "application/zip" });
+}
+
+export const track = (name: string, srcName: string, extra: Partial<LegacyTrackMeta> = {}): LegacyTrackMeta => ({
   name,
   srcName,
   vol: 0.85,
@@ -42,8 +59,8 @@ export async function threeTakes(name: string): Promise<{ path: string; sources:
     makeTone("take3.wav", 770, 4),
     makeTone("backing.wav", 220, 3),
   ].map((p) => readFileSync(p));
-  const meta: ProjectMeta = {
-    version: PROJECT_VERSION,
+  const meta: V3Meta = {
+    version: 3,
     savedAt: 1756200000000,
     masterVol: 0.9,
     pxPerSec: 70,
@@ -52,7 +69,7 @@ export async function threeTakes(name: string): Promise<{ path: string; sources:
       track("backing", "backing.wav", { mute: true }),
     ],
   };
-  const file = await packProject(meta, sources.map((b) => new Blob([new Uint8Array(b)])));
+  const file = await packV3(meta, sources.map((b) => new Blob([new Uint8Array(b)])));
   return { path: putBytes(name, new Uint8Array(await file.arrayBuffer())), sources };
 }
 
@@ -63,8 +80,8 @@ export async function threeTakes(name: string): Promise<{ path: string; sources:
  */
 export async function shortTakes(name: string): Promise<string> {
   const sources = [330, 550, 770].map((hz, i) => readFileSync(makeTone(`short${i + 1}.wav`, hz, 0.3)));
-  const meta: ProjectMeta = {
-    version: PROJECT_VERSION,
+  const meta: V3Meta = {
+    version: 3,
     savedAt: 1756200000000,
     masterVol: 0.9,
     pxPerSec: 70,
@@ -76,6 +93,6 @@ export async function shortTakes(name: string): Promise<string> {
       }),
     ],
   };
-  const file = await packProject(meta, sources.map((b) => new Blob([new Uint8Array(b)])));
+  const file = await packV3(meta, sources.map((b) => new Blob([new Uint8Array(b)])));
   return putBytes(name, new Uint8Array(await file.arrayBuffer()));
 }

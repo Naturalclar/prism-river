@@ -6,7 +6,7 @@ import { buildZip, readZip, ZipError, type ZipEntry } from "./zip";
  *
  * 中身は無圧縮 ZIP: `project.json`（`ProjectMeta` そのまま）＋
  * `audio/<n>.<ext>`（元ファイルのバイト列）。音声はテイクの数だけ入り、
- * 並びは「トラック順、その中でテイク順」（`blobSrcNames`・#163）。端末内の保存
+ * 並びは「トラック順、その中でソース（テイク）順」（`blobSrcNames`・#163 / #255）。端末内の保存
  * （store.ts・IndexedDB）と同じ直列化を、ブラウザの外へ
  * 持ち出せる形にしただけで、サーバーには何も送らない。
  */
@@ -112,6 +112,9 @@ export function looseSrcNames(json: string): string[] {
   const tracks = (v as { tracks?: unknown } | null)?.tracks;
   if (!Array.isArray(tracks)) return [];
   return tracks.flatMap((t: unknown) => {
+    /* v4（#255）はソースの一覧。v3 まではテイクの枠（使っている枠はトラック直下）。 */
+    const sources = (t as { sources?: unknown } | null)?.sources;
+    if (Array.isArray(sources)) return sources.map(looseName);
     const takes = (t as { takes?: unknown } | null)?.takes;
     return Array.isArray(takes) ? takes.map((k) => (k === null ? looseName(t) : looseName(k) || looseName(t))) : [looseName(t)];
   });

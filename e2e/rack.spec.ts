@@ -113,7 +113,8 @@ for (const scheme of ["dark", "light"] as const) {
       await expect(strip).toHaveAttribute("title", "r-1");
       await strip.click();
       await expect(strip).toHaveAttribute("aria-pressed", "true");
-      await expect(page.locator(".clip.selected")).toHaveCount(1);
+      /* トラックの選択なので、そのトラックのクリップに細い枠（#255）。 */
+      await expect(page.locator(".clip.track-picked")).toHaveCount(1);
       /* 開いても同じトラックが選ばれている（ヘッダの名前を押したのと同じ）。 */
       await fold(page).click();
       await expect(page.locator(".head.selected .head-name")).toHaveText("r-1");

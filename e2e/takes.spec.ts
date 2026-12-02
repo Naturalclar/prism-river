@@ -68,9 +68,11 @@ test("プロジェクトファイルの往復で、全テイクの音声と後�
   const out = await exportPrism(page, "three-takes-out.prism");
   const r = unpackProject(new Uint8Array(readFileSync(out)));
   if ("error" in r) throw new Error(r.error);
-  expect(r.meta.tracks[0].takes?.map((k) => k?.srcName ?? null)).toEqual(["take1.wav", null, "take3.wav"]);
-  expect(r.meta.tracks[0].takes?.[2]?.trimEnd).toBe(4);
-  expect(r.meta.tracks[1].takes).toBeUndefined();
+  /* v4（#255）: テイクはソースの一覧、使っているテイクはクリップが番号で指す。 */
+  expect(r.meta.tracks[0].sources.map((k) => k.srcName)).toEqual(["take1.wav", "take2.wav", "take3.wav"]);
+  expect(r.meta.tracks[0].clips.map((c) => c.source)).toEqual([1]);
+  expect(r.meta.tracks[0].sources[2].home.trimEnd).toBe(4);
+  expect(r.meta.tracks[1].sources).toHaveLength(1);
   /* 音声は4つ。録り直したトラックの後ろに居るトラックの音声が、テイクの数だけ
      ずれずに自分のものであること（v2 までの数え方だと take2 が入る）。 */
   expect(r.blobs).toHaveLength(4);

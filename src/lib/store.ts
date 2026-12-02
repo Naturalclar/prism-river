@@ -18,7 +18,8 @@ import { DEFAULT_METRONOME_VOL, normalizeMetronomeVol } from "./metronome";
 import { isSingle, normalizeTempoMap, type TempoPoint } from "./tempomap";
 
 /**
- * 保存形式のバージョン（v2: fx を追加 / v3: テイクを追加・#163 / v4: コンプの makeup・#247）。
+ * 保存形式のバージョン（v2: fx を追加 / v3: テイクを追加・#163 / v4: コンプの makeup・#247 /
+ * v5: ソースとクリップを分ける・#255）。
  *
  * v3 で上げたのは、**古いアプリに読ませないため**。v2 までのコードは音声を
  * 「トラック1本につき1つ」と数えるので、テイクを重ねた保存を読むと音声の対応が
@@ -28,8 +29,12 @@ import { isSingle, normalizeTempoMap, type TempoPoint } from "./tempomap";
  * パラメータを落とすので、コンプのメイクアップ（最大 +24dB）を付けた保存を読むと
  * 黙って音量が下がり、そこで保存し直すとメイクアップが消える。v3 の保存は v4 で
  * そのまま読める（無い makeup / knee は既定値で補う）。
+ *
+ * v5 も同じ理由: v4 までのコードはトラック直下の `srcName` / `offset` を読むので、
+ * v5 の保存は読めない（読めない保存として止まり、上書きしない・#273）。v4 までの保存は
+ * v5 で「テイクの数だけのソース・クリップ 1 つ」として読める（`layoutFromLegacy`）。
  */
-export const PROJECT_VERSION = 4;
+export const PROJECT_VERSION = 5;
 
 /**
  * トラックエフェクトの保存の形（#260）。直列のエフェクトは `chain`（`lib/fx.ts` の
@@ -102,12 +107,8 @@ export function normalizeBusName(raw: string, bus: BusId): string {
 }
 
 /**
- * 使っていないテイク（#163）。音量や FX はトラックに1組なので、ここに持つのは
- * テイクごとに違うものだけ。
- *
- * トリム・フェードは**等倍（ストレッチ前）の秒数**。使っていないテイクには
- * ストレッチを掛けずに復元し、次に使うときに掛ける——全テイクを起動時に
- * 掛け直すと、聴かないテイクの数だけ復元が遅くなる。
+ * v4 までの、使っていないテイク（#163）。トリム・フェードは等倍（ストレッチ前）の秒数。
+ * 読むときに v5 の形（`SourceMeta`）へ移す（`layoutFromLegacy`）。
  */
 export type TakeMeta = {
   srcName: string;
@@ -118,63 +119,123 @@ export type TakeMeta = {
   fadeOut: number;
 };
 
-export type TrackMeta = {
-  id?: string;
-  name: string;
-  /** 元ファイル名（拡張子つき）。復元時の表示と再保存に使う。 */
-  srcName: string;
-  vol: number;
-  panv: number;
-  mute: boolean;
-  solo: boolean;
+/** クリップの置き方の保存（#255）。`lib/clips.ts` の `ClipPlace` と同じ 5 つの値。 */
+export type PlaceMeta = {
   offset: number;
   trimStart: number;
   trimEnd: number;
   fadeIn: number;
   fadeOut: number;
+};
+
+/**
+ * 音声（ソース・#255）の保存。テイク（#162）はこれそのもの。
+ *
+ * `origin`（録った位置）と `home`（丸ごと使うときの置き方）のバッファの中の秒は
+ * **等倍（ストレッチ前）の秒数**。使っていないソースにはストレッチを掛けずに復元し、
+ * 次に使うときに掛ける——全テイクを起動時に掛け直すと、聴かないテイクの数だけ
+ * 復元が遅くなる。
+ */
+export type SourceMeta = {
+  /** 元ファイル名（拡張子つき）。音声の並び（`blobSrcNames`）と復元の経路の選び分けに使う。 */
+  srcName: string;
+  origin: { offset: number; trimStart: number };
+  home: PlaceMeta;
+  /**
+   * v4 までの保存から移したとき、使っていたテイクだけに付く印（書くことはない）。
+   * そのテイクの値はトラック直下にあった「ストレッチ後の秒数」なので、`origin` と
+   * `home` のバッファの中の秒も等倍ではない。復元側がバッファの長さの比で等倍へ直す。
+   */
+  used?: true;
+};
+
+/**
+ * クリップの保存（#255）。`source` はそのトラックの `sources` の番号。トリム・フェードは
+ * **ストレッチ後の秒数**（クリップが指すソースには必ずトラックのストレッチが掛かって
+ * いる）——復元ではストレッチを先にかけてからトリムを入れる。
+ */
+export type ClipMeta = PlaceMeta & { source: number };
+
+/**
+ * トラックの保存（v5・#255）。音声は「ソースの一覧」、置き方は「クリップの並び」で持つ。
+ * ソースはクリップから番号で指すので、分割しても音声は増えない。クリップは空でもよい
+ * （最後のクリップを消しても空のトラックは残す）。ソースは 1 つ以上。
+ */
+export type TrackMeta = {
+  id?: string;
+  name: string;
+  vol: number;
+  panv: number;
+  mute: boolean;
+  solo: boolean;
   fx: FxMeta;
   color: string;
   /** 割り当てバス。無印（バス導入前の保存）と null は Master 直結。 */
   bus?: BusId | null;
   /** MIDI 由来トラックの元チャンネル（#46）。復元時に同じチャンネルだけ鳴らし直す。 */
   midiChannel?: number;
-  /**
-   * タイムストレッチ / ピッチシフト（#25）。無印（導入前の保存）と null は等倍。
-   * トリム・フェードは**ストレッチ後の秒数**で保存されるので、復元では
-   * ストレッチを先にかけてからトリムを入れる。
-   */
+  /** タイムストレッチ / ピッチシフト（#25）。無印（導入前の保存）と null は等倍。テイク間で共通。 */
   stretch?: { tempo: number; semitones: number } | null;
-  /**
-   * 全テイクの枠（#163）。使っているテイクの枠は `null` で、その中身はこの
-   * トラック直下（`srcName` / `offset` / トリム / フェード）にある。同じ値を
-   * 2か所に書かないので、食い違った保存が作れない。
-   * 無印はテイクが1つだけ（録り直していないトラック、v2 までの保存）。
-   */
+  sources: SourceMeta[];
+  clips: ClipMeta[];
+};
+
+/**
+ * v4 までのトラックの保存。使っているテイクの中身がトラック直下（`srcName` / `offset` /
+ * トリム / フェード）にあり、使っていないテイクが `takes` に並ぶ（使っている枠は `null`）。
+ * 読むときに「テイクの数だけのソース・クリップ 1 つ」へ移す（#255 の決定 6）。
+ */
+export type LegacyTrackMeta = Omit<TrackMeta, "sources" | "clips"> & {
+  srcName: string;
+  offset: number;
+  trimStart: number;
+  trimEnd: number;
+  fadeIn: number;
+  fadeOut: number;
   takes?: (TakeMeta | null)[];
 };
 
-/** トラックの全テイクの元ファイル名を、テイクの番号順に。 */
-function takeSrcNames(t: TrackMeta): string[] {
-  return t.takes ? t.takes.map((k) => k?.srcName ?? t.srcName) : [t.srcName];
+const placeOfMeta = (p: PlaceMeta): PlaceMeta => ({
+  offset: p.offset,
+  trimStart: p.trimStart,
+  trimEnd: p.trimEnd,
+  fadeIn: p.fadeIn,
+  fadeOut: p.fadeOut,
+});
+
+/**
+ * v4 までのトラックを v5 の形へ移す（#255）。テイクの数だけソースを作り、使っていた
+ * テイクを指すクリップを 1 つ置く。テイクの並び＝ソースの並びなので、音声の並び
+ * （`blobSrcNames`）は前の版と同じ。録った位置は分からないので、各テイクの置き方
+ * （位置とトリムの頭）を録った位置とみなす。
+ */
+export function layoutFromLegacy(t: LegacyTrackMeta): Pick<TrackMeta, "sources" | "clips"> {
+  const slots = t.takes ?? [null];
+  const sources: SourceMeta[] = slots.map((k) =>
+    k
+      ? { srcName: k.srcName, origin: { offset: k.offset, trimStart: k.trimStart }, home: placeOfMeta(k) }
+      : { srcName: t.srcName, origin: { offset: t.offset, trimStart: t.trimStart }, home: placeOfMeta(t), used: true },
+  );
+  return { sources, clips: [{ source: Math.max(0, slots.indexOf(null)), ...placeOfMeta(t) }] };
 }
 
 /**
- * 音声（Blob）の並びに対応する元ファイル名。並びは「トラック順、その中で
- * テイク順」。保存する側（`Engine.exportProject`）と読む側（ここと
+ * 音声（Blob）の並びに対応する元ファイル名。並びは「トラック順、その中でソース
+ * （テイク）順」。保存する側（`Engine.exportProject`）と読む側（ここと
  * `projectfile.ts`）が、この1つの関数で同じ順を見る。
  */
 export function blobSrcNames(meta: ProjectMeta): string[] {
-  return meta.tracks.flatMap(takeSrcNames);
+  return meta.tracks.flatMap((t) => t.sources.map((k) => k.srcName));
 }
 
 /**
- * 音声の並びの中で、各トラックのテイクがどこから始まるか。復元側が
+ * 音声の並びの中で、各トラックのソースがどこから始まるか。復元側が
  * `blobs.slice(start, start + count)` で自分のぶんを取るのに使う。
  */
 export function takeBlobRanges(meta: ProjectMeta): { start: number; count: number }[] {
   let start = 0;
   return meta.tracks.map((t) => {
-    const count = takeSrcNames(t).length;
+    const count = t.sources.length;
     const range = { start, count };
     start += count;
     return range;
@@ -231,40 +292,66 @@ function readFxMeta(v: unknown): FxMeta | null {
   return isLegacyFx(v) ? { ...room, chain: fxChainFromLegacy(v) } : null;
 }
 
-/** fx を除く共通フィールド（v1 / v2 で同じ部分）。 */
-function isTrackMetaBase(v: unknown): v is Omit<TrackMeta, "fx"> & { fx?: unknown } {
-  if (typeof v !== "object" || v === null) return false;
-  const t = v as Record<string, unknown>;
+/** トラックの共通フィールド（音声と置き方を除く。どの版でも同じ部分）。 */
+function isTrackCommon(t: Record<string, unknown>): boolean {
   return (
     str(t.name) &&
-    str(t.srcName) &&
     str(t.color) &&
     bool(t.mute) &&
     bool(t.solo) &&
     num(t.vol) &&
     num(t.panv) &&
-    num(t.offset) &&
-    num(t.trimStart) &&
-    num(t.trimEnd) &&
-    num(t.fadeIn) &&
-    num(t.fadeOut) &&
     /* バス導入前の保存には無いフィールドなので、欠けていてもよい。 */
     (t.bus === undefined || t.bus === null || BUS_IDS.includes(t.bus as BusId)) &&
     /* MIDI 導入前の保存にも無い。 */
     (t.midiChannel === undefined || num(t.midiChannel)) &&
     /* ストレッチ導入前の保存にも無い。null（＝等倍）も正当な値。 */
-    (t.stretch === undefined || t.stretch === null || isStretchMeta(t.stretch)) &&
+    (t.stretch === undefined || t.stretch === null || isStretchMeta(t.stretch))
+  );
+}
+
+function isPlace(v: unknown): v is PlaceMeta {
+  if (typeof v !== "object" || v === null) return false;
+  const k = v as Record<string, unknown>;
+  return num(k.offset) && num(k.trimStart) && num(k.trimEnd) && num(k.fadeIn) && num(k.fadeOut);
+}
+
+/** v4 までのトラック（fx を除く。fx の有無は版で決まる）。 */
+function isLegacyTrack(v: unknown): v is Omit<LegacyTrackMeta, "fx"> & { fx?: unknown } {
+  if (typeof v !== "object" || v === null) return false;
+  const t = v as Record<string, unknown>;
+  return (
+    isTrackCommon(t) &&
+    str(t.srcName) &&
+    isPlace(v) &&
     /* テイク導入前の保存にも無い（#163）。 */
     (t.takes === undefined || isTakeSlots(t.takes))
   );
 }
 
-function isTakeMeta(v: unknown): v is TakeMeta {
+function isSourceMeta(v: unknown): v is SourceMeta {
   if (typeof v !== "object" || v === null) return false;
   const k = v as Record<string, unknown>;
+  const o = k.origin as Record<string, unknown> | null;
+  return str(k.srcName) && typeof o === "object" && o !== null && num(o.offset) && num(o.trimStart) && isPlace(k.home);
+}
+
+/** v5 のトラック（#255）。ソースは 1 つ以上、クリップは今あるソースの番号を指す。 */
+function isTrackV4(v: unknown): v is Omit<TrackMeta, "fx"> & { fx?: unknown } {
+  if (typeof v !== "object" || v === null) return false;
+  const t = v as Record<string, unknown>;
+  if (!isTrackCommon(t) || !Array.isArray(t.sources) || !Array.isArray(t.clips)) return false;
+  const n = t.sources.length;
   return (
-    str(k.srcName) && num(k.offset) && num(k.trimStart) && num(k.trimEnd) && num(k.fadeIn) && num(k.fadeOut)
+    n > 0 &&
+    t.sources.every(isSourceMeta) &&
+    t.clips.every((c) => isPlace(c) && Number.isInteger((c as { source?: unknown }).source) && (c as ClipMeta).source >= 0 && (c as ClipMeta).source < n)
   );
+}
+
+function isTakeMeta(v: unknown): v is TakeMeta {
+  if (typeof v !== "object" || v === null) return false;
+  return str((v as Record<string, unknown>).srcName) && isPlace(v);
 }
 
 /**
@@ -308,8 +395,38 @@ function isBusNames(v: unknown): v is BusNames {
 }
 
 /**
+ * 検証済みのトラックを、今の形（v5）の `TrackMeta` にして返す。v4 までは
+ * `layoutFromLegacy` で移す。トラック直下の古いフィールドは落とす（同じ値を 2 か所に
+ * 持たない）。
+ */
+function trackOf(t: Record<string, unknown> & { fx?: unknown }, legacy: boolean): TrackMeta {
+  const layout = legacy
+    ? layoutFromLegacy(t as unknown as LegacyTrackMeta)
+    : {
+        sources: (t.sources as SourceMeta[]).map((k) => ({ srcName: k.srcName, origin: { offset: k.origin.offset, trimStart: k.origin.trimStart }, home: placeOfMeta(k.home) })),
+        clips: (t.clips as ClipMeta[]).map((c) => Object.assign(placeOfMeta(c), { source: c.source })),
+      };
+  const out: TrackMeta = {
+    name: t.name as string,
+    vol: t.vol as number,
+    panv: t.panv as number,
+    mute: t.mute as boolean,
+    solo: t.solo as boolean,
+    fx: readFxMeta(t.fx) ?? defaultFxMeta(),
+    color: t.color as string,
+    ...layout,
+  };
+  if (t.id !== undefined) out.id = t.id as string;
+  if (t.bus !== undefined) out.bus = t.bus as BusId | null;
+  if (t.midiChannel !== undefined) out.midiChannel = t.midiChannel as number;
+  if (t.stretch !== undefined) out.stretch = t.stretch as TrackMeta["stretch"];
+  return out;
+}
+
+/**
  * 保存されていた JSON を検証して返す。壊れている・版が合わない場合は null。
  * v1（fx 無し）は fx を既定値で補って読む（既存の保存データを壊さない）。
+ * v4 までのトラックは「ソースがテイクの数だけ・クリップ 1 つ」として読む（#255）。
  * 例外は投げない（起動時に毎回通る道なので）。null は「保存なし」ではない——
  * 記録があるのに null なら、`loadProject` が `UnreadableSaveError` にして分ける（#273）。
  */
@@ -323,7 +440,7 @@ export function decodeMeta(json: string | null): ProjectMeta | null {
   }
   if (typeof v !== "object" || v === null) return null;
   const m = v as Record<string, unknown>;
-  if (m.version !== 1 && m.version !== 2 && m.version !== 3 && m.version !== PROJECT_VERSION) return null;
+  if (m.version !== 1 && m.version !== 2 && m.version !== 3 && m.version !== 4 && m.version !== PROJECT_VERSION) return null;
   if (!num(m.savedAt) || !num(m.masterVol) || !num(m.pxPerSec)) return null;
   if (m.busVol !== undefined && !isBusVols(m.busVol)) return null;
   /* 改名（#209）より前の保存には無い。 */
@@ -332,10 +449,14 @@ export function decodeMeta(json: string | null): ProjectMeta | null {
   if (m.loop !== undefined && m.loop !== null && !isLoop(m.loop)) return null;
   /* テンポ導入前の保存には無い（#210）。あるのに数でない保存は信用しない。 */
   if (m.bpm !== undefined && !num(m.bpm)) return null;
-  if (!Array.isArray(m.tracks) || !m.tracks.every(isTrackMetaBase)) return null;
-  if (m.version !== 1 && !m.tracks.every((t) => readFxMeta(t.fx))) return null;
+  if (!Array.isArray(m.tracks)) return null;
+  /* v5（#255）はソースとクリップ、v4 まではトラック直下に使っているテイク。 */
+  const legacy = m.version !== PROJECT_VERSION;
+  if (!m.tracks.every(legacy ? isLegacyTrack : isTrackV4)) return null;
+  const tracks = m.tracks as (Record<string, unknown> & { fx?: unknown })[];
+  if (m.version !== 1 && !tracks.every((t) => readFxMeta(t.fx))) return null;
   /* テイクは v3 から。それより前の版に付いていたら、その保存は信用しない。 */
-  if ((m.version === 1 || m.version === 2) && m.tracks.some((t) => t.takes !== undefined)) return null;
+  if ((m.version === 1 || m.version === 2) && tracks.some((t) => t.takes !== undefined)) return null;
   return {
     version: PROJECT_VERSION,
     savedAt: m.savedAt,
@@ -360,8 +481,7 @@ export function decodeMeta(json: string | null): ProjectMeta | null {
        数でない・範囲外・空）も、プロジェクトごと読めなくはせず、直せるものは直し、
        直せなければ `bpm` だけのテンポで読む。点が 1 つに落ちたら書かない形にそろえる。 */
     ...tempoMapOf(m.tempoMap, normalizeBpm(m.bpm)),
-    /* JSON.parse 直後の自前オブジェクトなので、fx の補完はその場に書いてよい。 */
-    tracks: m.tracks.map((t) => Object.assign(t, { fx: readFxMeta(t.fx) ?? defaultFxMeta() })),
+    tracks: tracks.map((t) => trackOf(t, legacy)),
   };
 }
 

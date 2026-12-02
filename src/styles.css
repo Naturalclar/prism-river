@@ -629,6 +629,8 @@ button.busname:hover, button.busname:focus-visible{text-decoration-style:solid; 
 .stage:not(.rack-folded) .lane.retaking .lm-lane{display:none}
 .clip.dragging{cursor:grabbing; box-shadow:0 0 0 2px var(--accent)}
 .clip.selected{box-shadow:0 0 0 2px var(--accent)}
+/* トラックだけを選んでいる間（ヘッダのクリック・#255）は、そのトラックのクリップに細い枠。 */
+.clip.track-picked{box-shadow:0 0 0 1px var(--accent)}
 /* スナップ点に吸着中（#66）。dragging より後ろに置いて枠色で上書きする。 */
 .clip.snapped{box-shadow:0 0 0 2px var(--good)}
 .clip .wave{position:absolute; inset:0; display:flex; pointer-events:none}

@@ -1,6 +1,6 @@
 import { useRef, useState, type CSSProperties, type PointerEvent } from "react";
 import { engine } from "../audio/instance";
-import { CLIP_PAD, LANE_H, type TrackView } from "../audio/engine";
+import { CLIP_PAD, LANE_H, type ClipView, type TrackView } from "../audio/engine";
 import { clampFades } from "../lib/fade";
 import { TakeMenu } from "./TakeMenu";
 import { Tiles } from "./Tiles";
@@ -28,13 +28,13 @@ type Drag = {
 };
 
 /**
- * 1トラック＝1クリップ。波形は Canvas に直接描く。長尺・高ズームでは全幅が
+ * クリップ 1 つ（#255 で 1 トラックに複数並ぶ）。波形は Canvas に直接描く。長尺・高ズームでは全幅が
  * canvas の一辺上限を超えるので、Tiles で分割して見えた部分だけ描く。
  * ドラッグ（移動もトリムも）中は DOM を直書きして、離したときだけ React と
  * グラフを組み直す（毎フレーム再レンダーするとオーディオのタイミングに
  * ノイズが乗るため）。
  */
-export function Clip({ t, pxPerSec }: { t: TrackView; pxPerSec: number }) {
+export function Clip({ t, c, pxPerSec }: { t: TrackView; c: ClipView; pxPerSec: number }) {
   const box = useRef<HTMLDivElement>(null);
   const wave = useRef<HTMLDivElement>(null);
   const fadeL = useRef<{ handle: HTMLDivElement | null; shade: HTMLDivElement | null }>({ handle: null, shade: null });
@@ -44,12 +44,12 @@ export function Clip({ t, pxPerSec }: { t: TrackView; pxPerSec: number }) {
   const [takeMenu, setTakeMenu] = useState(false);
   const badge = useRef<HTMLButtonElement>(null);
 
-  const w = Math.max(1, Math.round(t.duration * pxPerSec));
+  const w = Math.max(1, Math.round(c.duration * pxPerSec));
   /* トリムで縮んだ直後は保存値が実効長を超え得るので、表示は詰めた値で。 */
-  const { fi, fo } = clampFades(t.duration, t.fadeIn, t.fadeOut);
+  const { fi, fo } = clampFades(c.duration, c.fadeIn, c.fadeOut);
 
   const paint = (g: CanvasRenderingContext2D, x0: number, tw: number) => {
-    const p = engine.peaksFor(t.id, w);
+    const p = engine.peaksFor(t.id, c.id, w);
     if (!p) return;
     const mid = WAVE_H / 2;
     const end = Math.min(w, x0 + tw);
@@ -76,7 +76,7 @@ export function Clip({ t, pxPerSec }: { t: TrackView; pxPerSec: number }) {
     if (mode !== "move") e.stopPropagation();
     const b = box.current;
     if (!b) return;
-    drag.current = { id: e.pointerId, x0: e.clientX, mode, off0: t.offset, ts0: t.trimStart, dur0: t.duration, fi0: fi, fo0: fo, moved: false };
+    drag.current = { id: e.pointerId, x0: e.clientX, mode, off0: c.offset, ts0: c.trimStart, dur0: c.duration, fi0: fi, fo0: fo, moved: false };
     b.setPointerCapture(e.pointerId);
     b.classList.add("dragging");
   };
@@ -90,14 +90,14 @@ export function Clip({ t, pxPerSec }: { t: TrackView; pxPerSec: number }) {
 
     if (d.mode === "move") {
       /* Shift ドラッグはスナップを切る（微調整用）。吸着中は枠色で知らせる。 */
-      const r = engine.nudgeOffset(t.id, d.off0 + dx / pxPerSec, !e.shiftKey);
+      const r = engine.nudgeOffset(t.id, c.id, d.off0 + dx / pxPerSec, !e.shiftKey);
       if (r) {
         place(b, r.offset * pxPerSec);
         b.classList.toggle("snapped", r.snapped);
       }
     } else if (d.mode === "start") {
       /* トリムも移動と同じで、Shift で吸着を切る（#84）。 */
-      const r = engine.trimTo(t.id, "start", d.ts0 + dx / pxPerSec, !e.shiftKey);
+      const r = engine.trimTo(t.id, c.id, "start", d.ts0 + dx / pxPerSec, !e.shiftKey);
       if (r) {
         place(b, r.offset * pxPerSec);
         b.style.width = `${Math.max(1, Math.round(r.duration * pxPerSec))}px`;
@@ -107,13 +107,13 @@ export function Clip({ t, pxPerSec }: { t: TrackView; pxPerSec: number }) {
           wave.current.style.transform = `translateX(${-(r.trimStart - d.ts0) * pxPerSec}px)`;
       }
     } else if (d.mode === "end") {
-      const r = engine.trimTo(t.id, "end", d.ts0 + d.dur0 + dx / pxPerSec, !e.shiftKey);
+      const r = engine.trimTo(t.id, c.id, "end", d.ts0 + d.dur0 + dx / pxPerSec, !e.shiftKey);
       if (r) {
         b.style.width = `${Math.max(1, Math.round(r.duration * pxPerSec))}px`;
         b.classList.toggle("snapped", r.snapped);
       }
     } else if (d.mode === "fadeIn") {
-      const r = engine.fadeTo(t.id, "in", d.fi0 + dx / pxPerSec);
+      const r = engine.fadeTo(t.id, c.id, "in", d.fi0 + dx / pxPerSec);
       if (r) {
         const px = r.fadeIn * pxPerSec;
         fadeL.current.handle?.style.setProperty("--fx", `${px}px`);
@@ -121,7 +121,7 @@ export function Clip({ t, pxPerSec }: { t: TrackView; pxPerSec: number }) {
         if (fadeL.current.shade) fadeL.current.shade.style.width = `${px}px`;
       }
     } else {
-      const r = engine.fadeTo(t.id, "out", d.fo0 - dx / pxPerSec);
+      const r = engine.fadeTo(t.id, c.id, "out", d.fo0 - dx / pxPerSec);
       if (r) {
         const px = r.fadeOut * pxPerSec;
         fadeR.current.handle?.style.setProperty("--fx", `${px}px`);
@@ -140,23 +140,29 @@ export function Clip({ t, pxPerSec }: { t: TrackView; pxPerSec: number }) {
     if (wave.current) wave.current.style.transform = "";
     drag.current = null;
     if (!d.moved) {
-      /* 動かさずに離した＝クリック。本体なら選択のトグル、グリップなら何もしない。 */
-      if (d.mode === "move") engine.select(t.selected ? null : t.id);
+      /* 動かさずに離した＝クリック。本体ならクリップの選択のトグル（#255。トラックも
+         一緒に選ばれる）、グリップなら何もしない。 */
+      if (d.mode === "move") {
+        if (c.selected) engine.select(null);
+        else engine.selectClip(t.id, c.id);
+      }
       return;
     }
-    if (d.mode === "move") engine.commitOffset(t.id);
-    else if (d.mode === "fadeIn" || d.mode === "fadeOut") engine.commitFade(t.id);
-    else engine.commitTrim(t.id);
+    if (d.mode === "move") engine.commitOffset(t.id, c.id);
+    else if (d.mode === "fadeIn" || d.mode === "fadeOut") engine.commitFade(t.id, c.id);
+    else engine.commitTrim(t.id, c.id);
   };
 
   return (
     <>
       <div
         ref={box}
-        className={`clip${t.dimmed ? " off" : ""}${t.selected ? " selected" : ""}`}
-        style={{ "--tc": t.color, left: t.offset * pxPerSec, width: w } as CSSProperties}
+        className={`clip${t.dimmed ? " off" : ""}${c.selected ? " selected" : t.selected ? " track-picked" : ""}`}
+        style={{ "--tc": t.color, left: c.offset * pxPerSec, width: w } as CSSProperties}
         data-testid="clip"
         data-track-id={t.id}
+        data-clip-id={c.id}
+        aria-selected={c.selected}
         data-front={front(fi, fo)}
         onPointerDown={(e) => start(e, "move")}
         onPointerMove={move}
@@ -164,7 +170,7 @@ export function Clip({ t, pxPerSec }: { t: TrackView; pxPerSec: number }) {
         onPointerCancel={up}
       >
         <div className="wave" ref={wave}>
-          <Tiles width={w} height={WAVE_H} paint={paint} deps={[t.id, t.color, w, t.takeRev]} />
+          <Tiles width={w} height={WAVE_H} paint={paint} deps={[t.id, c.id, t.color, w, c.sourceId, c.trimStart]} />
         </div>
         <div
           className="fade-shade l"
@@ -205,23 +211,24 @@ export function Clip({ t, pxPerSec }: { t: TrackView; pxPerSec: number }) {
         <button
           className="take-badge"
           data-testid="take-badge"
-          /* 右クリックメニューの委譲（App）が、クリップと同じトラックを拾えるように。 */
+          /* 右クリックメニューの委譲（App）が、クリップと同じトラック・クリップを拾えるように。 */
           data-track-id={t.id}
-          style={{ left: t.offset * pxPerSec + BADGE_INSET }}
+          data-clip-id={c.id}
+          style={{ left: c.offset * pxPerSec + BADGE_INSET }}
           aria-haspopup="menu"
           ref={badge}
           aria-expanded={takeMenu}
-          aria-label={`${t.name} のテイクを選ぶ（いまはテイク ${t.takeIndex + 1} / ${t.takeCount}）`}
+          aria-label={`${t.name} のテイクを選ぶ（いまはテイク ${c.takeIndex + 1} / ${t.takeCount}）`}
           title="テイクを切り替え・削除（選択中は , と . でも前後に送れる）"
           /* クリップ本体の移動ドラッグと選択のトグルを始めない。 */
           onPointerDown={(e) => e.stopPropagation()}
           onClick={() => setTakeMenu(!takeMenu)}
         >
-          テイク {t.takeIndex + 1} / {t.takeCount} <span aria-hidden="true">▾</span>
+          テイク {c.takeIndex + 1} / {t.takeCount} <span aria-hidden="true">▾</span>
         </button>
       )}
       {takeMenu && t.takeCount > 1 && badge.current && (
-        <TakeMenu t={t} anchor={badge.current} onClose={() => setTakeMenu(false)} />
+        <TakeMenu t={t} c={c} anchor={badge.current} onClose={() => setTakeMenu(false)} />
       )}
     </>
   );
