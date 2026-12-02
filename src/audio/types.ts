@@ -191,6 +191,8 @@ export type Snapshot = {
   /** ループ区間（#88）。null なら従来どおりミックス全体を繰り返す。 */
   loop: LoopRange | null;
   duration: number;
+  /** プロジェクトのテンポ（BPM・#210）。正本は Engine で、ここは表示用の写し。 */
+  bpm: number;
   masterVol: number;
   busVol: BusVols;
   /** バスの表示名（#209）。画面のバス名はすべてここから引く。 */

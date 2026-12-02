@@ -11,6 +11,8 @@
  * `ProjectMeta` + `Blob[]` だけで、ストレージの都合はこのモジュールに閉じる。
  */
 
+import { normalizeBpm } from "./grid";
+
 /**
  * 保存形式のバージョン（v2: fx を追加 / v3: テイクを追加・#163）。
  *
@@ -177,6 +179,8 @@ export type ProjectMeta = {
   busNames?: BusNames;
   /** ループ区間（#88）。無印（区間導入前の保存）と null は全体ループ。 */
   loop?: { start: number; end: number } | null;
+  /** プロジェクトのテンポ（#210）。無印（テンポ導入前の保存）は 120。 */
+  bpm?: number;
   tracks: TrackMeta[];
 };
 
@@ -306,6 +310,8 @@ export function decodeMeta(json: string | null): ProjectMeta | null {
   if (m.busNames !== undefined && !isBusNames(m.busNames)) return null;
   /* 区間導入前の保存には無い。null（＝全体ループ）も正当な値。 */
   if (m.loop !== undefined && m.loop !== null && !isLoop(m.loop)) return null;
+  /* テンポ導入前の保存には無い（#210）。あるのに数でない保存は信用しない。 */
+  if (m.bpm !== undefined && !num(m.bpm)) return null;
   if (!Array.isArray(m.tracks) || !m.tracks.every(isTrackMetaBase)) return null;
   if (m.version !== 1 && !m.tracks.every((t) => isFxMeta(t.fx))) return null;
   /* テイクは v3 から。それより前の版に付いていたら、その保存は信用しない。 */
@@ -319,6 +325,8 @@ export function decodeMeta(json: string | null): ProjectMeta | null {
     /* 手で書き換えた長すぎる名前・空の名前も、画面から付けたときと同じ形に揃えて読む。 */
     ...(isBusNames(m.busNames) ? { busNames: busNamesOf(m.busNames) } : {}),
     ...(isLoop(m.loop) ? { loop: m.loop } : {}),
+    /* 範囲外の値は読むときに 40〜240 へ丸める。無い保存は 120。 */
+    bpm: normalizeBpm(m.bpm),
     /* JSON.parse 直後の自前オブジェクトなので、fx の補完はその場に書いてよい。 */
     tracks: m.tracks.map((t) => Object.assign(t, { fx: isFxMeta(t.fx) ? t.fx : defaultFxMeta() })),
   };

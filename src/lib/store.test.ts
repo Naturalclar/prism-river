@@ -39,6 +39,7 @@ const meta: ProjectMeta = {
   savedAt: 1756200000000,
   masterVol: 0.9,
   pxPerSec: 70,
+  bpm: 96,
   tracks: [track],
 };
 
@@ -117,6 +118,24 @@ describe("decodeMeta", () => {
       decodeMeta(JSON.stringify({ ...meta, busVol: { strings: 1, winds: "0.5", keys: 1 } })),
     ).toBeNull();
     expect(decodeMeta(JSON.stringify({ ...meta, busVol: { strings: 1 } }))).toBeNull();
+  });
+
+  /* プロジェクトのテンポ（#210）もバージョンを上げずに足したフィールド。 */
+  it("bpm の無い保存（テンポ導入前）は 120 で読める", () => {
+    const { bpm: _bpm, ...old } = meta;
+    expect(decodeMeta(JSON.stringify(old))).toEqual({ ...old, bpm: 120 });
+  });
+
+  it("範囲外の bpm は 40〜240 に丸めて読む", () => {
+    expect(decodeMeta(JSON.stringify({ ...meta, bpm: 5 }))?.bpm).toBe(40);
+    expect(decodeMeta(JSON.stringify({ ...meta, bpm: 990 }))?.bpm).toBe(240);
+    /* 小数は持てる。 */
+    expect(decodeMeta(JSON.stringify({ ...meta, bpm: 92.5 }))?.bpm).toBe(92.5);
+  });
+
+  it("bpm に数でない値が入っていたら null", () => {
+    expect(decodeMeta(JSON.stringify({ ...meta, bpm: "96" }))).toBeNull();
+    expect(decodeMeta(JSON.stringify({ ...meta, bpm: null }))).toBeNull();
   });
 
   /* バス名（#209）もバージョンを上げずに足したフィールド。 */

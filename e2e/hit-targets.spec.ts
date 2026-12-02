@@ -144,6 +144,8 @@ for (const width of [1440, 390]) {
 
     /* ループ解除の ×。 */
     expectAtLeast(await measureHits(page.getByTestId("loop-clear")), 24);
+    /* Deck のテンポ（#210）。LCD の高さは変えず、欄だけ上下にはみ出させて 24px を取っている。 */
+    expectAtLeast(await measureHits(page.getByTestId("bpm")), 24);
     /* ヘッダ: 削除 ✕ / S / M / FX / 移調 / D / R、バス、VOL / PAN のスライダー。
        狭い画面では下のヘッダが画面外なので、1 本ずつ縦に送ってから測る。 */
     const buttons: Hit[] = [];
