@@ -13,6 +13,7 @@
 
 import { isTimeDisplay, type TimeDisplay } from "./bars";
 import { normalizeBpm } from "./grid";
+import { DEFAULT_METRONOME_VOL, normalizeMetronomeVol } from "./metronome";
 
 /**
  * 保存形式のバージョン（v2: fx を追加 / v3: テイクを追加・#163）。
@@ -369,6 +370,50 @@ export function setAutoSaveOn(on: boolean): void {
     localStorage.setItem(AUTO_KEY, on ? "on" : "off");
   } catch {
     /* 保存できないだけなので、この設定も諦めてよい。 */
+  }
+}
+
+/*
+ * メトロノーム（#213）の ON / OFF と音量。プロジェクトではなく**端末の設定**として
+ * 自動保存のスイッチと同じ場所に置く。自動保存はトラックが 0 本のあいだ書かない
+ * ので、`ProjectMeta` に載せると、いちばん要る場面（何も無い所から最初の 1 本を
+ * 録る）で覚えてくれない。新規プロジェクトでも消さない。
+ */
+const METRONOME_KEY = "prism-river.metronome";
+const METRONOME_VOL_KEY = "prism-river.metronome-vol";
+
+/** 既定は OFF。 */
+export function metronomeOn(): boolean {
+  try {
+    return localStorage.getItem(METRONOME_KEY) === "on";
+  } catch {
+    return false;
+  }
+}
+
+export function setMetronomeOn(on: boolean): void {
+  try {
+    localStorage.setItem(METRONOME_KEY, on ? "on" : "off");
+  } catch {
+    /* 覚えられないだけで、この場では切り替わる。 */
+  }
+}
+
+export function metronomeVol(): number {
+  try {
+    const raw = localStorage.getItem(METRONOME_VOL_KEY);
+    /* 未保存（null）を Number() に通すと 0＝無音になるので、先に分ける。 */
+    return normalizeMetronomeVol(raw === null || raw.trim() === "" ? undefined : Number(raw));
+  } catch {
+    return DEFAULT_METRONOME_VOL;
+  }
+}
+
+export function setMetronomeVol(vol: number): void {
+  try {
+    localStorage.setItem(METRONOME_VOL_KEY, String(normalizeMetronomeVol(vol)));
+  } catch {
+    /* 同上。 */
   }
 }
 

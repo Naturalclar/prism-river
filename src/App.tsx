@@ -289,6 +289,13 @@ export default function App() {
         engine.stepTakeOfSelected(e.key === "," ? -1 : 1);
         return;
       }
+      /* K でメトロノームの ON / OFF（#213、Logic Pro と同じキー）。修飾キーつきは
+         横取りしない（Ctrl+K / Cmd+K はブラウザのもの）。押しっぱなしでは切り替えない。 */
+      if (isLetter(e, "k") && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey) {
+        e.preventDefault();
+        if (!e.repeat) engine.toggleMetronome();
+        return;
+      }
       /* T でタップテンポ（#217）。Space は再生のままにして、聴きながら叩けるようにする。
          押しっぱなしのリピートは叩いた回数に数えない。修飾キーつきは横取りしない
          （Ctrl+T などブラウザのもの）。 */

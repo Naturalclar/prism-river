@@ -200,6 +200,10 @@ export type Snapshot = {
   duration: number;
   /** プロジェクトのテンポ（BPM・#210）。正本は Engine で、ここは表示用の写し。 */
   bpm: number;
+  /** メトロノーム（#213）が ON か。端末の設定で、プロジェクトには載らない。 */
+  metronome: boolean;
+  /** メトロノームだけの音量（0〜1）。 */
+  metronomeVol: number;
   /** ルーラーと時計の表示（小節・拍 / 時間・#211）。 */
   timeDisplay: TimeDisplay;
   /** 拍の格子へのスナップ（#212）が ON か。端末の設定で、プロジェクトには保存しない。 */
