@@ -413,6 +413,11 @@ input[type=range]::-moz-range-thumb{
 .rack-list::after{content:""; display:block; height:var(--rack-tail, calc(110px + 30px))}
 
 .reel{overflow:auto; position:relative}
+/* タイムラインの上は文字を選ばせない（#281）。Shift+ドラッグ（スナップ切り）の mousedown を
+   ブラウザが「選択範囲を伸ばす」と読み、直前に触ったテンポの欄から選択を伸ばして欄へ
+   フォーカスを戻していた——以後の Space / Ctrl+Z が欄のものになる。pointerdown の
+   preventDefault でも止まるが、入力欄からフォーカスが外れる既定の動きまで消えるので CSS で。 */
+.reel{user-select:none; -webkit-user-select:none}
 .ruler{
   height:30px; position:sticky; top:0; z-index:3; background:var(--panel);
   border-bottom:1px solid var(--line);
