@@ -2,7 +2,10 @@ import { expect, load, makeTone, savedProject, test, type Page } from "./helpers
 
 /**
  * #217: タップテンポ。TAP ボタンか `T` キーを拍に合わせて 4 回以上叩くと、その間隔から
- * プロジェクトのテンポが決まる。叩いている間は表示だけで、叩き終わり（2 秒あく）で確定する。
+ * プロジェクトのテンポが決まる。叩いている間は表示だけで、叩き終わりで確定する。
+ *
+ * #235: 叩き終わり（＝やり直し）の間隔は叩いている速さに合わせる（直前の間隔の 2.5 倍・
+ * 2〜4 秒）。500ms おきなら 2 秒。叩いている間は 1 回目から TAP が点灯する。
  */
 
 const bpm = (page: Page) => page.getByTestId("bpm");
@@ -22,6 +25,9 @@ async function waitSavedBpm(page: Page, value: number) {
   await expect.poll(async () => (await savedProject(page))?.bpm, { timeout: 15_000 }).toBe(value);
 }
 
+/** TAP が点灯している（叩いている途中・#235）か。 */
+const lit = (page: Page) => tap(page).evaluate((el) => el.hasAttribute("data-tapping"));
+
 /**
  * `gapMs` おきに `count` 回叩く。`how` が "button" なら TAP の pointerdown、"key" なら
  * `target`（既定は body）への T の keydown。
@@ -35,22 +41,23 @@ async function waitSavedBpm(page: Page, value: number) {
  * 確定は最後のタップの 2 秒後なので、Playwright へ戻ってから読むと、負荷のあるマシン
  * では確定のあとを見てしまうことがある。
  */
-type Shown = { value: string; tapping: boolean };
+type Shown = { value: string; tapping: boolean; lit: boolean };
 
-function tapEvery(
-  page: Page,
-  how: "button" | "key",
-  count: number,
-  gapMs: number,
-  target = "body",
-): Promise<Shown> {
+function tapEvery(page: Page, how: "button" | "key", count: number, gapMs: number, target = "body"): Promise<Shown> {
+  return tapGaps(page, how, Array.from({ length: Math.max(0, count - 1) }, () => gapMs), target);
+}
+
+/** 1 回叩いてから、`gaps` の間隔（ms）ごとに叩く（叩く回数は `gaps.length + 1`）。 */
+function tapGaps(page: Page, how: "button" | "key", gaps: number[], target = "body"): Promise<Shown> {
   return page.evaluate(
     async (a) => {
       const el = document.querySelector(a.how === "button" ? "[data-testid=tap]" : a.target);
       if (!el) throw new Error("tap target not found");
       const start = performance.now() + 60;
-      for (let i = 0; i < a.count; i++) {
-        const at = start + i * a.gapMs;
+      const offsets = [0];
+      for (const g of a.gaps) offsets.push(offsets[offsets.length - 1] + g);
+      for (const offset of offsets) {
+        const at = start + offset;
         // oxlint-disable-next-line no-await-in-loop
         await new Promise((r) => setTimeout(r, Math.max(0, at - performance.now() - 30)));
         while (performance.now() < at) {
@@ -65,9 +72,10 @@ function tapEvery(
       /* 表示の描き直し（同期レーンでもイベントの外ではマイクロタスク）を待ってから読む。 */
       await new Promise((r) => setTimeout(r, 0));
       const field = document.querySelector<HTMLInputElement>("[data-testid=bpm]")!;
-      return { value: field.value, tapping: field.hasAttribute("data-tapping") };
+      const button = document.querySelector("[data-testid=tap]")!;
+      return { value: field.value, tapping: field.hasAttribute("data-tapping"), lit: button.hasAttribute("data-tapping") };
     },
-    { how, count, gapMs, target },
+    { how, gaps, target },
   );
 }
 
@@ -110,8 +118,9 @@ test("叩いている間は表示だけが変わり、叩き終わるまでプ�
   await typeBpm(page, "90");
   await waitSavedBpm(page, 90);
 
-  /* 3 回目までは何も出ない。4 回目で見込みが出る。 */
-  expect(await tapEvery(page, "button", 3, 500)).toEqual({ value: "90", tapping: false });
+  /* 3 回目までは見込みは出ない（欄は 90 のまま）が、TAP は点灯して叩けていると分かる。
+     4 回目で見込みが出る。 */
+  expect(await tapEvery(page, "button", 3, 500)).toEqual({ value: "90", tapping: false, lit: true });
   /* 続けて 6 回（前の 3 回から 500ms 後に始まるとは限らないが、2 秒はあかない）。 */
   expectEstimate(await tapEvery(page, "button", 6, 500), 120, 6);
 
@@ -201,6 +210,8 @@ test("4 回に満たないタップでは何も変わらない。TAP を押し�
   }
   await expect(bpm(page)).toHaveValue("90");
   expect(await tapping(page)).toBe(false);
+  /* 見込みは出ていないが、叩いたことは TAP の点灯で分かる（#235）。 */
+  expect(await lit(page)).toBe(true);
 
   /* 押したボタンにフォーカスが残っていても、Space は TAP を押し直さず再生になる（#151）。 */
   await page.keyboard.press("Space");
@@ -211,6 +222,8 @@ test("4 回に満たないタップでは何も変わらない。TAP を押し�
   await page.waitForTimeout(2300);
   await expect(bpm(page)).toHaveValue("90");
   expect((await savedProject(page))?.bpm).toBe(90);
+  /* やり直しの間隔がたてば消える。 */
+  await expect.poll(() => lit(page), { timeout: 5000 }).toBe(false);
 });
 
 test("2 秒あけて叩き直すと、前の分は引きずらない", async ({ page }) => {
@@ -218,7 +231,7 @@ test("2 秒あけて叩き直すと、前の分は引きずらない", async ({ 
   await expect.poll(() => tapping(page), { timeout: 5000 }).toBe(false);
   const settled = await bpm(page).inputValue();
   /* 確定を待った＝2 秒あいた。叩き直しの 3 回目までは前の値のまま、4 回目から新しい速さ。 */
-  expect(await tapEvery(page, "key", 3, 400)).toEqual({ value: settled, tapping: false });
+  expect(await tapEvery(page, "key", 3, 400)).toEqual({ value: settled, tapping: false, lit: true });
   expectEstimate(await tapEvery(page, "key", 5, 400), 150, 4);
 });
 
@@ -266,4 +279,45 @@ test("叩いている途中でドラッグして離すと、ドラッグの値�
   await expect(bpm(page)).toHaveValue(String(shown + 10));
   await page.waitForTimeout(2300);
   await expect(bpm(page)).toHaveValue(String(shown + 10));
+});
+
+/* ── #235: 遅いテンポ ───────────────────────────────────────────────── */
+
+test("1 回目から TAP が点灯し、3 回で止めると何も変えずに消える。大きさは変わらない（#235）", async ({ page }) => {
+  const before = await tap(page).boundingBox();
+  const field = await bpm(page).boundingBox();
+  expect(await lit(page)).toBe(false);
+  for (let n = 1; n <= 3; n++) {
+    // oxlint-disable-next-line no-await-in-loop
+    const shown = await tapEvery(page, "button", 1, 0);
+    expect(shown, `${n} 回目`).toEqual({ value: "120", tapping: false, lit: true });
+    // oxlint-disable-next-line no-await-in-loop
+    await page.waitForTimeout(300);
+  }
+  /* 点灯しても TAP と欄の大きさ・位置は変わらない（Deck の幅が詰まっている）。 */
+  expect(await tap(page).boundingBox()).toEqual(before);
+  expect(await bpm(page).boundingBox()).toEqual(field);
+  /* 間隔 300ms のあとは 2 秒（下限）で叩き終わり。見込みは無いので何も変えない。 */
+  await expect.poll(() => lit(page), { timeout: 5000 }).toBe(false);
+  await expect(bpm(page)).toHaveValue("120");
+});
+
+test("60BPM で 1 回叩きそこねても続きになり、60 前後で確定する（#235）", async ({ page }) => {
+  await typeBpm(page, "90");
+  /* 1 秒おきの途中で 1 回抜かす（2 秒あく）。固定の 2 秒ではここでやり直しだった。 */
+  expectEstimate(await tapGaps(page, "key", [1000, 1000, 2000, 1000]), 60);
+  /* 確定はやり直しの間隔（1 秒 × 2.5）だけ待つ。2 秒の時点ではまだ叩いている途中。 */
+  await page.waitForTimeout(1700);
+  expect(await tapping(page)).toBe(true);
+  await expect.poll(() => tapping(page), { timeout: 5000 }).toBe(false);
+  await expectBpmNear(page, 60);
+});
+
+test("30BPM で叩くと 40 にして、丸めたことをログで伝える（#235）", async ({ page }) => {
+  /* 2 秒おき。固定の 2 秒では毎回やり直しで、何も出なかった。 */
+  const shown = await tapEvery(page, "key", 4, 2000);
+  expect(shown).toEqual({ value: "40", tapping: true, lit: true });
+  await expect.poll(() => tapping(page), { timeout: 8000 }).toBe(false);
+  await expect(bpm(page)).toHaveValue("40");
+  await expect(page.getByTestId("log")).toContainText(/叩いた速さは 3\d BPM 相当でした。テンポは 40〜240 なので 40 にしました。/);
 });

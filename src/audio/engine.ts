@@ -3350,7 +3350,7 @@ export class Engine {
   /**
    * いま再生位置が入っている区間（#216）。テンポの欄のドラッグ・打ち込み・TAP は、操作を
    * 始めたときにこれを控えておき、確定のときに `setBpmAt` へ渡す。確定は指を離したとき・
-   * 叩き終わり（最後のタップから 2 秒後）なので、再生中はその間に変わり目を越えうる。
+   * 叩き終わり（最後のタップから 2〜4 秒後・#235）なので、再生中はその間に変わり目を越えうる。
    * 確定の時点の区間を変えると、触っていない区間のテンポが変わり、後ろのクリップが動く。
    */
   tempoTarget(): TempoTarget {
@@ -3361,8 +3361,12 @@ export class Engine {
   /**
    * `target` の区間のテンポを変える（`tempoTarget` で控えたもの）。操作の間にその点が
    * 動いた・消えた（レーンで編集した）ときは、どの区間か分からないので変えずに伝える。
+   *
+   * `note` は変えたあとにログへ出す一言。タップテンポが範囲の端（40 / 240）に丸めた
+   * ことを伝えるのに使う（#235）。値が前と同じ（もう 40 だった）でも出す: 叩いた速さが
+   * 範囲の外だったことは、値が変わったかどうかに関係なく伝えたい。
    */
-  setBpmAt(target: TempoTarget, v: number): void {
+  setBpmAt(target: TempoTarget, v: number, note?: string): void {
     if (!Number.isFinite(v)) return;
     const p = this.tempo[target.index];
     if (!p || p.beat !== target.beat) {
@@ -3371,6 +3375,9 @@ export class Engine {
       return;
     }
     this.setTempoMap(withPointBpm(this.tempo, target.index, v));
+    /* 録音中は setTempoMap が断ってその旨を書いているので、上書きしない。叩き終わりの
+       確定はタイマーからだが、await を挟まない叩く操作の締めなので say()。 */
+    if (note && !this.tempoLocked()) this.say(note);
   }
 
   /** 再生位置のテンポ（#216）。時計のテンポの欄が毎フレーム読む。点が 1 つならそのテンポ。 */

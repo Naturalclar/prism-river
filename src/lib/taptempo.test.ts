@@ -1,5 +1,15 @@
 import { describe, expect, it } from "vitest";
-import { TAP_INTERVALS, TAP_MIN, TAP_RESET_MS, tapSeries, tapTempo } from "./taptempo";
+import {
+  TAP_INTERVALS,
+  TAP_MIN,
+  TAP_RESET_MAX_MS,
+  TAP_RESET_MIN_MS,
+  tapEstimate,
+  tapResetGap,
+  tapResetMs,
+  tapSeries,
+  tapTempo,
+} from "./taptempo";
 
 /** `gap` ms おきに `n` 回叩いた時刻。 */
 const every = (gap: number, n: number, from = 1000) => Array.from({ length: n }, (_, i) => from + i * gap);
@@ -44,10 +54,10 @@ describe("tapTempo", () => {
     expect(Math.abs(tapTempo(narrow)! - 120)).toBeLessThanOrEqual(1);
   });
 
-  it("2 秒以上あいたらやり直す", () => {
-    /* 600ms で 5 回 → 2 秒あけて 500ms で叩き直す。 */
+  it("速いテンポでは 2 秒以上あいたらやり直す", () => {
+    /* 600ms で 5 回 → 2 秒あけて 500ms で叩き直す。600 × 2.5 は 1.5 秒なので、下限の 2 秒。 */
     const first = every(600, 5);
-    const again = (n: number) => every(500, n, first[4] + TAP_RESET_MS);
+    const again = (n: number) => every(500, n, first[4] + TAP_RESET_MIN_MS);
     expect(tapTempo(first)).toBe(100);
     /* 叩き直して 4 回そろうまでは、前の 100 も引きずらない。 */
     expect(tapTempo([...first, ...again(1)])).toBeNull();
@@ -55,6 +65,26 @@ describe("tapTempo", () => {
     expect(tapTempo([...first, ...again(4)])).toBe(120);
     /* 2 秒にわずかに届かない間隔は、やり直しにしない（40 BPM＝1500ms は叩ける）。 */
     expect(tapTempo(every(1500, 4))).toBe(40);
+  });
+
+  it("遅いテンポで 1 回叩きそこねても、やり直しにならない（#235）", () => {
+    /* 60BPM（1 秒おき）の途中で 1 回抜かした（2 秒あいた）。固定の 2 秒ではやり直しだった。 */
+    expect(tapTempo(fromIntervals([1000, 1000, 2000, 1000]))).toBe(60);
+    expect(tapTempo(fromIntervals([1000, 2000, 1000, 1000]))).toBe(60);
+    /* 1.5 秒おき（40BPM）で 4 回は 40。 */
+    expect(tapTempo(every(1500, 4))).toBe(40);
+    /* 50BPM（1.2 秒おき）で 1 回抜かす（2.4 秒）のも続き。 */
+    expect(tapTempo(fromIntervals([1200, 1200, 2400, 1200]))).toBe(50);
+  });
+
+  it("30BPM より遅く叩いても値が出る（40 に丸めて、丸める前の値も分かる・#235）", () => {
+    /* 固定の 2 秒では毎回やり直しになり、いつまでも値が出なかった。 */
+    expect(tapEstimate(every(2000, 4))).toEqual({ bpm: 40, raw: 30 });
+    expect(tapEstimate(every(1900, 5))).toEqual({ bpm: 40, raw: 32 });
+    /* 範囲の上の端も同じ。範囲内なら丸める前と同じ値。 */
+    expect(tapEstimate(every(200, 5))).toEqual({ bpm: 240, raw: 300 });
+    expect(tapEstimate(every(500, 5))).toEqual({ bpm: 120, raw: 120 });
+    expect(tapEstimate(every(500, 3))).toBeNull();
   });
 
   it("押しそこね（1 回抜け / 二度押し）の間隔は捨てる", () => {
@@ -127,6 +157,39 @@ describe("tapTempo", () => {
 
   it("同じ時刻が並んでも壊れない", () => {
     expect(tapTempo([100, 100, 100, 100])).toBeNull();
+  });
+});
+
+describe("やり直しの間隔（#235）", () => {
+  it("直前の間隔の 2.5 倍。ただし 2〜4 秒。間隔がまだ無ければ 4 秒", () => {
+    expect(tapResetGap(null)).toBe(TAP_RESET_MAX_MS);
+    expect(TAP_RESET_MIN_MS).toBe(2000);
+    expect(TAP_RESET_MAX_MS).toBe(4000);
+    expect(tapResetGap(300)).toBe(2000);
+    expect(tapResetGap(500)).toBe(2000);
+    expect(tapResetGap(1000)).toBe(2500);
+    expect(tapResetGap(1500)).toBe(3750);
+    expect(tapResetGap(2000)).toBe(4000);
+    expect(tapResetGap(10_000)).toBe(4000);
+    expect(tapResetGap(0)).toBe(TAP_RESET_MAX_MS);
+  });
+
+  it("tapResetMs は一連のタップの最後の間隔から決まる", () => {
+    expect(tapResetMs([])).toBe(4000);
+    expect(tapResetMs([1000])).toBe(4000);
+    expect(tapResetMs([1000, 2000])).toBe(2500);
+    expect(tapResetMs(every(500, 6))).toBe(2000);
+  });
+
+  it("叩いている速さでやり直しの所が変わる", () => {
+    /* 1 秒おきのあとは 2.5 秒未満なら続き、2.5 秒であけばやり直し。 */
+    expect(tapSeries([0, 1000, 2000, 4499])).toEqual([0, 1000, 2000, 4499]);
+    expect(tapSeries([0, 1000, 2000, 4500])).toEqual([4500]);
+    /* 2 回目は、どの速さか分からないので 4 秒まで待つ。 */
+    expect(tapSeries([0, 3999])).toEqual([0, 3999]);
+    expect(tapSeries([0, 4000])).toEqual([4000]);
+    /* やり直した所の次の間隔は、前の一連の速さ（500ms）を引きずらない。 */
+    expect(tapSeries([0, 500, 1000, 3000, 6500])).toEqual([3000, 6500]);
   });
 });
 

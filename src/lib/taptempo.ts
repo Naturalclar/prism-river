@@ -6,8 +6,29 @@
  */
 import { clampBpm } from "./grid";
 
-/** これ以上あいたら、叩き直したものとして前の分を捨てる（ms）。 */
-export const TAP_RESET_MS = 2000;
+/*
+ * やり直しの間隔（#235）。これ以上あいたら、叩き直したものとして前の分を捨てる。
+ *
+ * 固定の 2 秒だと、遅いテンポで使えない: 60BPM（間隔 1 秒）で 1 回叩きそこねると次の
+ * 間隔が 2 秒になってやり直しになり、30BPM より遅いと毎回やり直しで値が出ない。
+ * 叩いている速さに合わせて、直前の間隔の 2.5 倍にする（1 回抜かした 2 倍は続きになる）。
+ * 最低 2 秒（速いテンポで叩き直すときに長く待たせない）・最高 4 秒（叩き終わりの確定も
+ * この間隔だけ待つので、いくらでも伸ばすと反映が遅くなる）。間隔がまだ無い 2 回目は
+ * 最高の 4 秒まで待つ: どの速さで叩き始めたのか分からないので、遅いテンポの 2 回目を
+ * やり直しにしない。
+ */
+/** やり直しの間隔の下限（ms）。 */
+export const TAP_RESET_MIN_MS = 2000;
+/** やり直しの間隔の上限（ms）。間隔がまだ無いとき（1 回だけ叩いたとき）もこれ。 */
+export const TAP_RESET_MAX_MS = 4000;
+/** やり直しの間隔は、直前の間隔の何倍か。 */
+export const TAP_RESET_RATIO = 2.5;
+
+/** 直前の間隔が `prev` ms（無ければ null）のときの、やり直しの間隔（ms）。 */
+export function tapResetGap(prev: number | null): number {
+  if (prev === null || !(prev > 0)) return TAP_RESET_MAX_MS;
+  return Math.min(TAP_RESET_MAX_MS, Math.max(TAP_RESET_MIN_MS, prev * TAP_RESET_RATIO));
+}
 /** テンポを出すのに要る回数。3 回（間隔 2 つ）では押しそこねを見分けられない。 */
 export const TAP_MIN = 4;
 /** 平均に使う間隔の数。直近だけを見るので、叩きながら速さを変えると追いつく。 */
@@ -20,16 +41,30 @@ export const TAP_INTERVALS = 8;
 const OUTLIER_RATIO = 1.5;
 
 /**
- * いま続いている一連のタップ（古い順）。最後に `TAP_RESET_MS` 以上あいた所より後ろ
- * だけを、平均に使う分（間隔 `TAP_INTERVALS` 個＝時刻は 1 つ多い）まで残す。
- * 覚えておく側はこれで並びを切り詰める（叩き続けても配列が伸びない）。
+ * いま続いている一連のタップ（古い順）。最後にやり直しの間隔（`tapResetGap`）以上
+ * あいた所より後ろだけを、平均に使う分（間隔 `TAP_INTERVALS` 個＝時刻は 1 つ多い）まで
+ * 残す。覚えておく側はこれで並びを切り詰める（叩き続けても配列が伸びない）。
+ *
+ * やり直しの間隔は、同じ一連の中の直前の間隔から決める。やり直した所の次の間隔は、
+ * 前の一連の速さを引きずらない（間隔がまだ無いものとして扱う）。
  */
 export function tapSeries(taps: readonly number[]): number[] {
   let from = 0;
   for (let i = 1; i < taps.length; i++) {
-    if (taps[i] - taps[i - 1] >= TAP_RESET_MS) from = i;
+    const prev = i - 2 >= from ? taps[i - 1] - taps[i - 2] : null;
+    if (taps[i] - taps[i - 1] >= tapResetGap(prev)) from = i;
   }
   return taps.slice(Math.max(from, taps.length - (TAP_INTERVALS + 1)));
+}
+
+/**
+ * 一連のタップ（`tapSeries` を通したもの）の次のタップが、どれだけあいたらやり直しに
+ * なるか（ms）。叩き終わりの確定もこれだけ待つ（`src/audio/tapper.ts`）: 次に叩けば
+ * 続きになる間は、まだ叩き終わっていない。
+ */
+export function tapResetMs(series: readonly number[]): number {
+  const n = series.length;
+  return tapResetGap(n >= 2 ? series[n - 1] - series[n - 2] : null);
 }
 
 /** 抜かした拍と見なす倍率からのずれ（割合）。人の叩きのばらつきぶん。 */
@@ -63,6 +98,15 @@ function isSkippedBeats(long: number, short: number): boolean {
  *   ない（500, 80, 500, 80 は 120 であって 240 ではない）
  */
 export function tapTempo(taps: readonly number[]): number | null {
+  return tapEstimate(taps)?.bpm ?? null;
+}
+
+/**
+ * `tapTempo` と同じ見込みに、40〜240 に収める前の値（`raw`）を添えたもの。範囲の端に
+ * 丸めたことを伝えるのに使う（#235）。30BPM で叩いて黙って 40 になると、叩きそこねた
+ * のか範囲の外なのか画面から分からない。
+ */
+export function tapEstimate(taps: readonly number[]): { bpm: number; raw: number } | null {
   const series = tapSeries(taps);
   if (series.length < TAP_MIN) return null;
   /* 同じ時刻が並ぶ・時刻が戻る（間隔が 0 以下）ものは間隔として数えない。 */
@@ -77,6 +121,6 @@ export function tapTempo(taps: readonly number[]): number | null {
   const long = Math.max(...means);
   const short = Math.min(...means);
   const beat = isSkippedBeats(long, short) ? short : long;
-  const bpm = Math.round(60000 / beat);
-  return Number.isFinite(bpm) ? clampBpm(bpm) : null;
+  const raw = Math.round(60000 / beat);
+  return Number.isFinite(raw) ? { bpm: clampBpm(raw), raw } : null;
 }

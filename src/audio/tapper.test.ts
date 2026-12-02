@@ -6,10 +6,14 @@ function fakeEngine() {
   const listeners = new Set<() => void>();
   const state = { projectGen: 0, tempoLocked: false };
   const set: number[] = [];
+  const notes: (string | undefined)[] = [];
   const target: TapTarget = {
     getSnapshot: () => state,
     tempoTarget: () => ({ index: 0, beat: 0 }),
-    setBpmAt: (_t, v) => void set.push(v),
+    setBpmAt: (_t, v, note) => {
+      set.push(v);
+      notes.push(note);
+    },
     subscribe: (fn) => {
       listeners.add(fn);
       return () => listeners.delete(fn);
@@ -18,6 +22,7 @@ function fakeEngine() {
   return {
     target,
     set,
+    notes,
     /** 新規プロジェクト / 読み込みで入れ替わった。 */
     swapProject() {
       state.projectGen++;
@@ -119,7 +124,8 @@ describe("Tapper", () => {
     tapEvery(t, 1000, 500, 4);
     e.swapProject();
     expect(t.getEstimate()).toBeNull();
-    expect(seen).toEqual([120, null]);
+    /* 1 回目は叩き始めの知らせ（点灯・#235）で、見込みはまだ null。 */
+    expect(seen).toEqual([null, 120, null]);
     vi.advanceTimersByTime(5000);
     expect(e.set).toEqual([]);
   });
@@ -147,5 +153,88 @@ describe("Tapper", () => {
     tapEvery(t, 40_000, 500, 4);
     vi.advanceTimersByTime(2000);
     expect(e.set).toEqual([120]);
+  });
+
+  it("1 回目から叩いている途中と分かり、確定・取り消しで消える（#235）", () => {
+    const e = fakeEngine();
+    const t = new Tapper(e.target);
+    const seen: boolean[] = [];
+    t.subscribe(() => seen.push(t.getTapping()));
+    expect(t.getTapping()).toBe(false);
+    t.tap(1000);
+    expect(t.getTapping()).toBe(true);
+    expect(t.getEstimate()).toBeNull();
+    expect(seen).toEqual([true]);
+    /* 3 回で止めると、やり直しの間隔（間隔 500ms なら 2 秒）で消える。何も渡さない。 */
+    tapEvery(t, 1500, 500, 2);
+    vi.advanceTimersByTime(1999);
+    expect(t.getTapping()).toBe(true);
+    vi.advanceTimersByTime(1);
+    expect(t.getTapping()).toBe(false);
+    expect(seen.at(-1)).toBe(false);
+    expect(e.set).toEqual([]);
+    /* 確定しても消える。 */
+    tapEvery(t, 10_000, 500, 4);
+    expect(t.getTapping()).toBe(true);
+    t.flush();
+    expect(t.getTapping()).toBe(false);
+    /* 取り消しでも消える。 */
+    t.tap(20_000);
+    t.cancel();
+    expect(t.getTapping()).toBe(false);
+    expect(seen.at(-1)).toBe(false);
+  });
+
+  it("60BPM で 1 回叩きそこねても続きになり、確定はやり直しの間隔（2.5 秒）を待つ（#235）", () => {
+    const e = fakeEngine();
+    const t = new Tapper(e.target);
+    let at = 1000;
+    t.tap(at);
+    for (const gap of [1000, 1000, 2000, 1000]) {
+      vi.advanceTimersByTime(gap);
+      at += gap;
+      t.tap(at);
+    }
+    expect(t.getEstimate()).toBe(60);
+    expect(e.set).toEqual([]);
+    vi.advanceTimersByTime(2499);
+    expect(e.set).toEqual([]);
+    vi.advanceTimersByTime(1);
+    expect(e.set).toEqual([60]);
+    expect(e.notes).toEqual([undefined]);
+  });
+
+  it("叩きそこねた 2 秒の間にタイマーが走っても、途中で確定しない（#235）", () => {
+    const e = fakeEngine();
+    const t = new Tapper(e.target);
+    /* 1 秒おきに 4 回で見込み 60。次の 1 回を抜かす（2 秒あく）。 */
+    const last = tapEvery(t, 1000, 1000, 4);
+    expect(t.getEstimate()).toBe(60);
+    vi.advanceTimersByTime(2000);
+    expect(e.set).toEqual([]);
+    t.tap(last + 2000);
+    expect(t.getEstimate()).toBe(60);
+    /* 抜かした 2 秒の間隔のあとは 4 秒（上限）まで待つ。 */
+    vi.advanceTimersByTime(3999);
+    expect(e.set).toEqual([]);
+    vi.advanceTimersByTime(1);
+    expect(e.set).toEqual([60]);
+  });
+
+  it("範囲の外の速さは端に丸めて渡し、丸めたことを一言添える（#235）", () => {
+    const e = fakeEngine();
+    const t = new Tapper(e.target);
+    /* 2 秒おき＝30BPM。固定の 2 秒では毎回やり直しで、値が出なかった。 */
+    tapEvery(t, 1000, 2000, 4);
+    expect(t.getEstimate()).toBe(40);
+    vi.advanceTimersByTime(4000);
+    expect(e.set).toEqual([40]);
+    expect(e.notes[0]).toContain("30 BPM");
+    expect(e.notes[0]).toContain("40");
+
+    tapEvery(t, 100_000, 200, 5);
+    t.flush();
+    expect(e.set).toEqual([40, 240]);
+    expect(e.notes[1]).toContain("300 BPM");
   });
 });
