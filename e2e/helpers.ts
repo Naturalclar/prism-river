@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { test as base, expect, type Page } from "@playwright/test";
+import { METER_MAX_DB, METER_MIN_DB } from "../src/lib/meter";
 import { fontsReady, pinFonts } from "./fonts";
 
 export { makeTone } from "./fixture";
@@ -169,27 +170,47 @@ export function wavWindowHz(path: string, fromSec: number, toSec: number): numbe
   return cross / seconds;
 }
 
+/** メーターの帯（.lm-rms / .lm-peak）の伸び。0〜1 で、−60〜+6dB の目盛り上の位置（#242）。 */
+function barScales(page: Page, selector: string): Promise<number[]> {
+  return page.evaluate(
+    (sel) =>
+      [...document.querySelectorAll(sel)].map(
+        (e) => Number.parseFloat((e as HTMLElement).style.transform.replace(/^scale[XY]\(/, "")) || 0,
+      ),
+    selector,
+  );
+}
+
 /**
- * L/R レベルメーターの振れ幅（style.width の %）を ms 間サンプリングして最大値を返す。
- * 「実際に音が出ているか」を DOM 越しに見る唯一の手段（AnalyserNode の RMS が
- * そのまま幅になる）。無音なら 0 のまま。
+ * メーター（`meter` は `.lm` を指すセレクタ）の RMS の帯の伸び（0〜1。−60〜+6dB の目盛り上の
+ * 位置）を ms 間サンプリングして、最大値を返す。無音なら 0 のまま。
  */
-export async function peakMeter(page: Page, ms: number): Promise<number> {
+export async function meterSwing(page: Page, meter: string, ms: number): Promise<number> {
   const until = Date.now() + ms;
   let peak = 0;
   while (Date.now() < until) {
     /* 時間軸のサンプリングなので、並列化するとサンプルにならない。 */
     // oxlint-disable-next-line no-await-in-loop
-    const widths = await page.evaluate(() =>
-      [...document.querySelectorAll(".meter i")].map(
-        (e) => Number.parseFloat((e as HTMLElement).style.width) || 0,
-      ),
-    );
-    peak = Math.max(peak, ...widths);
+    peak = Math.max(peak, ...(await barScales(page, `${meter} .lm-rms`)));
     // oxlint-disable-next-line no-await-in-loop
     await page.waitForTimeout(50);
   }
   return peak;
+}
+
+/**
+ * マスターの L/R レベルメーターの振れ幅を ms 間サンプリングして最大値を返す。
+ * 「実際に音が出ているか」を DOM 越しに見る手段。無音なら 0 のまま。
+ *
+ * 返す値は #242 より前と同じ「RMS（線形）× 180、上限 100」。メーターの帯は dB 目盛りに
+ * なったので、帯の位置から dB → 線形へ戻している（この値を比べている spec の期待値——
+ * 「コンプで 0.75 倍より下がる」など——の意味を変えないため）。−60dB より小さい音は 0。
+ */
+export async function peakMeter(page: Page, ms: number): Promise<number> {
+  const pos = await meterSwing(page, "[data-testid=meter-master]", ms);
+  if (pos <= 0) return 0;
+  const db = METER_MIN_DB + pos * (METER_MAX_DB - METER_MIN_DB);
+  return Math.min(100, 10 ** (db / 20) * 180);
 }
 
 /* タイル canvas の中央行を読んで、描画済みかどうかを見る。未描画（width=0）は 0。 */

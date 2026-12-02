@@ -4,6 +4,7 @@ import type { Snapshot } from "../audio/engine";
 import { catchLeft, inCatchView } from "../lib/follow";
 import { Clip } from "./Clip";
 import { Needle } from "./Needle";
+import { RecMeter } from "./LevelMeter";
 import { RecClip } from "./RecClip";
 import { Ruler } from "./Ruler";
 
@@ -218,6 +219,25 @@ export function Reel({ snap, rack }: { snap: Snapshot; rack: RefObject<HTMLDivEl
   /* 録音先が録音中に消されたら、仮クリップは末尾の仮レーンへ戻す。 */
   const recLane = snap.tracks.some((t) => t.id === snap.recTrackId) ? snap.recTrackId : null;
 
+  /* 録音が始まったら、録音先のレーン（新しいトラックなら末尾の仮レーン）を縦に見える所まで
+     送る（#242）。入力レベルはそのレーン / そのトラックのヘッダにしか出ないので、画面の外に
+     あると無音録りに気づけない。横には動かさない（再生位置の追従＝#154 の仕事）。
+     周ごとに変わる recTakeId ではなく「録音中か」と録音先で見る——サイクル録音の
+     折り返しのたびに、手で送った位置から引き戻さないため。 */
+  const recShown = snap.recTakeId !== null;
+  useEffect(() => {
+    const el = reel.current;
+    const lane = el?.querySelector<HTMLElement>(".clip.rec")?.closest<HTMLElement>(".lane");
+    if (!recShown || !el || !lane) return;
+    const view = el.getBoundingClientRect();
+    const r = lane.getBoundingClientRect();
+    /* 見えている範囲は、貼り付いているルーラーの下から、横スクロールバーの上まで。 */
+    const top = view.top + (el.querySelector(".ruler")?.getBoundingClientRect().height ?? 0);
+    const bottom = view.top + el.clientHeight;
+    if (r.bottom > bottom) el.scrollTop += r.bottom - bottom;
+    else if (r.top < top) el.scrollTop -= top - r.top;
+  }, [recShown, recLane]);
+
   return (
     <div
       className="reel"
@@ -268,12 +288,17 @@ export function Reel({ snap, rack }: { snap: Snapshot; rack: RefObject<HTMLDivEl
             {/* 録り直し（#164）は、録音先のレーンに重ねて出す。新しいレーンが
                 増えて見えると、別のトラックに録っているように読めてしまう。 */}
             {recLane === t.id && <RecClip key={snap.recTakeId} pxPerSec={snap.pxPerSec} />}
+            {/* 録り直し中の入力レベルはヘッダのメーターに出る（#242）。ヘッダ列を畳んでいる間は
+                そのメーターが無いので、レーンに出す（開いている間は CSS で隠す）。 */}
+            {recLane === t.id && <RecMeter />}
           </div>
         ))}
         {/* 録音中の仮レーン（#63）。トラックになったら消えて、本物のレーンに変わる。 */}
         {snap.recTakeId !== null && recLane === null && (
           <div className="lane" data-testid="rec-lane">
             <RecClip key={snap.recTakeId} pxPerSec={snap.pxPerSec} />
+            {/* まだヘッダが無いので、入力レベルはここに出す（#242）。 */}
+            <RecMeter />
           </div>
         )}
       </div>
