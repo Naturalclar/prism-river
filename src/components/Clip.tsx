@@ -140,8 +140,12 @@ export function Clip({ t, c, pxPerSec }: { t: TrackView; c: ClipView; pxPerSec: 
     if (wave.current) wave.current.style.transform = "";
     drag.current = null;
     if (!d.moved) {
-      /* 動かさずに離した＝クリック。本体なら選択のトグル、グリップなら何もしない。 */
-      if (d.mode === "move") engine.select(t.selected ? null : t.id);
+      /* 動かさずに離した＝クリック。本体ならクリップの選択のトグル（#255。トラックも
+         一緒に選ばれる）、グリップなら何もしない。 */
+      if (d.mode === "move") {
+        if (c.selected) engine.select(null);
+        else engine.selectClip(t.id, c.id);
+      }
       return;
     }
     if (d.mode === "move") engine.commitOffset(t.id, c.id);
@@ -153,11 +157,12 @@ export function Clip({ t, c, pxPerSec }: { t: TrackView; c: ClipView; pxPerSec: 
     <>
       <div
         ref={box}
-        className={`clip${t.dimmed ? " off" : ""}${t.selected ? " selected" : ""}`}
+        className={`clip${t.dimmed ? " off" : ""}${c.selected ? " selected" : t.selected ? " track-picked" : ""}`}
         style={{ "--tc": t.color, left: c.offset * pxPerSec, width: w } as CSSProperties}
         data-testid="clip"
         data-track-id={t.id}
         data-clip-id={c.id}
+        aria-selected={c.selected}
         data-front={front(fi, fo)}
         onPointerDown={(e) => start(e, "move")}
         onPointerMove={move}

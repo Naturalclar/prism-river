@@ -119,6 +119,7 @@ import {
   placeOf,
   rescalePlaces,
   retarget,
+  splitPlace,
   unusedSources,
   type Anchor,
   type ClipPlace,
@@ -1348,9 +1349,14 @@ export class Engine {
     if (this.stretchId) this.stretchId = t.id;
   }
 
-  /** Delete キーから。選択が無ければ何もしない。 */
+  /**
+   * Delete キーから。クリップが選ばれていればそのクリップ（#255）、トラックだけが
+   * 選ばれていればトラックを消す。選択が無ければ何もしない。
+   */
   removeSelected(): void {
-    if (this.selectedId) this.remove(this.selectedId);
+    const sel = this.selectedClip();
+    if (sel) this.removeClip(sel.track.id, sel.clip.id);
+    else if (this.selectedId) this.remove(this.selectedId);
   }
 
   /** Ctrl+D / Cmd+D から。選択が無ければ何もしない。 */
@@ -2013,6 +2019,80 @@ export class Engine {
       void this.selectTake(t.id, i, c.id);
       return;
     }
+  }
+
+  /**
+   * 再生ヘッドの位置で、クリップを 2 つに分ける（#255）。`clipId` を省くと選択中の
+   * クリップ。選んでいなければ、トラックのクリップのうち再生ヘッドにかかっているもの。
+   * 再生ヘッドがクリップの外・端に近すぎる（最短長より短くなる）なら何もしない。
+   *
+   * 分けたクリップは同じソースを指すので PCM は増えない。切る位置はサンプルの境目に
+   * 丸めるので、分けただけでは音は変わらない（書き出しも一致する）。後半を選ぶ。
+   * 履歴に積み、Undo で 1 つに戻る。分けられたら true。
+   */
+  splitAtPlayhead(id?: string, clipId?: string | null): boolean {
+    const t = id ? this.find(id) : this.selectedId ? this.find(this.selectedId) : undefined;
+    if (!t) {
+      if (!id) this.say("分割するクリップ（かトラック）を選んでください。");
+      return false;
+    }
+    if (!this.takesAllowed(t)) {
+      this.say(`${t.name} はパターンから音を作るトラックなので、クリップを分割できません。切るならパターンを編集してください。`);
+      return false;
+    }
+    const at = this.now();
+    const sel = this.selectedClip();
+    const c =
+      (clipId ? t.clips.find((x) => x.id === clipId) : sel?.track === t ? sel.clip : null) ??
+      t.clips[clipAt(t.clips, at)] ??
+      null;
+    if (!c) {
+      this.say(`${t.name} — 再生ヘッドの位置にクリップがありません。`);
+      return false;
+    }
+    const halves = splitPlace(c, at, c.source.buf.sampleRate);
+    if (!halves) {
+      this.say(`${t.name} — 再生ヘッドがクリップの外か、端に近すぎるので分割しません。`);
+      return false;
+    }
+    const before = clipsState(t);
+    const right = makeClip(c.source, halves[1]);
+    putPlace(c, halves[0]);
+    t.clips.splice(t.clips.indexOf(c) + 1, 0, right);
+    this.selectedId = t.id;
+    this.selectedClipId = right.id;
+    this.recordClips(t, `クリップの分割（${t.name}）`, before);
+    this.rebuildIfPlaying();
+    this.say(`${t.name} を ${at.toFixed(2)}s で分割しました（クリップ ${t.clips.length} つ）。`);
+    this.touched();
+    return true;
+  }
+
+  /**
+   * クリップを消す（#255）。最後の 1 つを消しても空のトラックは残す（決定 5。トラックは
+   * FX や音量の設定を持っている）。ソース（テイク）は残す。ドラム / 打ち込みのクリップは
+   * パターンの音そのものなので、クリップだけは消さずにトラックを消す。履歴に積む。
+   */
+  removeClip(id: string, clipId: string): void {
+    const t = this.find(id);
+    const c = t?.clips.find((x) => x.id === clipId);
+    if (!t || !c) return;
+    if (!this.takesAllowed(t)) {
+      this.remove(id);
+      return;
+    }
+    const before = clipsState(t);
+    this.stopClip(c);
+    t.clips = t.clips.filter((x) => x !== c);
+    if (this.selectedClipId === c.id) this.selectedClipId = null;
+    this.recordClips(t, `クリップの削除（${t.name}）`, before);
+    this.rebuildIfPlaying();
+    this.say(
+      t.clips.length
+        ? `${t.name} のクリップを削除しました（残り ${t.clips.length} つ）。`
+        : `${t.name} のクリップを削除しました。トラックは空のまま残っています（トラックごと消すならヘッダを選んで Delete）。`,
+    );
+    this.touched();
   }
 
   /**

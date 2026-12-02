@@ -8,7 +8,9 @@ export type MenuAt = { x: number; y: number; id: string; clipId?: string };
 
 /**
  * クリップ / トラックヘッダの右クリックメニュー（#78）。段1は 複製 / 名前を変更（#253）/ 削除。
- * 上へ移動 / 下へ移動（#254）もここに置く。
+ * 上へ移動 / 下へ移動（#254）もここに置く。「削除」はトラックの削除。
+ * 音声のトラックでは「再生ヘッドで分割」、クリップの上で開いたときは「クリップを消す」も
+ * 出す（#255。「削除」と紛れないよう別の言葉にしてある）。
  * テイクが2つ以上あるトラックでは、その下にテイクの一覧も出す（#165）——
  * クリップが短くてテイク表示が隠れていても、ここから切り替えられる。
  * 表示だけの状態なので React のローカル state（App）に置き、Engine には
@@ -119,6 +121,34 @@ export function ContextMenu({
       >
         下へ移動
       </button>
+      {track?.splittable && (
+        <>
+          <div className="ctx-sep" role="separator" />
+          <button
+            role="menuitem"
+            data-testid="ctx-split"
+            disabled={!track.clips.length}
+            onClick={() => {
+              engine.splitAtPlayhead(at.id, at.clipId ?? null);
+              onClose();
+            }}
+          >
+            再生ヘッドで分割
+          </button>
+          {clip && (
+            <button
+              role="menuitem"
+              data-testid="ctx-remove-clip"
+              onClick={() => {
+                engine.removeClip(at.id, clip.id);
+                onClose();
+              }}
+            >
+              クリップを消す
+            </button>
+          )}
+        </>
+      )}
       <button
         role="menuitem"
         className="danger"

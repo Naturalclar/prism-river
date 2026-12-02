@@ -63,6 +63,9 @@ export function TrackHead({
     };
   }, [id]);
 
+  /* 選択は 2 段（#255）。波形を押してクリップを選んでいる間も、トラックは選ばれている
+     （ヘッダの色）。ヘッダを押すと、トラックだけの選択（クリップの選択を外す）になる。 */
+  const trackOnly = t.selected && !t.clips.some((c) => c.selected);
   return (
     <div
       className={`head${t.selected ? " selected" : ""}`}
@@ -72,7 +75,7 @@ export function TrackHead({
       onClick={(e) => {
         /* S / M / ✕ やスライダーの操作では選択を動かさない。 */
         if ((e.target as Element).closest("button, input")) return;
-        engine.select(t.selected ? null : t.id);
+        engine.select(trackOnly ? null : t.id);
       }}
     >
       {/* 並べ替えのつかみ所（#254）。左端の色の帯を上下にドラッグする。名前・ボタン・
@@ -95,7 +98,7 @@ export function TrackHead({
         <TrackName
           id={t.id}
           name={t.name}
-          selected={t.selected}
+          selected={trackOnly}
           editing={renaming}
           onEdit={onRename}
           projectGen={projectGen}

@@ -2,13 +2,16 @@ import { expect, load, makeTone, menu, setRange, test, wavWindowPeak } from "./h
 
 /** クリップの編集操作: 選択と削除・移動を除くドラッグ系（トリム・フェード）。 */
 
-test("クリックで選択したトラックを Delete で削除できる", async ({ page }) => {
+/* 選択は 2 段（#255）: ヘッダのクリックはトラック、波形のクリックはクリップ。Delete は
+   クリップを選んでいればクリップだけ、トラックだけを選んでいればトラックを消す。 */
+test("ヘッダで選んだトラックは Delete で消え、波形で選んだクリップは Delete でクリップだけが消える", async ({ page }) => {
   await load(page, [makeTone("sel1.wav", 440), makeTone("sel2.wav", 330)]);
 
-  /* クリップのクリックで選択（枠が付く）。 */
-  await page.getByTestId("clip").first().click();
-  await expect(page.getByTestId("clip").first()).toHaveClass(/selected/);
+  /* ヘッダの名前で選ぶ（トラックの選択）。そのトラックのクリップには細い枠だけ。 */
+  await page.getByTestId("track-head").first().locator(".head-name").click();
   await expect(page.getByTestId("track-head").first()).toHaveClass(/selected/);
+  await expect(page.getByTestId("clip").first()).toHaveClass(/track-picked/);
+  await expect(page.getByTestId("clip").first()).not.toHaveClass(/selected/);
 
   /* Delete で選択中のトラックだけ消える。 */
   await page.keyboard.press("Delete");
@@ -19,11 +22,22 @@ test("クリックで選択したトラックを Delete で削除できる", asy
   await page.keyboard.press("Delete");
   await expect(page.getByTestId("track-head")).toHaveCount(1);
 
-  /* 同じトラックの再クリックで選択が外れる。 */
+  /* 波形のクリックはクリップの選択（トラックも選ばれる）。再クリックで外れる。 */
   await page.getByTestId("clip").click();
   await expect(page.getByTestId("clip")).toHaveClass(/selected/);
+  await expect(page.getByTestId("track-head")).toHaveClass(/selected/);
   await page.getByTestId("clip").click();
   await expect(page.getByTestId("clip")).not.toHaveClass(/selected/);
+
+  /* クリップを選んで Delete → クリップだけ消え、空のトラックは残る（#255 の決定 5）。 */
+  await page.getByTestId("clip").click();
+  await page.keyboard.press("Delete");
+  await expect(page.getByTestId("clip")).toHaveCount(0);
+  await expect(page.getByTestId("track-head")).toHaveCount(1);
+  await expect(page.getByTestId("log")).toContainText("トラックは空のまま残っています");
+  /* Ctrl+Z で戻る。 */
+  await page.keyboard.press("Control+z");
+  await expect(page.getByTestId("clip")).toHaveCount(1);
 });
 
 test("クリップの左右端ドラッグでトリムできる", async ({ page }) => {
@@ -447,12 +461,13 @@ test("選択したトラックを Ctrl+D で複製できる", async ({ page }) =
   await expect(page.getByTestId("track-head")).toHaveCount(2);
   await expect(page.getByTestId("track-head").nth(1)).toContainText("dup のコピー");
   await expect(page.getByTestId("track-head").nth(1)).toContainText("50");
-  /* 複製側が選択されている。 */
-  await expect(page.getByTestId("clip").nth(1)).toHaveClass(/selected/);
+  /* 複製側が選択されている（トラックの選択・#255）。 */
+  await expect(page.getByTestId("track-head").nth(1)).toHaveClass(/selected/);
+  await expect(page.getByTestId("clip").nth(1)).toHaveClass(/track-picked/);
 
   /* 選択を外すと Ctrl+D は何もしない。 */
-  await page.getByTestId("clip").nth(1).click();
-  await expect(page.getByTestId("clip").nth(1)).not.toHaveClass(/selected/);
+  await page.getByTestId("track-head").nth(1).locator(".head-name").click();
+  await expect(page.getByTestId("track-head").nth(1)).not.toHaveClass(/selected/);
   await page.keyboard.press("Control+d");
   await expect(page.getByTestId("track-head")).toHaveCount(2);
 });
@@ -463,9 +478,10 @@ test("ドラムトラックの複製は元と独立して編集できる", async
   await expect(page.getByTestId("drumpanel")).toBeVisible();
   const title = page.getByTestId("drumpanel").locator(".fx-top b");
 
-  /* 追加したトラックは選択済み（#76）。ボタンにフォーカスが残っているとキーが
-     素通りするので、何も起きない場所を押してフォーカスを外してから Ctrl+D。 */
-  await expect(page.getByTestId("clip")).toHaveClass(/selected/);
+  /* 追加したトラックは選択済み（#76。トラックの選択なのでクリップは細い枠・#255）。
+     ボタンにフォーカスが残っているとキーが素通りするので、何も起きない場所を押して
+     フォーカスを外してから Ctrl+D。 */
+  await expect(page.getByTestId("clip")).toHaveClass(/track-picked/);
   await page.locator(".rack-top").click();
   await page.keyboard.press("Control+d");
   await expect(page.getByTestId("track-head")).toHaveCount(2);
