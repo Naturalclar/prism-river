@@ -17,7 +17,7 @@ test("✕ で消したトラックを「元に戻す」と Ctrl+Z で同じ位�
   /* 真ん中のトラックに設定を載せる: 音量・パン・バス・ソロ・トリム・EQ。 */
   await setRange(page, '[aria-label="undoB の音量"]', 0.5);
   await setRange(page, '[aria-label="undoB のパン"]', 0.4);
-  await page.getByRole("button", { name: "undoB を弦バスへ" }).click();
+  await page.getByRole("button", { name: "undoB を「バス 1」へ" }).click();
   await page.getByRole("button", { name: "undoB をソロ" }).click();
   const clip = page.getByTestId("clip").nth(1);
   const box = await clip.boundingBox();
@@ -41,7 +41,7 @@ test("✕ で消したトラックを「元に戻す」と Ctrl+Z で同じ位�
     await expect(head(page, 2)).toContainText("undoC");
     await expect(page.getByLabel("undoB の音量")).toHaveValue("0.5");
     await expect(page.getByLabel("undoB のパン")).toHaveValue("0.4");
-    await expect(page.getByRole("button", { name: "undoB を弦バスへ" })).toHaveAttribute("aria-pressed", "true");
+    await expect(page.getByRole("button", { name: "undoB を「バス 1」へ" })).toHaveAttribute("aria-pressed", "true");
     await expect(page.getByRole("button", { name: "undoB をソロ" })).toHaveAttribute("aria-pressed", "true");
     await expect(page.locator(".clock i")).toHaveText("/ 00:03.00");
     expect(Math.abs(((await clip.boundingBox())?.width ?? 0) - trimmedWidth)).toBeLessThan(1);
@@ -160,8 +160,8 @@ test("通知が別の文に替わったあとは、Ctrl+Z でも戻らない", a
   await page.getByRole("button", { name: "lateA を削除", exact: true }).click();
   await expect(undoButton(page)).toBeVisible();
   /* ログに別の文を出す操作（バスの割り当て）。 */
-  await page.getByRole("button", { name: "lateB を弦バスへ" }).click();
-  await expect(page.getByTestId("log")).toContainText("lateB → 弦バス");
+  await page.getByRole("button", { name: "lateB を「バス 1」へ" }).click();
+  await expect(page.getByTestId("log")).toContainText("lateB → バス 1");
   await expect(undoButton(page)).toHaveCount(0);
   await page.keyboard.press("Control+z");
   await expect(heads(page)).toHaveCount(1);
@@ -264,8 +264,8 @@ test("WAV の書き出し中に消したトラックは、完了の通知のあ�
   await download2;
   await expect(page.getByTestId("log")).toContainText("書き出しました");
   await expect(undoButton(page)).toBeVisible();
-  await page.getByRole("button", { name: "wavA を弦バスへ" }).click();
-  await expect(page.getByTestId("log")).toContainText("wavA → 弦バス");
+  await page.getByRole("button", { name: "wavA を「バス 1」へ" }).click();
+  await expect(page.getByTestId("log")).toContainText("wavA → バス 1");
   await expect(undoButton(page)).toHaveCount(0);
   await expect(undoNote(page)).toHaveCount(0);
   await page.keyboard.press("Control+z");

@@ -2,24 +2,23 @@ import type { connectRoom } from "./graph";
 import type { Peaks } from "../lib/peaks";
 import type { DrumPattern } from "../lib/drums";
 import type { RollPattern } from "../lib/pianoroll";
-import type { BusId, BusVols } from "../lib/store";
+import type { BusId, BusNames, BusVols } from "../lib/store";
 import type { LoopRange } from "../lib/loop";
 import type { StretchParams } from "../lib/stretch";
 import type { TakeHost } from "../lib/takes";
 
-/* 先頭3色は騒霊三姉妹。弦=ルナサ / 管=メルラン / 鍵盤=リリカ。
+/* 先頭3色は騒霊三姉妹の色（HANDOFF「命名と構造」）。グループバス3本の色にも使う。
    4本目以降は同系統から外して、隣り合うトラックが混ざらないようにする。 */
 export const HUE = ["#6E8FD4", "#E8735A", "#A585D6", "#E0A93B", "#63BE8C", "#D66FA0"];
 
 export const LANE_H = 110;
 export const CLIP_PAD = 6;
 
-/** バスの表示情報。色は HUE の先頭3色＝三姉妹の色をそのまま使う。 */
-export const BUS_INFO: Record<BusId, { label: string; sister: string; color: string }> = {
-  strings: { label: "弦", sister: "ルナサ", color: HUE[0] },
-  winds: { label: "管", sister: "メルラン", color: HUE[1] },
-  keys: { label: "鍵盤", sister: "リリカ", color: HUE[2] },
-};
+/**
+ * バスの色。HUE の先頭3色＝三姉妹の色をそのまま使う。名前はユーザーが付けるので
+ * ここには持たず、Engine の状態（Snapshot.busNames）にある（#209）。
+ */
+export const BUS_COLOR: Record<BusId, string> = { strings: HUE[0], winds: HUE[1], keys: HUE[2] };
 
 /** トラックエフェクトのパラメータ。プレーンなデータで、ノードとは分離。 */
 export type TrackFx = {
@@ -194,6 +193,8 @@ export type Snapshot = {
   duration: number;
   masterVol: number;
   busVol: BusVols;
+  /** バスの表示名（#209）。画面のバス名はすべてここから引く。 */
+  busNames: BusNames;
   /** FX パネルを開いているトラック。無ければ null。 */
   fxId: string | null;
   /** ドラム格子を開いているトラック。無ければ null（#54）。 */

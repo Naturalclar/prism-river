@@ -350,6 +350,7 @@ export default function App() {
                 drumsOpen={snap.drumsId === t.id}
                 rollOpen={snap.rollId === t.id}
                 stretchOpen={snap.stretchId === t.id}
+                busNames={snap.busNames}
                 key={t.id}
               />
             ))}

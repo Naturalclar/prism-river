@@ -49,6 +49,11 @@ body{
 #root{height:100%; display:flex; flex-direction:column; min-height:0}
 .mono{font-family:"IBM Plex Mono",ui-monospace,monospace; font-variant-numeric:tabular-nums}
 button{font:inherit; color:inherit; background:none; border:none; cursor:pointer}
+/* 見た目からは外し、読み上げには残す。 */
+.sr-only{
+  position:absolute; width:1px; height:1px; overflow:hidden;
+  clip:rect(0 0 0 0); clip-path:inset(50%); white-space:nowrap;
+}
 :focus-visible{outline:2px solid var(--accent); outline-offset:2px; border-radius:3px}
 @media (prefers-reduced-motion:reduce){*{animation:none!important; transition:none!important}}
 
@@ -123,7 +128,7 @@ input[type=range]::-moz-range-thumb{
 
 #mVol{width:88px}
 #zoom{width:76px}
-.buspot input{width:48px}
+.buspot input[type=range]{width:48px}
 /* 当たり判定の拡張（#158）。見た目の大きさは保ったまま、透明な ::before を
    --hit 四方（WCAG 2.2 の 2.5.8 は 24px）まで外へ広げる。% は自身の箱の幅・高さ
    なので calc(50% - --hit/2) で中心を揃え、元から大きい辺は min() で縮めない。
@@ -181,18 +186,18 @@ input[type=range]::-moz-range-thumb{
 @media (max-width:1499px){
   #mVol{width:72px}
   #zoom{width:64px}
-  .buspot input{width:40px}
+  .buspot input[type=range]{width:40px}
 }
 @media (min-width:1260px) and (max-width:1439px){
   #mVol{width:60px}
   #zoom{width:52px}
   /* バス名の前の丸（#156）の 9px×3 ぶんも、ここで取り返す。 */
-  .buspot input{width:32px}
+  .buspot input[type=range]{width:32px}
 }
 @media (max-width:1259px){
   #mVol{width:88px}
   #zoom{width:76px}
-  .buspot input{width:48px}
+  .buspot input[type=range]{width:48px}
 }
 /* 1366〜1439（よくあるノート PC の幅）でロゴを並べると余りが 2px ほどしかなく、
    書き出し中にボタンの文言が1文字伸びただけで折り返す。間隔とロゴを少しだけ詰める。 */
@@ -315,19 +320,35 @@ input[type=range]::-moz-range-thumb{
   color:var(--text-dim); background:var(--lane);
 }
 /* hover で文字までバス色にすると、ライトテーマでは地の上で 3:1 前後しかない（#156）。色は枠で示す。 */
+/* 名前はユーザーが付ける（#209）。ボタンの ::before は当たり判定（上）なので、
+   はみ出しを切るのは中の span でやる。 */
+.bus-seg > span{min-width:0; max-width:100%; padding:0 2px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
 .bus-seg:hover{border-color:var(--bc); color:var(--text)}
 .bus-seg[aria-pressed="true"]{background:var(--bc); border-color:var(--bc); color:var(--hue-ink)}
 
 /* Deck のバスフェーダー */
-.pot.buses{gap:6px}
-.buspot{display:flex; align-items:center; gap:4px}
+/* 名前（#209）のぶん、バスどうしの間隔は名前の前の丸で区切れる 4px まで詰める。 */
+.pot.buses{gap:4px}
+.buspot{position:relative; display:flex; align-items:center; gap:3px}
 /* バス名の文字は --text、バス色は名前の前の小さな丸で示す（#156）。バス色（HUE）はダーク用の明るい色で、
    ライトテーマの地の上で文字色にすると 2.8〜3.0:1 しかない。 */
-.buspot span{
-  display:inline-flex; align-items:center; gap:3px;
-  font-size:11px; line-height:15px; font-weight:600; color:var(--text);
+.buspot::before{content:""; flex:none; width:6px; height:6px; border-radius:50%; background:var(--bc)}
+/* バス名はユーザーが付ける（#209）。押すと同じ場所が入力欄になる。
+   幅は既定名「バス 1」と「ドラム」くらいまでで頭打ちにして、長い名前は省略する
+   （全文は title）。名前で幅が伸びると Deck が2段に折り返す（#195）。
+   箱の高さはスライダーと同じ 24px（当たり判定・#158）で、負のマージンで行の高さは増やさない。 */
+.busname{
+  flex:none; box-sizing:border-box; height:24px; margin-block:-5px; min-width:24px; max-width:3.2em; padding:0;
+  font:inherit; font-size:11px; line-height:24px; font-weight:600; color:var(--text);
+  white-space:nowrap; overflow:hidden; text-overflow:ellipsis; text-align:left;
 }
-.buspot span::before{content:""; flex:none; width:6px; height:6px; border-radius:50%; background:var(--bc)}
+.busname:focus-visible{outline-offset:-2px}
+/* 入力欄は打てる幅が要るので、名前の位置（丸 6px ＋ 間隔 3px の右）から自分のフェーダーの
+   上へ重ねて広げる。流れの外に置くので、編集中も Deck の並びは動かない。 */
+.busname-edit{
+  position:absolute; left:9px; top:50%; z-index:2; width:6em; max-width:none; margin:0; transform:translateY(-50%);
+  padding:0 3px; border:1px solid var(--accent); border-radius:3px; background:var(--lane); line-height:22px; cursor:text;
+}
 
 .head-pot{display:flex; align-items:center; gap:6px; line-height:1.35}
 /* トラックヘッダの VOL / PAN 行は高さを固定して 110px に 5 行を収める（#161）。

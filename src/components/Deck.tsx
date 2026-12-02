@@ -1,6 +1,7 @@
 import { useRef, type CSSProperties } from "react";
 import { engine } from "../audio/instance";
-import { BUS_IDS, BUS_INFO, type Snapshot } from "../audio/engine";
+import { BUS_COLOR, BUS_IDS, type Snapshot } from "../audio/engine";
+import { BusName } from "./BusName";
 import { Clock } from "./Clock";
 import { DeckMenu } from "./DeckMenu";
 import { Meters } from "./Meters";
@@ -139,12 +140,17 @@ export function Deck({
         <Meters />
       </div>
 
-      {/* バスのサブミックス音量。トラック側の割り当てはヘッダの 弦/管/鍵盤。 */}
-      <div className="pot buses">
-        <label>Bus</label>
+      {/* バスのサブミックス音量。トラック側の割り当てはヘッダのバス名のボタン。
+          名前はユーザーが付け、ここで押して改名する（#209）。既定名が「バス 1」と
+          バスであることを名乗るので、見出しの「Bus」は見た目から外して幅を名前に回す
+          （Deck を1段に収める・#195）。グループの名前としては読み上げに残す。 */}
+      <div className="pot buses" role="group" aria-labelledby="bus-group">
+        <label id="bus-group" className="sr-only">
+          Bus
+        </label>
         {BUS_IDS.map((b) => (
-          <div className="buspot" key={b} title={`${BUS_INFO[b].label}バス（${BUS_INFO[b].sister}）`}>
-            <span style={{ "--bc": BUS_INFO[b].color } as CSSProperties}>{BUS_INFO[b].label}</span>
+          <div className="buspot" key={b} style={{ "--bc": BUS_COLOR[b] } as CSSProperties}>
+            <BusName bus={b} name={snap.busNames[b]} />
             <input
               type="range"
               id={`busvol-${b}`}
@@ -152,7 +158,7 @@ export function Deck({
               max={1.4}
               step={0.01}
               value={snap.busVol[b]}
-              aria-label={`${BUS_INFO[b].label}バス（${BUS_INFO[b].sister}）の音量`}
+              aria-label={`${snap.busNames[b]} の音量`}
               onChange={(e) => engine.setBusVol(b, e.currentTarget.valueAsNumber)}
             />
           </div>
