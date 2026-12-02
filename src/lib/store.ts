@@ -344,6 +344,7 @@ export function decodeMeta(json: string | null): ProjectMeta | null {
 
 const META_KEY = "prism-river.project";
 const AUTO_KEY = "prism-river.autosave";
+const RACK_KEY = "prism-river.rack";
 const DB_NAME = "prism-river";
 const DB_STORE = "audio";
 const PROJECT_STORE = "project";
@@ -412,6 +413,29 @@ export function setMetronomeVol(vol: number): void {
     localStorage.setItem(METRONOME_VOL_KEY, String(normalizeMetronomeVol(vol)));
   } catch {
     /* 同上。 */
+  }
+}
+
+/**
+ * ヘッダ列（.rack）を開いておくか（#225）。この端末の表示の好みで、プロジェクトの
+ * 中身ではないので Engine のスナップショットにも保存データにも入れない。
+ * 自分で開け閉めしたことが無ければ null（画面の幅で決める）。
+ */
+export function rackOpenSaved(): boolean | null {
+  try {
+    const v = localStorage.getItem(RACK_KEY);
+    return v === "open" ? true : v === "closed" ? false : null;
+  } catch {
+    /* localStorage が使えない環境（プライベートモード等）では、毎回幅で決める。 */
+    return null;
+  }
+}
+
+export function setRackOpenSaved(open: boolean): void {
+  try {
+    localStorage.setItem(RACK_KEY, open ? "open" : "closed");
+  } catch {
+    /* 覚えられないだけで、いまの開け閉めは効いている。 */
   }
 }
 
