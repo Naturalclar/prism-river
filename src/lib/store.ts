@@ -298,7 +298,8 @@ function isBusNames(v: unknown): v is BusNames {
 /**
  * 保存されていた JSON を検証して返す。壊れている・版が合わない場合は null。
  * v1（fx 無し）は fx を既定値で補って読む（既存の保存データを壊さない）。
- * 例外は投げない（起動時に毎回通る道なので、失敗は「保存なし」に倒す）。
+ * 例外は投げない（起動時に毎回通る道なので）。null は「保存なし」ではない——
+ * 記録があるのに null なら、`loadProject` が `UnreadableSaveError` にして分ける（#273）。
  */
 export function decodeMeta(json: string | null): ProjectMeta | null {
   if (!json) return null;
@@ -345,6 +346,35 @@ export function decodeMeta(json: string | null): ProjectMeta | null {
     /* JSON.parse 直後の自前オブジェクトなので、fx の補完はその場に書いてよい。 */
     tracks: m.tracks.map((t) => Object.assign(t, { fx: readFxMeta(t.fx) ?? defaultFxMeta() })),
   };
+}
+
+/**
+ * 保存されていたメタが読めない理由（#273）。`decodeMeta` が null を返したときに、
+ * 版が新しいのか、それ以外の破損なのかを分けて伝える——新しい版なら「直ったビルド
+ * （新しい版）で開ける」ので、捨てずに書き出しておく意味がある。
+ */
+export function unreadableMetaReason(json: string | null): string {
+  let version: unknown;
+  try {
+    version = json ? (JSON.parse(json) as { version?: unknown } | null)?.version : undefined;
+  } catch {
+    version = undefined;
+  }
+  if (typeof version === "number" && version > PROJECT_VERSION) {
+    return `保存された設定は新しい版（v${version}）で書かれています。このアプリが読めるのは v${PROJECT_VERSION} までです`;
+  }
+  return "保存された設定（project.json）が壊れています";
+}
+
+/**
+ * 端末内に保存は**ある**のに読めない（#273）。保存が無い（初回）とは分けて投げる——
+ * 無いなら自動保存してよいが、読めないものの上に自動保存すると元の音声ごと消える。
+ */
+export class UnreadableSaveError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "UnreadableSaveError";
+  }
 }
 
 /* ── ストレージ本体 ───────────────────────────────────────────────────── */
@@ -579,18 +609,53 @@ export async function loadProject(onMeta?: (meta: ProjectMeta) => void): Promise
   return withProject("readonly", async (audio, project) => {
     const record: SavedRecord | undefined = await read(project.get("current"));
     if (!record) return null;
-    const meta = decodeMeta(record.json);
-    if (!meta) throw new Error("保存された設定を読み取れません");
+    const meta = decodeMeta(typeof record.json === "string" ? record.json : null);
+    if (!meta) throw new UnreadableSaveError(unreadableMetaReason(typeof record.json === "string" ? record.json : null));
     onMeta?.(meta);
     /* 音声はテイクの数だけある（#163）。トラックの本数で数えると、録り直した
        トラックより後ろの音声が読まれない。 */
     const blobs = await Promise.all(blobSrcNames(meta).map(async (_, i) => {
       const blob = await read(audio.get(i));
-      if (!(blob instanceof Blob)) throw new Error("保存された音声データが見つかりません");
+      if (!(blob instanceof Blob)) throw new UnreadableSaveError("保存された音声データが見つかりません");
       return blob;
     }));
     lastAudio = { id: record.audioId, blobs };
     return { meta, blobs };
+  });
+}
+
+/** 読めなかった保存の中身（#273）。メタは文字列のまま、音声は IndexedDB のキーごと。 */
+export type RawSave = { json: string; audio: { key: IDBValidKey; blob: Blob }[] };
+
+/**
+ * 端末内の保存を、**検証せずに**そのまま読む（#273）。読めなかった保存を `.prism` に
+ * 書き出すためのもので、`decodeMeta` も音声の数合わせも通さない——どこが壊れて
+ * いても、後で直ったビルドで開けるように中身を落とさず持ち出す。保存が無ければ null。
+ */
+export async function loadRawSave(): Promise<RawSave | null> {
+  return withProject("readonly", async (audio, project) => {
+    const [record, keys, values] = await Promise.all([
+      read<unknown>(project.get("current")),
+      read(audio.getAllKeys()),
+      read(audio.getAll()),
+    ]);
+    if (record === undefined) return null;
+    const r = record as Partial<SavedRecord> | null;
+    let json: string;
+    if (typeof r?.json === "string") json = r.json;
+    else {
+      /* 手で書き換えられて形まで違う記録も、見える形で残す。 */
+      try {
+        json = JSON.stringify(record) ?? "";
+      } catch {
+        json = String(record);
+      }
+    }
+    const items = keys.flatMap((key, i) => {
+      const blob: unknown = values[i];
+      return blob instanceof Blob ? [{ key, blob }] : [];
+    });
+    return { json, audio: items };
   });
 }
 

@@ -13,10 +13,13 @@ import { Probe } from "./components/Probe";
 import { ContextMenu, type MenuAt } from "./components/ContextMenu";
 import { Reel } from "./components/Reel";
 import { Rack } from "./components/Rack";
+import { deliverBlob } from "./audio/bounce";
+import { packRawSave, UNREADABLE_FILE_NAME } from "./lib/projectfile";
 import {
   autoSaveOn,
   clearProject,
   loadProject,
+  loadRawSave,
   rackOpenSaved,
   saveProject,
   setAutoSaveOn,
@@ -77,6 +80,18 @@ export default function App() {
   const autoTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   /* 自動保存の失敗を伝えるのは一度だけ。毎回出すとログが埋まる。 */
   const autoFailed = useRef(false);
+  /* 端末内に保存はあるのに読めなかった（#273）。理由の文。null なら読めた / 保存が無い。
+     これがあるうちは自動保存を書かない——空のプロジェクトで起動した後の最初の編集が、
+     読めなかった保存を音声ごと置き換えてしまうため。利用者が「書き出す」「捨てる」
+     （または確認つきの手動保存・新規プロジェクト）を選ぶまで続く。リロードしても
+     保存は残っているので、また同じ状態で起動する。 */
+  const [unreadable, setUnreadable] = useState<string | null>(null);
+  /* 予約済みの自動保存のタイマーからも見るので ref にも持つ。 */
+  const unreadableRef = useRef<string | null>(null);
+  const markUnreadable = (reason: string | null) => {
+    unreadableRef.current = reason;
+    setUnreadable(reason);
+  };
   /* ヘッダ列の開閉（#225）。この端末の表示設定なので Engine ではなくここに持つ。 */
   const [rackOpen, setRackOpen] = useState(initialRackOpen);
   const toggleRack = () => {
@@ -121,11 +136,25 @@ export default function App() {
   const save = async () => {
     const p = engine.exportProject();
     if (!p || storeBusy) return;
+    /* 手動保存は利用者が選んだ置き換えなので書いてよいが、読めなかった保存（#273）が
+       消えることは先に確かめる。 */
+    if (
+      unreadable !== null &&
+      !window.confirm(
+        `端末内の読めなかった保存を、今のトラック ${p.meta.tracks.length} 本で上書きします。` +
+          "書き出していなければ、読めなかった保存は取り戻せません。続けますか？",
+      )
+    ) {
+      engine.notify("保存をやめました。読めなかった保存はそのままで、自動保存も止めたままです。");
+      return;
+    }
     setStoreBusy(true);
     try {
       const size = p.blobs.reduce((n, b) => n + b.size, 0);
       await saveProject(p.meta, p.blobs);
       setSavedAt(p.meta.savedAt);
+      /* 上書きしたので、読めなかった保存はもう無い。自動保存も戻す（#273）。 */
+      markUnreadable(null);
       /* 結果は IndexedDB を待った後に出る＝裏の処理の通知。待つ間に消したトラックの
          取り消しを終えない（#192）。保存はトラックを変えないので、押したこと自体でも終えない。 */
       engine.notify(
@@ -155,19 +184,30 @@ export default function App() {
       });
       if (!p) {
         setSavedAt(null);
+        markUnreadable(null);
         if (!openedByItself) engine.notify("保存データが見つかりませんでした。");
         return;
       }
       await engine.importProject(p.meta, p.blobs);
       cancelAutoSave();
+      markUnreadable(null);
       engine.notify(
         `${lead}（トラック ${p.meta.tracks.length} 本 / 保存日時 ${new Date(p.meta.savedAt).toLocaleString()}）。` +
           (openedByItself ? "まっさらから始めるなら「保存データを消す」。" : ""),
       );
     } catch (err) {
       /* 壊れた保存データで起動できなくなるのが最悪なので、空のまま立ち上げて
-         理由だけ伝える。 */
-      engine.notify(`復元に失敗しました: ${err instanceof Error ? err.message : String(err)}`);
+         理由だけ伝える。メタが読めない・音声が欠けている（UnreadableSaveError）だけでなく、
+         音声のデコードに失敗した（#189）・IndexedDB を読めなかった場合も、保存が無いとは
+         言い切れないので同じく自動保存を止める（#273）。 */
+      const reason = err instanceof Error ? err.message : String(err);
+      cancelAutoSave();
+      markUnreadable(reason);
+      engine.notify(
+        `復元に失敗しました: ${reason}。` +
+          "読めなかった保存を上書きしないよう、自動保存を止めています。" +
+          "「プロジェクト」メニューから、.prism に書き出すか、捨てて新しく始めるかを選べます。",
+      );
     } finally {
       restoring.current = false;
       setStoreBusy(false);
@@ -184,7 +224,12 @@ export default function App() {
     const n = engine.exportProject()?.meta.tracks.length ?? 0;
     const parts = [
       n ? `今のトラック ${n} 本を消します` : "",
-      savedAt !== null ? "端末内の保存データも消します" : "",
+      /* 読めなかった保存（#273）は、取り戻せないことまで言う。 */
+      unreadable !== null
+        ? "端末内の読めなかった保存も消します（書き出していなければ取り戻せません）"
+        : savedAt !== null
+          ? "端末内の保存データも消します"
+          : "",
     ].filter(Boolean);
     if (parts.length && !window.confirm(`新規プロジェクトを始めると、${parts.join("。")}。続けますか？`)) {
       engine.notify("新規プロジェクトをやめました。今の内容はそのままです。");
@@ -196,11 +241,77 @@ export default function App() {
       engine.newProject();
       await clearProject();
       setSavedAt(null);
+      markUnreadable(null);
       engine.notify(
         `新規プロジェクトを始めました${n ? `（トラック ${n} 本を消しました）` : ""}。音声を追加するか、「プロジェクトを読み込む」で .prism を開けます。`,
       );
     } catch (err) {
       engine.notify(`新規プロジェクトにできませんでした: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setStoreBusy(false);
+    }
+  };
+
+  /**
+   * 読めなかった保存（#273）を、IndexedDB の中身のまま `.prism` に書き出す。
+   * 保存は消さないし、自動保存も止めたまま（書き出せたかを利用者が確かめてから
+   * 捨てられるように）。
+   */
+  const exportUnreadable = async () => {
+    if (storeBusy) return;
+    setStoreBusy(true);
+    try {
+      const raw = await loadRawSave();
+      if (!raw) {
+        engine.notify("端末内の保存が見つかりませんでした（別のタブで消された可能性があります）。", "background");
+        return;
+      }
+      const blob = await packRawSave(raw.json, raw.audio);
+      const ok = await deliverBlob(blob, UNREADABLE_FILE_NAME);
+      const size = (blob.size / 1048576).toFixed(1);
+      engine.notify(
+        ok
+          ? `読めなかった保存を書き出しました: ${UNREADABLE_FILE_NAME}（音声 ${raw.audio.length} 個 / ${size}MB / 中身は保存されていたまま）。` +
+              "端末内の保存は残してあります。"
+          : `読めなかった保存はまとめました（${size}MB）。ただしこのビューではファイル保存が使えません。`,
+        "background",
+      );
+    } catch (err) {
+      engine.notify(
+        `読めなかった保存を書き出せませんでした: ${err instanceof Error ? err.message : String(err)}`,
+        "background",
+      );
+    } finally {
+      setStoreBusy(false);
+    }
+  };
+
+  /** 読めなかった保存（#273）を捨てて、まっさらから始める。確認してから消す。 */
+  const discardUnreadable = async () => {
+    if (storeBusy) return;
+    const n = engine.exportProject()?.meta.tracks.length ?? 0;
+    if (
+      !window.confirm(
+        "端末内の読めなかった保存を捨てて、新しく始めます。書き出していなければ取り戻せません。" +
+          (n ? `今のトラック ${n} 本も消えます。` : "") +
+          "続けますか？",
+      )
+    ) {
+      engine.notify("読めなかった保存を捨てるのをやめました。自動保存は止めたままです。");
+      return;
+    }
+    setStoreBusy(true);
+    try {
+      cancelAutoSave();
+      engine.newProject();
+      await clearProject();
+      setSavedAt(null);
+      markUnreadable(null);
+      engine.notify(
+        `読めなかった保存を捨てました${n ? `（トラック ${n} 本も消しました）` : ""}。自動保存は元の設定に戻ります。`,
+      );
+    } catch (err) {
+      engine.notify(`読めなかった保存を捨てられませんでした: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
       setStoreBusy(false);
     }
@@ -213,6 +324,7 @@ export default function App() {
       cancelAutoSave();
       await clearProject();
       setSavedAt(null);
+      markUnreadable(null);
       /* 保存と同じく IndexedDB を待った後の通知なので取り消しは保つ（#192）。 */
       engine.notify("保存データを削除しました。", "background");
     } catch (err) {
@@ -230,8 +342,28 @@ export default function App() {
   /* 自動保存（#80）。保存対象の編集を受けて、止まってから1回書く。 */
   useEffect(() => {
     if (!auto) return;
+    /* 読めなかった保存があるうち（#273）は予約もしない。代わりに、編集が始まったら
+       一度だけ、保存されていないことを伝える。 */
+    if (unreadable !== null) {
+      let told = false;
+      return engine.onTouched(() => {
+        /* 「前回を復元」で読み直している最中の変更は、利用者の編集ではない。トラックが
+           0 本になった変更（新規プロジェクト・捨てる・全部消す）は、そもそも自動保存が
+           書かない（#80）ので、伝えることが無い。 */
+        if (told || restoring.current || engine.getSnapshot().tracks.length === 0) return;
+        told = true;
+        engine.notify(
+          "読めなかった保存を守るため、自動保存は止めたままです。今の編集は保存されません。" +
+            "「プロジェクト」メニューで、読めなかった保存を書き出すか捨てると、自動保存に戻ります。",
+          "background",
+        );
+      });
+    }
 
     const write = async () => {
+      /* 起動時の復元が終わる前と、読めなかった保存があるとき（#273）は書かない。
+         タイマーは状態が変わる前に予約されていることがあるので、書く直前にも見る。 */
+      if (restoring.current || unreadableRef.current !== null) return;
       const p = engine.exportProject();
       /* トラックが0本のときは書かない。全部消したことを保存に反映すると、
          誤って消した作業が保存データごと消える。「前回を復元」で戻せる状態を
@@ -259,7 +391,7 @@ export default function App() {
       if (autoTimer.current !== null) clearTimeout(autoTimer.current);
       autoTimer.current = setTimeout(() => void write(), AUTOSAVE_DELAY);
     });
-  }, [auto]);
+  }, [auto, unreadable]);
 
   /* 自動保存の ON / OFF。切ったら書きかけの予約も取り消す。 */
   const toggleAuto = () => {
@@ -354,11 +486,14 @@ export default function App() {
         savedAt={savedAt}
         storeBusy={storeBusy}
         auto={auto}
+        unreadable={unreadable}
         onSave={() => void save()}
         onRestore={() => void restoreInto("前回のプロジェクトを復元しました", false)}
         onNew={() => void newProject()}
         onDiscard={() => void discard()}
         onToggleAuto={toggleAuto}
+        onExportUnreadable={() => void exportUnreadable()}
+        onDiscardUnreadable={() => void discardUnreadable()}
       />
 
       <div

@@ -1,5 +1,5 @@
 import { blobSrcNames, decodeMeta, encodeMeta, PROJECT_VERSION, type ProjectMeta } from "./store";
-import { buildZip, readZip, ZipError } from "./zip";
+import { buildZip, readZip, ZipError, type ZipEntry } from "./zip";
 
 /**
  * プロジェクトを1ファイルに書き出す / 読み込む（#81）。
@@ -87,4 +87,53 @@ export function unpackProject(bytes: Uint8Array<ArrayBuffer>): UnpackResult {
     blobs.push(new Blob([e.data]));
   }
   return { meta, blobs };
+}
+
+/** 読めなかった保存（#273）を書き出すときのファイル名。普通の書き出しと取り違えないように分ける。 */
+export const UNREADABLE_FILE_NAME = "prism-river-unreadable-save.prism";
+
+/**
+ * 検証に通らないメタから、音声の並びに対応する元ファイル名を**分かる範囲で**拾う（#273）。
+ * 並びの決まりは `blobSrcNames` と同じ（トラック順、その中でテイク順）。読める保存なら
+ * `blobSrcNames` と同じ結果になる。JSON として読めなければ空。分からない所は ""。
+ */
+function looseName(x: unknown): string {
+  const n = (x as { srcName?: unknown } | null)?.srcName;
+  return typeof n === "string" ? n : "";
+}
+
+export function looseSrcNames(json: string): string[] {
+  let v: unknown;
+  try {
+    v = JSON.parse(json);
+  } catch {
+    return [];
+  }
+  const tracks = (v as { tracks?: unknown } | null)?.tracks;
+  if (!Array.isArray(tracks)) return [];
+  return tracks.flatMap((t: unknown) => {
+    const takes = (t as { takes?: unknown } | null)?.takes;
+    return Array.isArray(takes) ? takes.map((k) => (k === null ? looseName(t) : looseName(k) || looseName(t))) : [looseName(t)];
+  });
+}
+
+/**
+ * 読めなかった保存を、手を加えずに `.prism` の形へまとめる（#273）。
+ * `project.json` は保存されていた文字列そのまま（壊れていても直さない）、音声は
+ * IndexedDB のキーを番号にして `audio/<n>.<ext>` に入れる。拡張子はメタから拾えた
+ * 元ファイル名のもの、拾えなければ `.bin`。メタと音声の数が合っていない保存でも、
+ * あるものは全部入れる——後で直ったビルドで開くか、手で取り出せるように。
+ */
+export async function packRawSave(json: string, audio: { key: IDBValidKey; blob: Blob }[]): Promise<Blob> {
+  const names = looseSrcNames(json);
+  const entries: ZipEntry[] = [{ name: META_ENTRY, data: new TextEncoder().encode(json) }];
+  for (const { key, blob } of audio) {
+    const name =
+      typeof key === "number" && Number.isInteger(key) && key >= 0
+        ? audioEntryName(key, names[key] ?? "")
+        : `audio/${encodeURIComponent(String(key))}.bin`;
+    // oxlint-disable-next-line no-await-in-loop
+    entries.push({ name, data: new Uint8Array(await blob.arrayBuffer()) });
+  }
+  return new Blob([buildZip(entries)], { type: "application/zip" });
 }

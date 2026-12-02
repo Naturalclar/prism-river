@@ -18,11 +18,18 @@ type DeckProps = {
   storeBusy: boolean;
   /** 自動保存（#80）が ON か。 */
   auto: boolean;
+  /**
+   * 端末内に保存はあるのに読めなかったときの理由（#273）。null でなければ自動保存は
+   * 止まっていて、書き出す / 捨てるの2つを出す。
+   */
+  unreadable: string | null;
   onSave: () => void;
   onRestore: () => void;
   onDiscard: () => void;
   onNew: () => void;
   onToggleAuto: () => void;
+  onExportUnreadable: () => void;
+  onDiscardUnreadable: () => void;
 };
 
 export function Deck({
@@ -30,11 +37,14 @@ export function Deck({
   savedAt,
   storeBusy,
   auto,
+  unreadable,
   onSave,
   onRestore,
   onDiscard,
   onNew,
   onToggleAuto,
+  onExportUnreadable,
+  onDiscardUnreadable,
 }: DeckProps) {
   const picker = useRef<HTMLInputElement>(null);
   const projectPicker = useRef<HTMLInputElement>(null);
@@ -305,19 +315,36 @@ export function Deck({
           >
             {snap.projectBusy ? "ファイルに書き出し中 …" : "ファイルに書き出す（.prism）"}
           </button>
+          {/* 読めなかった保存（#273）があるときだけ出す。中身を直さずにそのまま持ち出す。 */}
+          {unreadable !== null && (
+            <button
+              role="menuitem"
+              tabIndex={-1}
+              disabled={storeBusy}
+              title={`端末内の保存を読めなかった（${unreadable}）。中身を手を加えずに .prism にまとめて書き出す。直ったビルドで開いたり、手で取り出したりできる`}
+              onClick={onExportUnreadable}
+            >
+              読めなかった保存を書き出す（.prism）
+            </button>
+          )}
+          {/* 読めなかった保存があるうちは止めていると分かるように、ON / OFF ではなく
+              「停止中」と出し、押せなくする（設定の ON / OFF 自体は変えない・#273）。 */}
           <button
             role="menuitemcheckbox"
             tabIndex={-1}
-            aria-checked={auto}
+            aria-checked={auto && unreadable === null}
             data-testid="autosave"
+            disabled={unreadable !== null}
             title={
-              auto
-                ? "編集するたびこの端末のブラウザ内に保存する。リロードしても続きから開く"
-                : "自動保存は切ってある。保存は「プロジェクトを保存（この端末）」を押したときだけ"
+              unreadable !== null
+                ? "端末内の保存を読めなかったので、上書きしないよう自動保存を止めている。読めなかった保存を書き出すか捨てると戻る"
+                : auto
+                  ? "編集するたびこの端末のブラウザ内に保存する。リロードしても続きから開く"
+                  : "自動保存は切ってある。保存は「プロジェクトを保存（この端末）」を押したときだけ"
             }
             onClick={onToggleAuto}
           >
-            自動保存 {auto ? "ON" : "OFF"}
+            自動保存 {unreadable !== null ? "停止中" : auto ? "ON" : "OFF"}
           </button>
           {/* 拍の格子へのスナップ（#212）。プロジェクトではなくこの端末の設定で、
               自動保存の切り替えと同じ並びに置く（Deck 本体には足さない）。 */}
@@ -346,15 +373,28 @@ export function Deck({
             role="menuitem"
             tabIndex={-1}
             className="danger"
-            disabled={(idle && savedAt === null) || storeBusy}
+            disabled={(idle && savedAt === null && unreadable === null) || storeBusy}
             title="トラックを全部消してまっさらから始める。端末内の保存データも消える"
             onClick={onNew}
           >
             新規プロジェクト
           </button>
-          {savedAt !== null && (
+          {savedAt !== null && unreadable === null && (
             <button role="menuitem" tabIndex={-1} className="danger" disabled={storeBusy} onClick={onDiscard}>
               保存データを消す
+            </button>
+          )}
+          {/* 読めなかった保存では「保存データを消す」の代わりに出す。確認つき（#273）。 */}
+          {unreadable !== null && (
+            <button
+              role="menuitem"
+              tabIndex={-1}
+              className="danger"
+              disabled={storeBusy}
+              title="読めなかった保存を消して、まっさらから始める。自動保存は元の設定に戻る"
+              onClick={onDiscardUnreadable}
+            >
+              読めなかった保存を捨てて新しく始める
             </button>
           )}
         </DeckMenu>
