@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
-import { expect, load, makeTone, menu, savedProject, setRange, test } from "./helpers";
+import { expect, failNextRender, load, makeTone, menu, savedProject, setRange, setTempo, stallRenders, test } from "./helpers";
 
 test("ブラウザAPIから2案を試聴し、採用・Undo・旧案の拒否を確認する", async ({ page }) => {
   await load(page, [makeTone("vocal.wav", 330, 3), makeTone("backing.wav", 550, 3)]);
@@ -73,4 +73,43 @@ test("ブラウザAPIから2案を試聴し、採用・Undo・旧案の拒否を
   await page.reload();
   await expect(page.getByTestId("track-head")).toHaveCount(2);
   expect((await page.evaluate(() => window.prismRiver.inspect())).tracks).toEqual(original.tracks);
+});
+
+/* #270: 試聴の案も、ドラム / 打ち込みの作り直しが載る前の音では作らない。 */
+test("作り直しの途中の試聴は、待ってから古い案として断り、失敗したら render_failed で断る", async ({ page }) => {
+  await menu(page, "追加", "ドラムを追加");
+  await expect(page.getByTestId("log")).toContainText("ドラム 1 を追加しました", { timeout: 10_000 });
+  const ruler = await page.getByTestId("ruler").boundingBox();
+  if (!ruler) throw new Error("ruler not found");
+  await page.mouse.move(ruler.x + 35, ruler.y + 8);
+  await page.mouse.down();
+  await page.mouse.move(ruler.x + 105, ruler.y + 8, { steps: 6 });
+  await page.mouse.up();
+  await expect.poll(async () => (await savedProject(page))?.loop?.end).toBe(1.5);
+
+  const preview = () => page.evaluate(async () => {
+    const api = window.prismRiver;
+    const { revision, tracks } = api.inspect();
+    try {
+      await api.preview({ revision, changes: [{ trackId: tracks[0].id, gainDbDelta: -2 }] });
+      return "ok";
+    } catch (e) {
+      return (e as { code: string }).code;
+    }
+  });
+
+  /* 作り直しが載ると編集の番号が進むので、載る前に取った番号の案は描かずに断る。 */
+  await stallRenders(page, 1500);
+  await setTempo(page, 90);
+  expect(await preview()).toBe("stale_revision");
+  /* 番号を取り直せば試聴できる。 */
+  await stallRenders(page, 0);
+  expect(await preview()).toBe("ok");
+
+  /* 作り直しが失敗したら、古いテンポの音で案を作らない。 */
+  await stallRenders(page, 1000);
+  await failNextRender(page);
+  await setTempo(page, 60);
+  expect(await preview()).toBe("render_failed");
+  await expect(page.getByTestId("log")).toContainText("ドラム 1 の編集に失敗しました");
 });

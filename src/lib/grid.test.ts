@@ -9,6 +9,7 @@ import {
   TIME_SIG_DENS,
   barsLimit,
   barsToHold,
+  clampBpm,
   groupStepsOf,
   isCompound,
   isTimeSig,
@@ -54,7 +55,36 @@ describe("normalizeBpm（#210）", () => {
   });
 });
 
+describe("clampBpm（#234）", () => {
+  it("範囲内はそのまま、範囲外は 40〜240 に丸める（小数はそろえない）", () => {
+    expect(clampBpm(96)).toBe(96);
+    expect(clampBpm(92.505)).toBe(92.505);
+    expect(clampBpm(10)).toBe(BPM_MIN);
+    expect(clampBpm(1000)).toBe(BPM_MAX);
+  });
+
+  it("NaN・無限大は既定の 120 に倒す（NaN を素通ししない）", () => {
+    expect(clampBpm(Number.NaN)).toBe(DEFAULT_BPM);
+    expect(clampBpm(Number.POSITIVE_INFINITY)).toBe(DEFAULT_BPM);
+    expect(clampBpm(Number.NEGATIVE_INFINITY)).toBe(DEFAULT_BPM);
+  });
+
+  it("normalizeBpm は clampBpm を小数第 2 位にそろえたもの", () => {
+    for (const v of [Number.NaN, Number.POSITIVE_INFINITY, -1, 0, 39.999, 40, 92.505, 133.3333, 240, 240.01, 1e9]) {
+      expect(normalizeBpm(v)).toBe(Math.round(clampBpm(v) * 100) / 100);
+    }
+  });
+});
+
 describe("格子の長さ", () => {
+  it("テンポが NaN・無限大でも有限の長さを返す（120BPM として数える）", () => {
+    expect(stepSec(Number.NaN)).toBe(stepSec(120));
+    expect(stepSec(Number.POSITIVE_INFINITY)).toBe(stepSec(120));
+    expect(stepsDuration(Number.NaN, 16)).toBe(2);
+    expect(stepsDuration(Number.NEGATIVE_INFINITY, 16)).toBe(2);
+  });
+
+
   it("120BPM の 16 分は 0.125 秒、1 小節は 2 秒", () => {
     expect(stepSec(120)).toBeCloseTo(0.125, 10);
     expect(stepsDuration(120, 16)).toBeCloseTo(2, 10);

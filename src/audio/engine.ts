@@ -1,6 +1,6 @@
 import { MAX_PITCH_SECONDS } from "../lib/pitch";
 import { prepareGroupPitch, type PitchState } from "./group-pitch";
-import { MixPlans } from "./mix-plans";
+import { MixPlans, mixError } from "./mix-plans";
 import { MAX_COMPARE_SECONDS, playComparison, prepareComparison, prepareMixPair, type PreparedPair, type CompareSide } from "./comparison";
 import { encodeMp3InWorker } from "./mp3";
 import { measureLoudnessInWorker } from "./loudness";
@@ -451,6 +451,15 @@ export class Engine {
   readonly mixPlans = new MixPlans({
     tracks: () => this.tracks,
     selection: () => this.loop,
+    /* 試聴の前にもドラム / 打ち込みの作り直しを待つ（#270）。載れば編集の番号が進むので、
+       待つ前に作った案は `prepare` が stale_revision で断る（古い音で試聴させない）。 */
+    settle: async () => {
+      try {
+        await this.patternsSettled();
+      } catch (err) {
+        mixError("render_failed", err instanceof Error ? err.message : String(err));
+      }
+    },
     render: (candidate, range) => prepareMixPair(this.audio(), this.tracks, candidate, this.masterVol, this.busVol, range),
     listen: (id, pair, side) => this.listenToPlan(id, pair, side),
     stop: id => { if (this.listeningPlan === id) this.cancelComparison(); },
@@ -488,6 +497,11 @@ export class Engine {
   private stretchGen = new Map<string, number>();
   /** 同じトラックのパターン編集とTSを入力順に適用する。 */
   private patternEdits = new WeakMap<Track, Promise<void>>();
+  /**
+   * 最後のパターン編集（作り直しを含む）が失敗したトラック。次に成功すれば外す。
+   * 書き出しの前（`patternsSettled`）に、古いテンポ・拍子の音のまま残っていないかを見る（#270）。
+   */
+  private patternFailed = new WeakSet<Track>();
   private pendingRollChanges = new WeakMap<Track, Array<(roll: RollPattern) => RollPattern>>();
   private pendingDrumChanges = new WeakMap<Track, Array<(pattern: DrumPattern) => DrumPattern>>();
   /**
@@ -2303,7 +2317,9 @@ export class Engine {
     const next = previous.then(async () => {
       onTurn?.();
       if (this.tracks.includes(t)) await edit();
+      this.patternFailed.delete(t);
     }).catch((err: unknown) => {
+      this.patternFailed.add(t);
       if (this.tracks.includes(t)) this.report(`${t.name} の編集に失敗しました（${err instanceof Error ? err.message : String(err)}）`);
     }).finally(() => {
       if (this.patternEdits.get(t) === next) this.patternEdits.delete(t);
@@ -4652,9 +4668,9 @@ export class Engine {
     /* 失敗しても bouncing を必ず戻す。長尺では encodeWav のメモリ確保が
        落ちることが現実にあり、ここで戻さないと書き出しボタンが死んだままになる。 */
     try {
-      const { rendered: output, ms } = await this.renderMix(dur, range);
+      const { rendered: output, ms, dur: rendered } = await this.renderMix(scope);
       const wav = encodeWav(output);
-      const rt = (dur / (ms / 1000)).toFixed(0);
+      const rt = (rendered / (ms / 1000)).toFixed(0);
       const size = (wav.size / 1048576).toFixed(1);
       this.report(
         `レンダー完了: ${output.duration.toFixed(2)}s / ${size}MB / 実時間の約${rt}倍速。保存を試みています …`,
@@ -4664,7 +4680,7 @@ export class Engine {
       await deliverWav(wav, rt, size, (m) => {
         saved = m;
         this.report(m);
-      }, range ? "prism-river-selection.wav" : undefined);
+      }, scope === "selection" ? "prism-river-selection.wav" : undefined);
       /* 測るのは保存の後。書き出しの成否を計測に左右させない（#243）。 */
       await this.appendLoudness(saved, output, "16bit に丸める前のミックス");
     } catch (err) {
@@ -4675,8 +4691,27 @@ export class Engine {
     }
   }
 
-  /** 書き出しは開始時の音を使い、試聴には現在の編集内容と一致する結果だけを残す。 */
-  private async renderMix(dur: number, range: LoopRange | null = null): Promise<{ rendered: AudioBuffer; ms: number }> {
+  /**
+   * ミックスをオフラインで描く、書き出し（WAV / MP3 / webm）とラウドネス計測の唯一の入口。
+   * 「レンダーを試聴」もここで残した結果を鳴らす。Mix API の試聴は `MixPlans.prepare` が
+   * 同じ待ち（`patternsSettled`）を通す。
+   *
+   * 描く前に、ドラム / 打ち込みの作り直しが全部載るのを待つ（`patternsSettled`・#270）。
+   * 全長・選択範囲・編集の番号は待った後に読む: 待っている間にテンポを変え直されても、
+   * 実際に描く時点の状態で書き出す。返す `ms` は描画だけの時間で、待ちは含めない
+   * （テレメトリの倍速が待ちで崩れないように。待った時間は別に添える）。
+   *
+   * 書き出しは描き始めた時点の音を使い、試聴には現在の編集内容と一致する結果だけを残す。
+   */
+  private async renderMix(scope: "mix" | "selection" = "mix"): Promise<{ rendered: AudioBuffer; ms: number; dur: number }> {
+    /* 待ちの文で書き出しの進捗の文を上書きするので、待った後に戻す。 */
+    const shown = this.message;
+    const waited = await this.patternsSettled();
+    if (waited !== null) this.report(shown);
+    const range = scope === "selection" ? this.loop : null;
+    if (scope === "selection" && !range) throw new Error("選択範囲がなくなりました。");
+    const dur = this.total();
+    if (!dur) throw new Error("書き出すトラックがありません。");
     const revision = this.mixRevision;
     const ctx = this.audio();
     const { rendered, ms } = await renderMix(ctx, this.tracks, this.masterVol, this.busVol, dur);
@@ -4690,9 +4725,49 @@ export class Engine {
         output.getChannelData(ch).set(rendered.getChannelData(ch).subarray(start, end));
       }
     }
-    this.telemetry = { ...this.telemetry, offline: `${ms.toFixed(0)} ms`, offlineOk: true };
+    const wait = waited === null ? "" : `（作り直し待ち ${waited.toFixed(0)} ms は別）`;
+    this.telemetry = { ...this.telemetry, offline: `${ms.toFixed(0)} ms${wait}`, offlineOk: true };
     if (revision === this.mixRevision) this.lastRender = output;
-    return { rendered: output, ms };
+    /* `dur` は描いた全長（選択の書き出しでも全体を描いてから切り出す）。倍速はこれで数える。 */
+    return { rendered: output, ms, dur };
+  }
+
+  /**
+   * ドラム / 打ち込みの作り直し（テンポの #214・テンポトラックや位置の #216・拍子の #219・
+   * 格子の編集）が全部載るまで待つ（#270）。オフラインでミックスを描く入口
+   * （`renderMix` と Mix API の試聴）は、描く前に必ずここを通す。
+   *
+   * 待たずに描くと、クリップの位置と全長は新しいテンポのもの（`lengthOf` が先読みする）
+   * なのに中身は古いテンポのパターン、という音が黙って書き出される。
+   *
+   * 待っている間に積まれた作り直し（テンポを変え直した等）も、片付くまで待ち続ける。
+   * どの番も有限の時間で終わる（失敗も `queuePatternEdit` で受け止めて解決する）ので、
+   * 編集が止まれば抜ける。書き出しには取り消しのボタンが無いので、ここも取り消せない。
+   *
+   * 待ったら待った時間（ms）を、何も待たなければ null を返す（待つものが無ければその場で
+   * 解決するので、待ちが無い書き出しの時間は今までと変わらない）。作り直しに失敗して
+   * 古いテンポ・拍子の音のままのトラックがあれば、古い音を書き出さないよう例外で止める。
+   */
+  private async patternsSettled(): Promise<number | null> {
+    const t0 = performance.now();
+    let waited = false;
+    for (;;) {
+      const pending = this.tracks.flatMap((t) => this.patternEdits.get(t) ?? []);
+      if (!pending.length) break;
+      /* 文は待つと決めた時点で 1 回だけ。入口によって await の後に来る（webm は再開を待って
+         から、Mix API は外から呼ばれる）ので report()。 */
+      if (!waited) this.report("ドラム / 打ち込みを作り直しています …");
+      waited = true;
+      // oxlint-disable-next-line no-await-in-loop
+      await Promise.all(pending);
+    }
+    /* 失敗したまま（作り直しの続きを積み直していない）でも、テンポを戻すなどして今の
+       テンポ・拍子に合っていれば、鳴っているのは画面どおりの音なので止めない。 */
+    const stale = this.tracks.find((t) => this.patternFailed.has(t) && !this.patternFresh(t));
+    if (stale) {
+      throw new Error(`${stale.name} を今のテンポ・拍子で作り直せなかったため止めました（古いテンポの音のまま書き出さないため）。`);
+    }
+    return waited ? performance.now() - t0 : null;
   }
 
   /**
@@ -4711,13 +4786,13 @@ export class Engine {
     try {
       const ctx = this.audio();
       if (ctx.state === "suspended") await ctx.resume();
-      const dur = this.total();
-      if (!dur) {
+      if (!this.total()) {
         this.report("書き出すトラックがありません。");
         return;
       }
       this.report("webm 書き出し: まずミックスをレンダーしています …");
-      const { rendered } = await this.renderMix(dur);
+      /* 全長は作り直しを待った後のもの（`renderMix`）。 */
+      const { rendered, dur } = await this.renderMix();
       const blob = await recordToWebm(ctx, rendered, (el, total) =>
         this.report(`webm 書き出し中（実時間）… ${el.toFixed(0)}s / ${total.toFixed(0)}s`),
       );
@@ -4744,13 +4819,12 @@ export class Engine {
    * 実測するのがこの機能の目的**。結果はテレメトリと README に残す。
    */
   async bounceMp3(): Promise<void> {
-    const dur = this.total();
-    if (!dur || this.exporting) return;
+    if (!this.total() || this.exporting) return;
     this.audio();
     this.mp3Busy = true;
     this.say("MP3 書き出し: まずミックスをレンダーしています …");
     try {
-      const { rendered, ms: renderMs } = await this.renderMix(dur);
+      const { rendered, ms: renderMs, dur } = await this.renderMix();
       this.report("MP3 書き出し: WASM（LAME）でエンコード中 …");
       const { bytes, ms: encodeMs } = await encodeMp3InWorker(rendered);
       const blob = new Blob([bytes], { type: "audio/mpeg" });
@@ -4803,7 +4877,7 @@ export class Engine {
     this.loudBusy = true;
     this.say("ラウドネスを測っています …");
     try {
-      const { rendered, ms: renderMs } = await this.renderMix(dur);
+      const { rendered, ms: renderMs } = await this.renderMix();
       const { loudness, ms } = await measureLoudnessInWorker(rendered);
       const rt = (rendered.duration / (ms / 1000)).toFixed(0);
       this.report(
