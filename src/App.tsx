@@ -255,7 +255,7 @@ export default function App() {
         engine.duplicateSelected();
         return;
       }
-      /* Ctrl+Z / Cmd+Z で直前に消したトラックを戻す（#159）。戻すのは削除1件だけで、
+      /* Ctrl+Z / Cmd+Z で直前に消したトラック（#159）かテイク（#188）を戻す。戻すのは削除1件だけで、
          汎用のアンドゥではない。ログに削除の通知と「元に戻す」が出ている間だけ効く。
          Shift 付き（やり直し）は扱わない。文字入力欄の Ctrl+Z は ownsKeys で上に
          素通しになり、ブラウザ標準の取り消しのまま。 */
