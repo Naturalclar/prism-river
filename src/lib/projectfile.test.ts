@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { defaultFxMeta, PROJECT_VERSION, type ProjectMeta } from "./store";
 import { blobSrcNames } from "./store";
 import { buildZip, readZip } from "./zip";
-import { audioEntryName, looseSrcNames, packProject, packRawSave, unpackProject } from "./projectfile";
+import { audioEntryName, looseSrcNames, missingAudio, packProject, packRawSave, unpackProject } from "./projectfile";
 
 const meta: ProjectMeta = {
   version: PROJECT_VERSION,
@@ -158,6 +158,14 @@ describe("packRawSave / looseSrcNames", () => {
     expect(entries.map((e) => e.name)).toEqual(["project.json", "audio/0.wav", "audio/1.bin", "audio/odd%2Fkey.bin"]);
     expect(new TextDecoder().decode(entries[0].data)).toBe(json);
     expect(entries[1].data).toEqual(new Uint8Array([1, 2]));
+  });
+
+  it("メタが求める音声のうち、無い番号を返す", () => {
+    const json = '{"tracks":[{"srcName":"a.wav"},{"srcName":"b.wav","takes":[null,{"srcName":"c.wav"}]}]}';
+    expect(missingAudio(json, [0, 2])).toEqual([1]);
+    expect(missingAudio(json, [0, 1, 2, 7])).toEqual([]);
+    expect(missingAudio(json, [])).toEqual([0, 1, 2]);
+    expect(missingAudio("{oops", [])).toEqual([]);
   });
 
   it("壊れたメタも、そのまま入る", async () => {

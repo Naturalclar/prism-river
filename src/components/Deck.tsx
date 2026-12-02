@@ -1,6 +1,7 @@
 import { useRef, type CSSProperties } from "react";
 import { engine } from "../audio/instance";
 import { BUS_COLOR, BUS_IDS, type Snapshot } from "../audio/engine";
+import type { SaveBlock } from "../lib/store";
 import { BusName } from "./BusName";
 import { Clock } from "./Clock";
 import { DeckMenu } from "./DeckMenu";
@@ -19,10 +20,10 @@ type DeckProps = {
   /** 自動保存（#80）が ON か。 */
   auto: boolean;
   /**
-   * 端末内に保存はあるのに読めなかったときの理由（#273）。null でなければ自動保存は
-   * 止まっていて、書き出す / 捨てるの2つを出す。
+   * 端末内の保存を確かめられなかったとき（#273）。null でなければ自動保存は止まっている。
+   * 保存が使える環境（`nostore` 以外）なら、書き出す / 捨てるの2つを出す。
    */
-  unreadable: string | null;
+  unreadable: SaveBlock | null;
   onSave: () => void;
   onRestore: () => void;
   onDiscard: () => void;
@@ -316,12 +317,12 @@ export function Deck({
             {snap.projectBusy ? "ファイルに書き出し中 …" : "ファイルに書き出す（.prism）"}
           </button>
           {/* 読めなかった保存（#273）があるときだけ出す。中身を直さずにそのまま持ち出す。 */}
-          {unreadable !== null && (
+          {unreadable !== null && unreadable.kind !== "nostore" && (
             <button
               role="menuitem"
               tabIndex={-1}
               disabled={storeBusy}
-              title={`端末内の保存を読めなかった（${unreadable}）。中身を手を加えずに .prism にまとめて書き出す。直ったビルドで開いたり、手で取り出したりできる`}
+              title={`端末内の保存を読めなかった（${unreadable.reason}）。中身を手を加えずに .prism にまとめて書き出す。直ったビルドで開いたり、手で取り出したりできる`}
               onClick={onExportUnreadable}
             >
               読めなかった保存を書き出す（.prism）
@@ -336,7 +337,9 @@ export function Deck({
             data-testid="autosave"
             disabled={unreadable !== null}
             title={
-              unreadable !== null
+              unreadable?.kind === "nostore"
+                ? "この環境では端末内に保存できないので、自動保存を止めている。作業を残すには「ファイルに書き出す（.prism）」"
+                : unreadable !== null
                 ? "端末内の保存を読めなかったので、上書きしないよう自動保存を止めている。読めなかった保存を書き出すか捨てると戻る"
                 : auto
                   ? "編集するたびこの端末のブラウザ内に保存する。リロードしても続きから開く"
@@ -385,7 +388,7 @@ export function Deck({
             </button>
           )}
           {/* 読めなかった保存では「保存データを消す」の代わりに出す。確認つき（#273）。 */}
-          {unreadable !== null && (
+          {unreadable !== null && unreadable.kind !== "nostore" && (
             <button
               role="menuitem"
               tabIndex={-1}

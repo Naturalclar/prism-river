@@ -371,10 +371,47 @@ export function unreadableMetaReason(json: string | null): string {
  * 無いなら自動保存してよいが、読めないものの上に自動保存すると元の音声ごと消える。
  */
 export class UnreadableSaveError extends Error {
-  constructor(message: string) {
+  /** メタも音声も揃っていたのにデコードで失敗した保存（#189）の保存日時。 */
+  readonly decodedAt?: number;
+  constructor(message: string, decodedAt?: number) {
     super(message);
     this.name = "UnreadableSaveError";
+    if (decodedAt !== undefined) this.decodedAt = decodedAt;
   }
+}
+
+/**
+ * 自動保存を止めている理由（#273）。
+ * - `content`: 保存はあるが中身が読めない（メタが壊れている・新しい版・音声の欠け・
+ *   デコード失敗）。書き出す / 捨てるを選べる
+ * - `access`: 保存を読み取る途中で失敗した（一時的なことがある）。再読み込みを勧める
+ * - `nostore`: この環境では IndexedDB そのものが使えない。選べることは無い
+ * `decodedAt` は、メタも音声も揃っていたのにデコードで失敗した保存（#189）の保存日時。
+ * 「捨てる」の前の読み直しで同じ保存か見分けるのに使う。
+ */
+export type SaveBlock = {
+  kind: "content" | "access" | "nostore";
+  reason: string;
+  decodedAt?: number;
+};
+
+/**
+ * この環境では IndexedDB そのものが使えない（#273）。プライベートブラウズなどで
+ * `indexedDB` が無い・開こうとすると InvalidStateError / SecurityError になる場合。
+ * 「保存が読めない」とは分ける——保存があるかどうかも分からず、書き出しも捨てるも
+ * できないので、利用者に出す選択肢が違う。
+ */
+export class StoreUnavailableError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "StoreUnavailableError";
+  }
+}
+
+/* その環境で IndexedDB が使えないことを表す例外か。一時的な失敗（読み取り中の例外、
+   AbortError など）はここに入れない——再読み込みで直ることがあるため。 */
+function unavailable(err: unknown): boolean {
+  return err instanceof DOMException && (err.name === "InvalidStateError" || err.name === "SecurityError");
 }
 
 /* ── ストレージ本体 ───────────────────────────────────────────────────── */
@@ -516,7 +553,14 @@ export function sameBlobs(now: Blob[], saved: Blob[] | null): boolean {
 
 function openDb(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
-    const req = indexedDB.open(DB_NAME, 2);
+    let req: IDBOpenDBRequest;
+    try {
+      if (typeof indexedDB === "undefined") throw new StoreUnavailableError("この環境では IndexedDB が使えません");
+      req = indexedDB.open(DB_NAME, 2);
+    } catch (err) {
+      reject(unavailable(err) ? new StoreUnavailableError(`この環境では IndexedDB が使えません（${(err as Error).name}）`) : err);
+      return;
+    }
     let migrated = false;
     req.addEventListener("upgradeneeded", (event) => {
       if (!req.result.objectStoreNames.contains(DB_STORE)) req.result.createObjectStore(DB_STORE);
@@ -538,7 +582,11 @@ function openDb(): Promise<IDBDatabase> {
       resolve(req.result);
     });
     req.addEventListener("error", () =>
-      reject(req.error ?? new Error("IndexedDB を開けませんでした")),
+      reject(
+        unavailable(req.error)
+          ? new StoreUnavailableError(`この環境では IndexedDB が使えません（${req.error?.name}）`)
+          : (req.error ?? new Error("IndexedDB を開けませんでした")),
+      ),
     );
   });
 }
@@ -608,7 +656,15 @@ export async function saveProject(meta: ProjectMeta, blobs: Blob[]): Promise<voi
 export async function loadProject(onMeta?: (meta: ProjectMeta) => void): Promise<{ meta: ProjectMeta; blobs: Blob[] } | null> {
   return withProject("readonly", async (audio, project) => {
     const record: SavedRecord | undefined = await read(project.get("current"));
-    if (!record) return null;
+    if (!record) {
+      /* 設定が無いのに音声だけ残っている保存（v1 の DB で localStorage のメタだけを
+         失った場合など）も「保存が無い」とは見なさない。見なすと最初の自動保存が
+         `audio.clear()` で音声を消す（#273）。 */
+      if ((await read(audio.count())) > 0) {
+        throw new UnreadableSaveError("保存された設定が見つかりません（音声だけが残っています）");
+      }
+      return null;
+    }
     const meta = decodeMeta(typeof record.json === "string" ? record.json : null);
     if (!meta) throw new UnreadableSaveError(unreadableMetaReason(typeof record.json === "string" ? record.json : null));
     onMeta?.(meta);
@@ -624,8 +680,12 @@ export async function loadProject(onMeta?: (meta: ProjectMeta) => void): Promise
   });
 }
 
-/** 読めなかった保存の中身（#273）。メタは文字列のまま、音声は IndexedDB のキーごと。 */
-export type RawSave = { json: string; audio: { key: IDBValidKey; blob: Blob }[] };
+/**
+ * 読めなかった保存の中身（#273）。メタは文字列のまま（記録が無ければ ""）、音声は
+ * IndexedDB のキーごと。`skipped` は音声のストアにあったのに Blob でなかった値の数
+ * （手で書き換えた保存など。書き出しには入れられないので数だけ伝える）。
+ */
+export type RawSave = { json: string; audio: { key: IDBValidKey; blob: Blob }[]; skipped: number };
 
 /**
  * 端末内の保存を、**検証せずに**そのまま読む（#273）。読めなかった保存を `.prism` に
@@ -639,10 +699,11 @@ export async function loadRawSave(): Promise<RawSave | null> {
       read(audio.getAllKeys()),
       read(audio.getAll()),
     ]);
-    if (record === undefined) return null;
-    const r = record as Partial<SavedRecord> | null;
+    if (record === undefined && keys.length === 0) return null;
+    const r = record as Partial<SavedRecord> | null | undefined;
     let json: string;
-    if (typeof r?.json === "string") json = r.json;
+    if (record === undefined) json = "";
+    else if (typeof r?.json === "string") json = r.json;
     else {
       /* 手で書き換えられて形まで違う記録も、見える形で残す。 */
       try {
@@ -655,7 +716,7 @@ export async function loadRawSave(): Promise<RawSave | null> {
       const blob: unknown = values[i];
       return blob instanceof Blob ? [{ key, blob }] : [];
     });
-    return { json, audio: items };
+    return { json, audio: items, skipped: keys.length - items.length };
   });
 }
 

@@ -118,6 +118,15 @@ export function looseSrcNames(json: string): string[] {
 }
 
 /**
+ * メタが求める音声のうち、IndexedDB に無い番号（#273）。メタから数が拾えなければ空。
+ * 書き出した `.prism` から手で取り出すときに、欠けていると分かるようにログへ出す。
+ */
+export function missingAudio(json: string, keys: IDBValidKey[]): number[] {
+  const have = new Set(keys.filter((k): k is number => typeof k === "number"));
+  return looseSrcNames(json).flatMap((_, i) => (have.has(i) ? [] : [i]));
+}
+
+/**
  * 読めなかった保存を、手を加えずに `.prism` の形へまとめる（#273）。
  * `project.json` は保存されていた文字列そのまま（壊れていても直さない）、音声は
  * IndexedDB のキーを番号にして `audio/<n>.<ext>` に入れる。拡張子はメタから拾えた

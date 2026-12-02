@@ -41,8 +41,38 @@ async function rawSave(page: Page): Promise<RawSave> {
   );
 }
 
-/** 保存を手で置く。`audio` は base64 のバイト列（並びの番号がキー）。 */
-async function plantSave(page: Page, json: string, audio: string[]) {
+/** 記録の有無にかかわらず、設定の文字列と音声を全部読む（音声だけ残った保存を見るため）。 */
+async function rawAll(page: Page): Promise<{ json: unknown; audio: { key: number; size: number; bytes: number[] }[] }> {
+  return page.evaluate(
+    () =>
+      new Promise((resolve, reject) => {
+        const open = indexedDB.open("prism-river");
+        open.addEventListener("error", () => reject(open.error));
+        open.addEventListener("success", () => {
+          const db = open.result;
+          const tx = db.transaction(["project", "audio"]);
+          const rec = tx.objectStore("project").get("current");
+          const keys = tx.objectStore("audio").getAllKeys();
+          const vals = tx.objectStore("audio").getAll();
+          tx.addEventListener("complete", async () => {
+            db.close();
+            const audio = await Promise.all(
+              (vals.result as Blob[]).map(async (b, i) => ({
+                key: keys.result[i] as number,
+                size: b.size,
+                bytes: Array.from(new Uint8Array(await b.arrayBuffer()).slice(0, 64)),
+              })),
+            );
+            resolve({ json: rec.result?.json, audio });
+          });
+          tx.addEventListener("abort", () => reject(tx.error));
+        });
+      }),
+  );
+}
+
+/** 保存を手で置く。`audio` は base64 のバイト列（並びの番号がキー）。`json` が null なら設定の記録を置かない。 */
+async function plantSave(page: Page, json: string | null, audio: string[]) {
   await page.evaluate(
     ({ json: meta, audio: blobs }) =>
       new Promise<void>((resolve, reject) => {
@@ -60,7 +90,8 @@ async function plantSave(page: Page, json: string, audio: string[]) {
           blobs.forEach((b64, i) =>
             tx.objectStore("audio").put(new Blob([Uint8Array.from(atob(b64), (c) => c.charCodeAt(0))]), i),
           );
-          tx.objectStore("project").put({ json: meta, audioId: "planted" }, "current");
+          tx.objectStore("project").clear();
+          if (meta !== null) tx.objectStore("project").put({ json: meta, audioId: "planted" }, "current");
           tx.addEventListener("complete", () => {
             db.close();
             resolve();
@@ -112,6 +143,13 @@ const BROKEN: { name: string; plant: (page: Page) => Promise<string> }[] = [
     },
   },
   {
+    name: "設定が無く音声だけ残っている",
+    plant: async (page) => {
+      await plantSave(page, null, [b64(makeTone("u-orphan.wav", 440, 1))]);
+      return "音声だけが残っています";
+    },
+  },
+  {
     name: "音声がデコードできない（#189 の状況）",
     plant: async (page) => {
       const meta = await validMeta(page, "u-bad.wav");
@@ -124,8 +162,8 @@ const BROKEN: { name: string; plant: (page: Page) => Promise<string> }[] = [
 for (const c of BROKEN) {
   test(`読めない保存（${c.name}）は、トラックを足しても上書きされない`, async ({ page }) => {
     const reason = await c.plant(page);
-    const before = await rawSave(page);
-    expect(before).not.toBeNull();
+    const before = await rawAll(page);
+    expect(before.audio.length + (before.json === undefined ? 0 : 1)).toBeGreaterThan(0);
 
     await page.reload();
     await expect(page.getByTestId("log")).toContainText(reason, { timeout: 15_000 });
@@ -138,18 +176,18 @@ for (const c of BROKEN) {
     /* 1 本足して、自動保存の待ち時間（1.2 秒）を十分に過ぎても元のまま。 */
     await load(page, [makeTone("u-new.wav", 660, 1)]);
     await page.waitForTimeout(2500);
-    expect(await rawSave(page)).toEqual(before);
+    expect(await rawAll(page)).toEqual(before);
 
     /* リロードしても同じ状態で起動する（読めない保存が残っている）。 */
     await page.reload();
     await expect(page.getByTestId("log")).toContainText("自動保存を止めています", { timeout: 15_000 });
-    expect(await rawSave(page)).toEqual(before);
+    expect(await rawAll(page)).toEqual(before);
   });
 }
 
 test("「読めなかった保存を書き出す」で、IndexedDB の中身がそのまま .prism で降りてくる", async ({ page }) => {
   /* JSON としては読めるが、decodeMeta は通らない（トラックの項目が足りない）。 */
-  const json = '{"version":3,"tracks":[{"srcName":"keep.wav"}]}';
+  const json = '{"version":3,"tracks":[{"srcName":"keep.wav"},{"name":"x"},{"srcName":"gone.wav"}]}';
   const wav = makeTone("u-export.wav", 440, 1);
   await plantSave(page, json, [b64(wav), b64(makeGarbage("u-export2.bin", 100))]);
   await page.reload();
@@ -162,6 +200,8 @@ test("「読めなかった保存を書き出す」で、IndexedDB の中身が�
   const path = await d.path();
   if (!path) throw new Error("download path unavailable");
   await expect(page.getByTestId("log")).toContainText("読めなかった保存を書き出しました");
+  /* 設定が求める 3 個目の音声は保存に無い。黙って落とさず、番号を出す。 */
+  await expect(page.getByTestId("log")).toContainText("audio/2");
 
   const entries = readZip(new Uint8Array(readFileSync(path)));
   const meta = entries.find((e) => e.name === "project.json");
@@ -242,7 +282,7 @@ test("読めない保存があるうちは、新規プロジェクトも手動�
 
   /* .prism の読み込みや音声の追加では、読めない保存は置き換わらない。 */
   await load(page, [makeTone("u-np2.wav", 330, 1)]);
-  await expect(page.getByTestId("log")).toContainText("読めなかった保存を守るため");
+  await expect(page.getByTestId("log")).toContainText("端末内の保存を守るため");
 
   /* 手動保存はやめれば書かない。 */
   page.once("dialog", (d) => {
@@ -269,4 +309,132 @@ test("読めない保存があるうちは、新規プロジェクトも手動�
   await expect.poll(async () => (await savedProject(page))?.tracks[0]?.name).toBe("u-np2");
   await openMenu(page, "プロジェクト");
   await expect(page.getByTestId("autosave")).toHaveText("自動保存 ON");
+});
+
+/** `beforeunload` を投げて、ページが離れるのを止めたか（preventDefault）を見る。 */
+async function leaveBlocked(page: Page): Promise<boolean> {
+  return page.evaluate(() => {
+    const e = new Event("beforeunload", { cancelable: true });
+    dispatchEvent(e);
+    return e.defaultPrevented;
+  });
+}
+
+test("止めている間に編集したら、ページを離れる前に止める", async ({ page }) => {
+  await plantSave(page, "not json", [b64(makeTone("u-leave.wav", 440, 1))]);
+  await page.reload();
+  await expect(page.getByTestId("log")).toContainText("自動保存を止めています", { timeout: 15_000 });
+  /* まだ何もしていなければ、失うものが無いので止めない。 */
+  expect(await leaveBlocked(page)).toBe(false);
+
+  await load(page, [makeTone("u-leave2.wav", 330, 1)]);
+  await expect(page.getByTestId("log")).toContainText("今の編集は保存されません");
+  expect(await leaveBlocked(page)).toBe(true);
+
+  /* 本物の離脱でも、ブラウザの確認（beforeunload のダイアログ）が出る。Chrome は
+     ページを操作した後でないと出さないので、先に 1 回押しておく。 */
+  await page.getByTestId("log").click();
+  const dialog = page.waitForEvent("dialog");
+  await page.close({ runBeforeUnload: true });
+  const d = await dialog;
+  expect(d.type()).toBe("beforeunload");
+  await d.dismiss();
+  expect(page.isClosed()).toBe(false);
+
+  /* 捨てて自動保存に戻ったら、もう止めない。 */
+  page.once("dialog", (x) => void x.accept());
+  await menu(page, "プロジェクト", "読めなかった保存を捨てて新しく始める");
+  await expect(page.getByTestId("log")).toContainText("読めなかった保存を捨てました");
+  await load(page, [makeTone("u-leave3.wav", 550, 1)]);
+  expect(await leaveBlocked(page)).toBe(false);
+});
+
+test("一時的に開けなかっただけの保存は、「捨てる」を押しても消さずに開く", async ({ page }) => {
+  await load(page, [makeTone("u-flaky.wav", 440, 1)]);
+  await expect.poll(async () => savedProject(page), { timeout: 15_000 }).not.toBeNull();
+  /* 次の読み込みで、IndexedDB を開くのを 1 回だけ失敗させる。 */
+  await page.addInitScript(() => {
+    if (sessionStorage.getItem("flaky")) return;
+    const open = IDBFactory.prototype.open;
+    IDBFactory.prototype.open = function (...args: Parameters<IDBFactory["open"]>) {
+      if (!sessionStorage.getItem("flaky")) {
+        sessionStorage.setItem("flaky", "done");
+        throw new Error("transient");
+      }
+      return open.apply(this, args);
+    };
+  });
+  await page.reload();
+  await expect(page.getByTestId("log")).toContainText("transient", { timeout: 15_000 });
+  await expect(page.getByTestId("log")).toContainText("再読み込み");
+  await expect(page.getByTestId("track-head")).toHaveCount(0);
+
+  /* 確認は出ない（今のトラックは 0 本で、何も捨てない）。 */
+  const dialogs: string[] = [];
+  page.on("dialog", (d) => {
+    dialogs.push(d.message());
+    void d.dismiss();
+  });
+  await menu(page, "プロジェクト", "読めなかった保存を捨てて新しく始める");
+  await expect(page.getByTestId("log")).toContainText("捨てずに開きました", { timeout: 15_000 });
+  await expect(page.getByTestId("track-head")).toHaveText([/u-flaky/]);
+  expect((await savedProject(page))?.tracks[0]?.name).toBe("u-flaky");
+  await openMenu(page, "プロジェクト");
+  await expect(page.getByTestId("autosave")).toHaveText("自動保存 ON");
+  expect(dialogs).toEqual([]);
+});
+
+test("別のタブが読める保存を書いた後の「捨てる」は、その保存を消さずに開く", async ({ page, context }) => {
+  await plantSave(page, "not json", [b64(makeTone("u-tab.wav", 440, 1))]);
+  await page.reload();
+  await expect(page.getByTestId("log")).toContainText("自動保存を止めています", { timeout: 15_000 });
+
+  /* 別のタブで、読めない保存を捨ててから新しく作る。 */
+  const other = await context.newPage();
+  try {
+    await other.goto("/");
+    await expect(other.getByTestId("log")).toContainText("自動保存を止めています", { timeout: 15_000 });
+    other.once("dialog", (d) => void d.accept());
+    await menu(other, "プロジェクト", "読めなかった保存を捨てて新しく始める");
+    await expect(other.getByTestId("log")).toContainText("読めなかった保存を捨てました");
+    await load(other, [makeTone("u-tab-a.wav", 330, 1), makeTone("u-tab-b.wav", 550, 1)]);
+    await expect.poll(async () => (await savedProject(other))?.tracks.length, { timeout: 15_000 }).toBe(2);
+  } finally {
+    await other.close();
+  }
+
+  /* こちらのタブは読めない状態のまま。今のトラックがあるので、置き換える確認が出る。 */
+  await load(page, [makeTone("u-tab-mine.wav", 660, 1)]);
+  page.once("dialog", (d) => {
+    expect(d.message()).toContain("今は読めます");
+    void d.dismiss();
+  });
+  await menu(page, "プロジェクト", "読めなかった保存を捨てて新しく始める");
+  await expect(page.getByTestId("log")).toContainText("開くのをやめました");
+  expect((await savedProject(page))?.tracks).toHaveLength(2);
+
+  page.once("dialog", (d) => void d.accept());
+  await menu(page, "プロジェクト", "読めなかった保存を捨てて新しく始める");
+  await expect(page.getByTestId("log")).toContainText("捨てずに開きました", { timeout: 15_000 });
+  await expect(page.getByTestId("track-head")).toHaveText([/u-tab-a/, /u-tab-b/]);
+  expect((await savedProject(page))?.tracks).toHaveLength(2);
+});
+
+test("IndexedDB そのものが使えない環境では、読めない保存とは言わず、自動保存を止めるだけ", async ({ page }) => {
+  await page.addInitScript(() => {
+    IDBFactory.prototype.open = () => {
+      throw new DOMException("private mode", "InvalidStateError");
+    };
+  });
+  await page.reload();
+  await expect(page.getByTestId("log")).toContainText("この環境では端末内に保存できません", { timeout: 15_000 });
+  await expect(page.getByTestId("log")).not.toContainText("読めなかった保存");
+  const list = await openMenu(page, "プロジェクト");
+  await expect(page.getByTestId("autosave")).toHaveText(/停止中/);
+  await expect(list.getByRole("menuitem", { name: /読めなかった保存/ })).toHaveCount(0);
+  await closeMenu(page);
+
+  await load(page, [makeTone("u-private.wav", 440, 1)]);
+  await expect(page.getByTestId("log")).toContainText("保存できないため");
+  expect(await leaveBlocked(page)).toBe(true);
 });
