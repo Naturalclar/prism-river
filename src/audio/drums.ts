@@ -125,10 +125,12 @@ export type DrumRenderResult = { buf: AudioBuffer; ms: number; hits: number };
 /** パターンを鳴らして AudioBuffer にする。長さはパターンの全長ちょうど。 */
 export async function renderDrums(
   pattern: DrumPattern,
+  /** プロジェクトのテンポ（#214）。パターンは自分のテンポを持たない。 */
+  bpm: number,
   sampleRate: number,
 ): Promise<DrumRenderResult> {
   /* 全長をパターンちょうどにしておくと、2本並べたときに拍が合う。 */
-  return renderDrumHits(expandPattern(pattern), patternDuration(pattern), sampleRate);
+  return renderDrumHits(expandPattern(pattern, bpm), patternDuration(pattern, bpm), sampleRate);
 }
 
 /**

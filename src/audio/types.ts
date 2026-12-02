@@ -96,6 +96,12 @@ export type Track = TakeHost<Take> & {
   drums: DrumPattern | null;
   /** ピアノロールで打ち込んだノート（#55）。同じく生成トラックの正本。 */
   roll: RollPattern | null;
+  /**
+   * 今の `rawBuf` をレンダーしたときのプロジェクトのテンポ（#214）。ドラム / 打ち込み
+   * 以外は null。パターンは自分のテンポを持たないので、「この音がどのテンポで
+   * 作られたか」はここでしか分からない。プロジェクトのテンポと違えば作り直す。
+   */
+  patternBpm: number | null;
   /** タイムストレッチ / ピッチシフトの設定（#25）。null は等倍。テイク間で共通。 */
   stretch: StretchParams | null;
   gain: GainNode;

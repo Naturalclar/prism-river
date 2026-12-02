@@ -63,6 +63,35 @@ export async function closeMenu(page: Page) {
   await expect(page.getByRole("menu")).toHaveCount(0);
 }
 
+/** プロジェクトのテンポ（#210）を Deck の欄から変える。数字を打って Enter で確定。 */
+export async function setTempo(page: Page, bpm: number) {
+  await page.getByTestId("bpm").click();
+  await page.keyboard.press("ControlOrMeta+A");
+  await page.keyboard.type(String(bpm));
+  await page.keyboard.press("Enter");
+  await expect(page.getByTestId("bpm")).toHaveValue(String(bpm));
+}
+
+/**
+ * オフラインレンダー（ドラム / 打ち込み / 書き出し）を、以後 `ms` だけ遅らせる。
+ * 「レンダーを待っている間に別の操作が入る」場面を、機械の速さに頼らずに作るため。
+ * 0 を渡すと元の速さに戻る。
+ */
+export async function stallRenders(page: Page, ms: number) {
+  await page.evaluate((delay) => {
+    const w = window as Window & { renderDelay?: number };
+    if (w.renderDelay === undefined) {
+      const start = OfflineAudioContext.prototype.startRendering;
+      OfflineAudioContext.prototype.startRendering = async function (this: OfflineAudioContext) {
+        const wait = w.renderDelay ?? 0;
+        if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
+        return start.call(this);
+      };
+    }
+    w.renderDelay = delay;
+  }, ms);
+}
+
 /* range 入力は fill が効かないので、ネイティブの setter で値を入れて input を飛ばす。 */
 export async function setRange(page: Page, selector: string, value: number) {
   await page.locator(selector).evaluate((el, v) => {
