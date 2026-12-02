@@ -27,6 +27,10 @@ describe("beatSec", () => {
     expect(beatSec(0)).toBe(60 / 40);
     expect(beatSec(1000)).toBe(0.25);
   });
+
+  it("NaN のテンポは 120 として数え、NaN 秒の間隔にしない（#234）", () => {
+    expect(beatSec(Number.NaN)).toBe(0.5);
+  });
 });
 
 describe("clicksIn", () => {
