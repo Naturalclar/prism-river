@@ -93,3 +93,81 @@ for (const scheme of ["dark", "light"] as const) {
     });
   }
 }
+
+/* #236: トラック名はボタンで、キーボードだけでもトラックを選べる。Tab で名前に止まり、
+   Enter で選択を切り替える（aria-pressed とヘッダの選択表示）。選んだトラックは Delete で
+   消え、「元に戻す」（#159）で戻る。Space は名前の上でも再生のまま（#151 / #168）。 */
+test("トラック名に Tab で止まり、Enter で選択を切り替え、Delete で消せる（Space は再生）", async ({ page }) => {
+  await load(page, [makeTone("kbA.wav", 440, 8), makeTone("kbB.wav", 330, 8)]);
+  const heads = page.getByTestId("track-head");
+  const nameA = page.getByRole("button", { name: "kbA", exact: true });
+  const nameB = page.getByRole("button", { name: "kbB", exact: true });
+  await expect(nameA).toHaveAttribute("aria-pressed", "false");
+
+  /* ヘッダ列の開閉ボタンの次の Tab で 1 本目の名前、1 本目のパンの次の Tab で 2 本目の名前に止まる。 */
+  await page.getByTestId("rack-fold").focus();
+  await page.keyboard.press("Tab");
+  await expect(nameA).toBeFocused();
+  await page.getByRole("slider", { name: "kbA のパン", exact: true }).focus();
+  await page.keyboard.press("Tab");
+  await expect(nameB).toBeFocused();
+
+  /* Enter で選ぶ → もう一度 Enter で外れる。 */
+  await page.keyboard.press("Enter");
+  await expect(nameB).toHaveAttribute("aria-pressed", "true");
+  await expect(heads.nth(1)).toHaveClass(/selected/);
+  await expect(heads.nth(0)).not.toHaveClass(/selected/);
+  await page.keyboard.press("Enter");
+  await expect(nameB).toHaveAttribute("aria-pressed", "false");
+  await expect(heads.nth(1)).not.toHaveClass(/selected/);
+
+  /* Space は名前の上でも再生／一時停止で、選択は動かさない。 */
+  const play = page.getByRole("button", { name: "再生", exact: true });
+  const pause = page.getByRole("button", { name: "一時停止", exact: true });
+  await page.keyboard.press("Space");
+  await expect(pause).toBeVisible();
+  await expect(nameB).toHaveAttribute("aria-pressed", "false");
+  await page.keyboard.press("Space");
+  await expect(play).toBeVisible();
+  await expect(nameB).toHaveAttribute("aria-pressed", "false");
+  await expect(nameB).toBeFocused();
+
+  /* 選んで Delete → そのトラックだけ消え、「元に戻す」で同じ位置に戻る。 */
+  await page.keyboard.press("Enter");
+  await expect(nameB).toHaveAttribute("aria-pressed", "true");
+  await page.keyboard.press("Delete");
+  await expect(heads).toHaveCount(1);
+  await expect(heads.first()).toContainText("kbA");
+  await page.getByRole("button", { name: "kbB の削除を元に戻す" }).click();
+  await expect(heads).toHaveCount(2);
+  await expect(heads.nth(1)).toContainText("kbB");
+
+  /* 名前の上の右クリックでも、そのトラックのメニューが出る（App.tsx の closest("[data-track-id]")）。 */
+  await nameA.click({ button: "right" });
+  await expect(page.getByTestId("ctxmenu")).toBeVisible();
+  await expect(nameA).toHaveAttribute("aria-pressed", "true");
+  await page.getByRole("menuitem", { name: "削除" }).click();
+  await expect(heads).toHaveCount(1);
+  await expect(heads.first()).toContainText("kbB");
+});
+
+/* #236: 名前をボタンにしても、見た目は枠のない名前のまま・長い名前は省略して全文は title。 */
+test("トラック名のボタンは枠が無く、長い名前は 1 行で省略され全文が title に出る", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const long = "a_very_long_track_name_that_never_fits_in_the_header";
+  await load(page, [makeTone(`${long}.wav`, 440, 1)]);
+  const name = page.getByRole("button", { name: long, exact: true });
+  await expect(name).toHaveAttribute("title", long);
+  const m = await name.evaluate((el) => {
+    const cs = getComputedStyle(el);
+    const r = el.getBoundingClientRect();
+    return {
+      truncated: el.scrollWidth > el.clientWidth,
+      height: r.height,
+      border: cs.borderTopWidth,
+      bg: cs.backgroundColor,
+      textAlign: cs.textAlign,
+    };
+  });
+  expect(m).toMatchObject({ truncated: true, height: 14, border: "0px", bg: "rgba(0, 0, 0, 0)", textAlign: "left" });
+});

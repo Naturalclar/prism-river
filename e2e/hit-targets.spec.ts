@@ -146,6 +146,8 @@ for (const width of [1440, 390]) {
     expectAtLeast(await measureHits(page.getByTestId("loop-clear")), 24);
     /* Deck のテンポ（#210）。LCD の高さは変えず、欄だけ上下にはみ出させて 24px を取っている。 */
     expectAtLeast(await measureHits(page.getByTestId("bpm")), 24);
+    /* タップテンポ（#217）。見た目は 16px の高さで、判定だけ上下に広げている。 */
+    expectAtLeast(await measureHits(page.getByTestId("tap")), 24);
     /* 時計の位置の数字＝小節 / 時間の切り替え（#211）。桁の少ない小節表示でも幅は同じ。 */
     expectAtLeast(await measureHits(page.getByTestId("clock-pos")), 24);
     await page.getByTestId("clock-pos").click();
@@ -165,8 +167,11 @@ for (const width of [1440, 390]) {
       // oxlint-disable-next-line no-await-in-loop
       await expect.poll(() => page.locator(".rack-list").evaluate((el) => el.scrollTop)).toBe(top);
       const head = page.getByTestId("track-head").nth(i);
+      /* 名前のボタン（#236）は除く。名前行は 14px で 24px の判定は取れない（行の高さを変えると
+         110px に収まらない）が、マウスではヘッダの空いた所を押しても同じく選べる（WCAG 2.5.8 の
+         「同じ機能の別の部品」の例外）。名前のボタンはキーボードで選ぶための入口。 */
       // oxlint-disable-next-line no-await-in-loop
-      buttons.push(...(await measureHits(head.locator("button"))));
+      buttons.push(...(await measureHits(head.locator("button:not(.head-name)"))));
       // oxlint-disable-next-line no-await-in-loop
       sliders.push(...(await measureHits(head.locator('input[type="range"]'))));
     }
