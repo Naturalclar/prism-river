@@ -382,3 +382,95 @@ export async function savedSourceText(page: Page, index: number): Promise<string
     });
   }), index);
 }
+
+/**
+ * タブを裏に回せるようにする（#237）。ページを読み直す前に呼ぶ（`addInitScript`）。
+ *
+ * 裏のタブでは rAF が来ない——**裏に回る前に頼んであった分も**、前面に戻るまで来ない。
+ * rAF を包んで、裏のあいだに来た呼び出しは（頼んだのが前でも後でも）預かり、前面に
+ * 戻ったときにまとめて流す。裏に回る前に頼んだ rAF がそのまま来てしまうと、本物では
+ * 起きない「rAF からタイマーへの引き継ぎ」で動いてしまい、裏へ回った瞬間の処理
+ * （`visibilitychange`）を確かめられない。タイマーは間引かない（Chrome は音を鳴らして
+ * いるタブのタイマーを間引かない）。
+ */
+export async function fakeVisibility(page: Page) {
+  await page.addInitScript(() => {
+    let hidden = false;
+    const raf = window.requestAnimationFrame.bind(window);
+    const caf = window.cancelAnimationFrame.bind(window);
+    let nextId = 1;
+    const live = new Map<number, { real: number; cb: FrameRequestCallback }>();
+    const held: number[] = [];
+    const fire = (id: number) => (time: number) => {
+      const e = live.get(id);
+      if (!e) return;
+      if (hidden) {
+        held.push(id);
+        return;
+      }
+      live.delete(id);
+      e.cb(time);
+    };
+    window.requestAnimationFrame = (cb) => {
+      const id = nextId++;
+      live.set(id, { real: raf(fire(id)), cb });
+      return id;
+    };
+    window.cancelAnimationFrame = (id) => {
+      const e = live.get(id);
+      if (e) caf(e.real);
+      live.delete(id);
+    };
+    const setHidden = (h: boolean) => {
+      hidden = h;
+      if (h) {
+        Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "hidden" });
+        Object.defineProperty(document, "hidden", { configurable: true, get: () => true });
+      } else {
+        /* 差し替えはインスタンスに載せたので、消せば Document の本物が見える。 */
+        Reflect.deleteProperty(document, "visibilityState");
+        Reflect.deleteProperty(document, "hidden");
+      }
+      document.dispatchEvent(new Event("visibilitychange"));
+      /* 戻ったら、預かっていた rAF を流す（取り消された分は `live` から消えている）。 */
+      if (!h) for (const id of held.splice(0)) {
+        const e = live.get(id);
+        if (e) e.real = raf(fire(id));
+      }
+    };
+    Object.assign(window, { setTabHidden: setHidden });
+  });
+  await page.reload();
+}
+
+const setTabHidden = (page: Page, hidden: boolean) =>
+  page.evaluate((h) => {
+    const set = (window as Window & { setTabHidden?: (h: boolean) => void }).setTabHidden;
+    if (!set) throw new Error("fakeVisibility(page) を先に呼ぶ");
+    set(h);
+  }, hidden);
+
+/** タブを裏に回したことにする（`fakeVisibility` を先に呼んでおく）。 */
+export const hideTab = (page: Page) => setTabHidden(page, true);
+
+/** `hideTab` を戻す（前面に戻ってきた）。 */
+export const showTab = (page: Page) => setTabHidden(page, false);
+
+/**
+ * 実時間のコンテキストで張られた `AudioBufferSourceNode.start(when, offset)` を記録する。
+ * 読むのは `sourceStarts(page)`。
+ */
+export async function tapSourceStarts(page: Page) {
+  await page.evaluate(() => {
+    const starts: { when: number; offset: number }[] = [];
+    Object.assign(window, { sourceStarts: starts });
+    const start = AudioBufferSourceNode.prototype.start;
+    AudioBufferSourceNode.prototype.start = function (when = 0, offset = 0, ...rest) {
+      if (this.context instanceof AudioContext && !this.loop) starts.push({ when, offset });
+      return start.call(this, when, offset, ...rest);
+    };
+  });
+}
+
+export const sourceStarts = (page: Page): Promise<{ when: number; offset: number }[]> =>
+  page.evaluate(() => (window as Window & { sourceStarts?: { when: number; offset: number }[] }).sourceStarts ?? []);

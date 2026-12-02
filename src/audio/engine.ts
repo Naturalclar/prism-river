@@ -318,6 +318,11 @@ function fitBuffer(k: Take, buf: AudioBuffer, rescale: boolean): void {
  */
 const DEFAULT_MASTER_VOL = 0.9;
 const DEFAULT_PX_PER_SEC = 70;
+/* 裏のタブで `tick()` を回す間隔の上限と下限（ms・#237）。上限は終わりが遠いときの見回り
+   （位置が変わるのはシーク・編集ぐらいで、その経路は自分で組み直す）。下限は、オーディオ
+   時計が進まない（コンテキストが止まっている）ときに空回りしないため。 */
+const BG_TICK_MS = 250;
+const BG_TICK_MIN_MS = 10;
 
 export class Engine {
   private ctx: AudioContext | null = null;
@@ -406,6 +411,8 @@ export class Engine {
   private seekAt = 0;
   private startedAt = 0;
   private raf = 0;
+  /** 裏のタブで `tick()` を回すタイマー（#237）。`raf` と同時には持たない（`nextTick`）。 */
+  private tickTimer: ReturnType<typeof setTimeout> | null = null;
   private decodeTotal = 0;
   private nextHue = 0;
   private masterVol = DEFAULT_MASTER_VOL;
@@ -449,6 +456,11 @@ export class Engine {
   private metroVol = metronomeVol();
   private metro = new Metronome(() => this.clickClock(), this.metroVol);
   private metroQueued = false;
+
+  constructor() {
+    /* 裏へ回った・戻ったら、`tick()` の回し方（rAF / タイマー）を切り替える（#237）。 */
+    if (typeof document !== "undefined") document.addEventListener("visibilitychange", this.onVisibility);
+  }
   /** ルーラーと時計を小節・拍で出すか、分・秒で出すか（#211）。2 つで共通の 1 つの設定。 */
   private timeDisplay: TimeDisplay = DEFAULT_TIME_DISPLAY;
   /**
@@ -4765,7 +4777,7 @@ export class Engine {
     }
     if (this.playing && !quiet) this.seekAt = Math.min(this.total(), this.now());
     this.playing = false;
-    cancelAnimationFrame(this.raf);
+    this.cancelTick();
     this.emit();
     if (!quiet) this.emitFrame();
   }
@@ -4931,7 +4943,47 @@ export class Engine {
       );
       return;
     }
-    this.raf = requestAnimationFrame(this.tick);
+    /* 裏のタブでは、終わり（折り返し）に着く時刻に合わせて起こす。間引かれていなければ
+       その時刻ちょうどに来る。 */
+    this.nextTick(Math.min(BG_TICK_MS, Math.max(BG_TICK_MIN_MS, (end - t) * 1000)));
+  };
+
+  /*
+   * `tick()` の回し方（#237）。折り返しと曲の終わりの判定は `tick()` にあるので、これが
+   * 止まるとループが折り返さず、曲が終わっても「再生中」のまま残る。rAF は裏のタブでは
+   * 止まるので、見えていないあいだはタイマーで回す。
+   *
+   * 遅れ: Chrome は音が聞こえているタブのタイマーを間引かないので、ふつうは遅れない。
+   * 間引かれると遅れる——1 秒に 1 回の間引きで最大約 1 秒、さらに裏に 5 分以上いて
+   * 30 秒以上音が出ていない（無音の区間をループしている・マスターが 0・全トラック
+   * ミュート。無音の再生は「音が出ている」に数えられない）と、連鎖したタイマーは
+   * 1 分に 1 回まで間引かれ、最大約 1 分遅れる（Chrome 88 の intensive throttling）。
+   * その間、伴奏のソースは区間の終わりを越えて鳴り続けるが、メトロノームは区間の
+   * 終わり（`clickClock()` の end）で止まる——揃って遅れるわけではない。周の区切り
+   * （`markRecPass`）は折り返した時点なので、テイクは聴いていた伴奏どおりに区切られる。
+   * 本当の直し方は、折り返しを前もってオーディオ時計で予約する形（メトロノームと同じ
+   * 先読み・#324）。再生の組み方を作り直すことになるので、ここではそこまでやらない。
+   *
+   * 予約は常に 1 つだけ持つ（両方を同時に持つと、戻ってきた瞬間に 2 回折り返す）。
+   */
+
+  /** 次の `tick()` を 1 つだけ予約する。`wait` はタイマーで回すときの待ち（ms）。 */
+  private nextTick(wait = BG_TICK_MS): void {
+    this.cancelTick();
+    if (typeof document !== "undefined" && document.hidden) this.tickTimer = setTimeout(this.tick, wait);
+    else this.raf = requestAnimationFrame(this.tick);
+  }
+
+  private cancelTick(): void {
+    cancelAnimationFrame(this.raf);
+    if (this.tickTimer !== null) clearTimeout(this.tickTimer);
+    this.tickTimer = null;
+  }
+
+  /* 裏へ回ったときは、止まる rAF を待たずにその場で回し直す。戻ったときも同じで、
+     裏にいたあいだの遅れ（間引かれたタイマーの待ち）をその場で取り返す。 */
+  private onVisibility = (): void => {
+    if (this.playing) this.tick();
   };
 
   /* ── メーター（#242） ──────────────────────────────────────────────── */

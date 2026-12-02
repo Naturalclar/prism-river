@@ -1,7 +1,7 @@
 import { encodeWavBytes } from "../src/lib/wav";
 import { readFileSync } from "node:fs";
 import type { Page } from "@playwright/test";
-import { captureSpeakers, capturedSamples, closeMenu, expect, load, makeTone, menu, openMenu, savedProject, setRange, test } from "./helpers";
+import { captureSpeakers, capturedSamples, closeMenu, expect, fakeVisibility, hideTab, load, makeTone, menu, openMenu, savedProject, setRange, showTab, sourceStarts, tapSourceStarts, test } from "./helpers";
 
 /** ループする範囲の指定（#88）。ルーラーの横ドラッグで区間を決める。 */
 
@@ -253,4 +253,50 @@ test("ループの設定・解除とバスだけの変更も自動保存され�
   await page.reload();
   await expect(page.getByTestId("bus-strings")).toHaveAttribute("aria-pressed", "true");
   await expect(page.getByTestId("loop-zone")).toHaveCount(0);
+});
+
+/* #237: 折り返しと曲の終わりの判定は `tick()` にあり、rAF で回していたので、タブを裏に
+   回すと（rAF が止まると）折り返さず、曲が終わっても「再生中」のまま残った。 */
+test("タブが裏にあっても、ループは区間の終わりで折り返す。戻ってきても二重に折り返さない", async ({ page }) => {
+  test.setTimeout(60_000);
+  await fakeVisibility(page);
+  await load(page, [makeTone("hidden-loop.wav", 440, 6)]);
+  await dragRuler(page, 1, 3);
+  await tapSourceStarts(page);
+  await page.getByRole("button", { name: "再生", exact: true }).click();
+  await expect.poll(async () => (await sourceStarts(page)).length).toBe(1);
+  await hideTab(page);
+
+  /* 0 秒から 3 秒で折り返し、あとは 2 秒おき。裏のまま 3 周ぶん始まるのを待つ。 */
+  await expect.poll(async () => (await sourceStarts(page)).length, { timeout: 15_000 }).toBeGreaterThanOrEqual(4);
+  await showTab(page);
+  /* 前面に戻ってからも、もう 1 周ぶんは同じ間隔で回る。 */
+  await expect.poll(async () => (await sourceStarts(page)).length, { timeout: 10_000 }).toBeGreaterThanOrEqual(5);
+  await page.getByRole("button", { name: "一時停止", exact: true }).click();
+
+  const starts = await sourceStarts(page);
+  expect(starts[0].offset).toBeCloseTo(0, 2);
+  for (const s of starts.slice(1)) expect(s.offset).toBeCloseTo(1, 2);
+  /* 折り返しは区間の終わりに着いた時刻ちょうど。そこから鳴らし直しの予約（60ms）ぶん
+     空くので、間隔は 3.06 秒・2.06 秒。遅れ（判定の遅れ）は 0.1 秒まで許す。間隔が
+     半分以下になっていれば、戻ってきたときに二重に折り返している。 */
+  const gaps = starts.slice(1).map((s, i) => s.when - starts[i].when);
+  expect(gaps[0]).toBeGreaterThan(3.05);
+  expect(gaps[0]).toBeLessThan(3.16);
+  for (const g of gaps.slice(1)) {
+    expect(g).toBeGreaterThan(2.05);
+    expect(g).toBeLessThan(2.16);
+  }
+});
+
+test("タブが裏にあっても、曲の終わりで再生が止まる", async ({ page }) => {
+  await fakeVisibility(page);
+  await load(page, [makeTone("hidden-end.wav", 440, 2)]);
+  await page.getByRole("button", { name: "再生", exact: true }).click();
+  await expect(page.getByRole("button", { name: "一時停止", exact: true })).toBeVisible();
+  await hideTab(page);
+  await expect(page.getByRole("button", { name: "再生", exact: true })).toBeVisible({ timeout: 5000 });
+  await expect(page.getByTestId("log")).toContainText("再生を終了しました。");
+  /* 位置は頭へ戻っている（前面での終わり方と同じ）。 */
+  await expect(page.getByTestId("clock-pos")).toHaveText("00:00.00");
 });
