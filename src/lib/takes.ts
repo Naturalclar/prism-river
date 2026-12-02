@@ -70,19 +70,32 @@ export function takeAfterDrop(index: number): number {
 /**
  * `index` のテイクを消す。最後の1つは消せない（音の無いトラックは作らない——
  * それはトラックの削除）。使っているテイクを消したら、直前のテイク（先頭を
- * 消したなら次）に切り替える。消せたら true。
+ * 消したなら次）に切り替える。消したテイクを返す（消せなければ null）——
+ * 呼び出し側が取っておけば `insertTake()` で戻せる（#188）。
  */
 export function dropTake<T extends object>(
   host: TakeHost<T>,
   index: number,
   keys: readonly (keyof T)[],
-): boolean {
-  if (host.takes.length <= 1 || !Number.isInteger(index)) return false;
-  if (index < 0 || index >= host.takes.length) return false;
+): T | null {
+  if (host.takes.length <= 1 || !Number.isInteger(index)) return null;
+  if (index < 0 || index >= host.takes.length) return null;
   if (index === host.takeIndex) swapTake(host, takeAfterDrop(index), keys);
-  host.takes.splice(index, 1);
+  const [dropped] = host.takes.splice(index, 1);
   if (host.takeIndex > index) host.takeIndex--;
-  return true;
+  return dropped ?? null;
+}
+
+/**
+ * 退避した状態のテイクを `index` 番目へ差し込む（消したテイクを戻す・#188）。
+ * 使っているテイクは変えない。`index` が末尾より先なら末尾に足す。
+ * 何件か戻すときは、元の番号の小さい順に呼ぶと元の並びになる。
+ */
+export function insertTake<T extends object>(host: TakeHost<T>, index: number, take: T): number {
+  const at = Math.max(0, Math.min(Math.trunc(index), host.takes.length));
+  host.takes.splice(at, 0, take);
+  if (host.takeIndex >= at) host.takeIndex++;
+  return at;
 }
 
 /**
@@ -93,9 +106,15 @@ export function eachTake<T extends object>(host: TakeHost<T>): T[] {
   return host.takes.map((t) => t ?? host);
 }
 
-/** 使っているテイクだけを残して、他を全部消す。消した数を返す。 */
-export function keepOnlyActive<T extends object>(host: TakeHost<T>): number {
-  const dropped = host.takes.length - 1;
+/**
+ * 使っているテイクだけを残して、他を全部消す。消したテイクを、元の番号と
+ * 一緒に番号の小さい順で返す（`insertTake()` で戻せる・#188）。
+ */
+export function keepOnlyActive<T extends object>(host: TakeHost<T>): { take: T; index: number }[] {
+  const dropped: { take: T; index: number }[] = [];
+  host.takes.forEach((take, index) => {
+    if (take) dropped.push({ take, index });
+  });
   host.takes = [null];
   host.takeIndex = 0;
   return dropped;

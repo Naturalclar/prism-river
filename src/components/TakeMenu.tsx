@@ -7,25 +7,16 @@ import type { TrackView } from "../audio/engine";
  * テイクの一覧（#165）。選ぶと切り替わり、× で個別に消せる。クリップの
  * テイク表示から開くメニューと、右クリックメニューの両方がこれを出す。
  *
- * 削除は元に戻せない（録った音そのものが消える）ので、確認を挟む。トラックの
- * 削除に取り消しが入ったら（#159）、こちらも同じ仕組みに寄せる。
+ * 削除に確認は挟まない（#188）。消した直後はログに「元に戻す」が出て、
+ * Ctrl+Z / Cmd+Z でも戻せる——トラックの削除と同じ仕組み（#159）。確認は
+ * 毎回出ると操作の流れを止めるうえ、慣れると読まずに押すので守りにならない。
  */
 export function TakeList({ t, onDone }: { t: TrackView; onDone: () => void }) {
   const remove = (i: number) => {
-    const active = i === t.takeIndex ? "（いま使っているテイクです）" : "";
-    if (!window.confirm(`${t.name} のテイク ${i + 1} を削除します${active}。元には戻せません。続けますか？`)) return;
     void engine.removeTake(t.id, i);
     onDone();
   };
   const removeOthers = () => {
-    const n = t.takeCount - 1;
-    if (
-      !window.confirm(
-        `${t.name} のテイク ${t.takeIndex + 1} だけを残して、他の ${n} つを削除します。元には戻せません。続けますか？`,
-      )
-    ) {
-      return;
-    }
     engine.removeOtherTakes(t.id);
     onDone();
   };

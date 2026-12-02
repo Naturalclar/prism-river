@@ -114,60 +114,156 @@ test("選択中のトラックは , と . でテイクを前後に送れる（�
   await expect(badge(page)).toHaveText(/テイク 1 \/ 3/);
 });
 
+/* 削除に確認は出さない（#188）。消した直後はログの「元に戻す」と Ctrl+Z で戻せる。 */
+const undoButton = (page: Page) => page.getByRole("button", { name: /の削除を元に戻す$/ });
+const undo = (page: Page) => page.keyboard.press(process.platform === "darwin" ? "Meta+z" : "Control+z");
+/** 確認ダイアログが出たら落とす（出さない、がこのissueの仕様）。 */
+const noDialogs = (page: Page) =>
+  page.on("dialog", (d) => {
+    void d.dismiss();
+    throw new Error(`確認ダイアログが出た: ${d.message()}`);
+  });
+
 test("テイクを削除すると番号が詰まり、リロード後も消えたまま", async ({ page }) => {
+  noDialogs(page);
   await open(page, "ui-delete.prism");
   await badge(page).click();
-  /* 確認を断れば何も消えない。 */
-  page.once("dialog", (d) => void d.dismiss());
-  await page.getByTestId("take-del-1").click();
-  await expect(badge(page)).toHaveText(/テイク 2 \/ 3/);
-
-  page.once("dialog", (d) => {
-    expect(d.message()).toContain("テイク 1 を削除します");
-    void d.accept();
-  });
   await page.getByTestId("take-del-1").click();
   await expect(page.getByTestId("take-menu")).toHaveCount(0);
   /* 使っていたのは2つ目。手前が消えたので番号は1つ詰まるが、鳴る音は同じ。 */
   await expect(badge(page)).toHaveText(/テイク 1 \/ 2/);
+  await expect(page.getByTestId("log")).toContainText("録音 1 のテイク 1 を削除しました。");
   expect(await clipWidth(page)).toBe(210);
   await expect.poll(() => savedTakes(page)).toEqual([null, "take3.wav"]);
 
   await page.reload();
   await expect(page.getByTestId("log")).toContainText("前回の続きから開きました", { timeout: 15_000 });
   await expect(badge(page)).toHaveText(/テイク 1 \/ 2/);
+  /* リロードをまたいでは戻せない（取っておくのはメモリの中だけ）。 */
+  await expect(undoButton(page)).toHaveCount(0);
   const hz = await exportHz(page);
   expect(hz).toBeGreaterThan(540);
   expect(hz).toBeLessThan(560);
 });
 
-test("使っているテイクを削除すると、直前のテイクに切り替わる", async ({ page }) => {
+test("使っていないテイクを消して「元に戻す」と、同じ番号に戻り、保存にも戻る", async ({ page }) => {
+  noDialogs(page);
+  await open(page, "ui-undo.prism");
+  await badge(page).click();
+  await page.getByTestId("take-del-1").click();
+  await expect(badge(page)).toHaveText(/テイク 1 \/ 2/);
+  /* 自動保存が、消えた状態を書き終えるまで待つ（戻したあとの保存と区別する）。 */
+  await expect.poll(() => savedTakes(page)).toEqual([null, "take3.wav"]);
+
+  await expect(page.getByRole("button", { name: "録音 1 のテイク 1 の削除を元に戻す" })).toBeVisible();
+  await undoButton(page).click();
+  await expect(page.getByTestId("log")).toContainText("録音 1 のテイク 1 を元に戻しました。");
+  await expect(undoButton(page)).toHaveCount(0);
+  await expect(badge(page)).toHaveText(/テイク 2 \/ 3/);
+  expect(await clipWidth(page)).toBe(210);
+  await expect.poll(() => savedTakes(page)).toEqual(["take1.wav", null, "take3.wav"]);
+
+  /* 戻したテイクは、元の長さ（2秒）・元の音（330Hz）のまま使える。 */
+  await badge(page).click();
+  await expect(page.getByTestId("take-pick-1")).toContainText("2.0s");
+  await page.getByTestId("take-pick-1").click();
+  expect(await clipWidth(page)).toBe(140);
+  const hz = await exportHz(page);
+  expect(hz).toBeGreaterThan(320);
+  expect(hz).toBeLessThan(340);
+});
+
+test("使っているテイクを消すと直前のテイクに切り替わり、Ctrl+Z でまた使う状態に戻る", async ({ page }) => {
+  noDialogs(page);
   await open(page, "ui-delete-active.prism");
   await badge(page).click();
-  page.once("dialog", (d) => {
-    expect(d.message()).toContain("いま使っているテイクです");
-    void d.accept();
-  });
   await page.getByTestId("take-del-2").click();
   await expect(badge(page)).toHaveText(/テイク 1 \/ 2/);
   expect(await clipWidth(page)).toBe(140);
   await expect.poll(() => savedTakes(page)).toEqual([null, "take3.wav"]);
   expect((await savedProject(page))?.tracks[0].srcName).toBe("take1.wav");
+
+  await undo(page);
+  await expect(page.getByTestId("log")).toContainText("録音 1 のテイク 2 を元に戻しました。");
+  await expect(badge(page)).toHaveText(/テイク 2 \/ 3/);
+  expect(await clipWidth(page)).toBe(210);
+  await expect.poll(() => savedTakes(page)).toEqual(["take1.wav", null, "take3.wav"]);
+  expect((await savedProject(page))?.tracks[0].srcName).toBe("take2.wav");
+  const hz = await exportHz(page);
+  expect(hz).toBeGreaterThan(540);
+  expect(hz).toBeLessThan(560);
+  /* 2回目の Ctrl+Z は何もしない（戻すのは削除1件だけ）。 */
+  await undo(page);
+  await expect(badge(page)).toHaveText(/テイク 2 \/ 3/);
 });
 
-test("「使っているテイク以外をすべて削除」で1つになると、テイク番号の表示が消える", async ({ page }) => {
+test("再生中に使っているテイクを消して戻しても、止まらずに音が出続ける", async ({ page }) => {
+  noDialogs(page);
+  await open(page, "ui-undo-live.prism");
+  await page.getByRole("button", { name: "再生", exact: true }).click();
+  await badge(page).click();
+  await page.getByTestId("take-del-2").click();
+  await expect(badge(page)).toHaveText(/テイク 1 \/ 2/);
+  await undoButton(page).click();
+  await expect(badge(page)).toHaveText(/テイク 2 \/ 3/);
+  await expect(page.getByRole("button", { name: "一時停止", exact: true })).toBeVisible();
+  expect(await peakMeter(page, 400)).toBeGreaterThan(1);
+});
+
+test("「使っているテイク以外をすべて削除」で表示が消え、「元に戻す」でまとめて元の並びに戻る", async ({ page }) => {
+  noDialogs(page);
   await open(page, "ui-keep.prism");
   await badge(page).click();
-  page.once("dialog", (d) => {
-    expect(d.message()).toContain("テイク 2 だけを残して、他の 2 つを削除します");
-    void d.accept();
-  });
   await page.getByTestId("take-del-others").click();
   await expect(badge(page)).toHaveCount(0);
   await expect(page.getByTestId("take-menu")).toHaveCount(0);
+  await expect(page.getByTestId("log")).toContainText("録音 1 の使っていないテイク 2 つ を削除しました。");
   expect(await clipWidth(page)).toBe(210);
   await expect.poll(async () => (await savedProject(page))?.tracks[0].srcName).toBe("take2.wav");
   await expect.poll(() => savedTakes(page)).toBeNull();
+
+  await undoButton(page).click();
+  await expect(badge(page)).toHaveText(/テイク 2 \/ 3/);
+  expect(await clipWidth(page)).toBe(210);
+  await expect.poll(() => savedTakes(page)).toEqual(["take1.wav", null, "take3.wav"]);
+
+  /* 戻した状態が保存されている: リロードしても3つある。 */
+  await page.reload();
+  await expect(page.getByTestId("log")).toContainText("前回の続きから開きました", { timeout: 15_000 });
+  await expect(badge(page)).toHaveText(/テイク 2 \/ 3/);
+});
+
+/* トラックの削除と同じ規則（#177）: 次の操作をしたら、前の削除はもう戻せない。 */
+test("消したあとに別の操作をすると、「元に戻す」は終わる", async ({ page }) => {
+  noDialogs(page);
+  await open(page, "ui-undo-ends.prism");
+  await badge(page).click();
+  await page.getByTestId("take-del-1").click();
+  await expect(undoButton(page)).toBeVisible();
+
+  /* テイクを切り替える（＝ユーザーの操作）。 */
+  await badge(page).click();
+  await page.getByTestId("take-pick-2").click();
+  await expect(badge(page)).toHaveText(/テイク 2 \/ 2/);
+  await expect(undoButton(page)).toHaveCount(0);
+  await undo(page);
+  await expect(badge(page)).toHaveText(/テイク 2 \/ 2/);
+});
+
+/* 取っておくのは直前の1件。テイクを消したあとにトラックを消すと、戻るのはトラック。 */
+test("テイクを消したあとにトラックを消すと、「元に戻す」はトラックのほうを戻す", async ({ page }) => {
+  noDialogs(page);
+  await open(page, "ui-undo-replace.prism");
+  await badge(page).click();
+  await page.getByTestId("take-del-1").click();
+  await expect(badge(page)).toHaveText(/テイク 1 \/ 2/);
+  await page.getByTestId("track-head").nth(1).click({ button: "right", position: { x: 6, y: 6 } });
+  await page.getByTestId("ctxmenu").getByRole("menuitem", { name: "削除", exact: true }).click();
+  await expect(page.getByTestId("track-head")).toHaveCount(1);
+  await expect(page.getByRole("button", { name: "backing の削除を元に戻す" })).toBeVisible();
+  await undoButton(page).click();
+  await expect(page.getByTestId("track-head")).toHaveCount(2);
+  await expect(badge(page)).toHaveText(/テイク 1 \/ 2/);
 });
 
 test("右クリックメニューからもテイクを切り替えられる", async ({ page }) => {
