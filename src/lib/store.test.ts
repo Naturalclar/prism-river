@@ -17,6 +17,7 @@ import {
   setMetronomeOn,
   setMetronomeVol,
   takeBlobRanges,
+  unreadableMetaReason,
   type ProjectMeta,
   type TakeMeta,
   type TrackMeta,
@@ -481,5 +482,20 @@ describe("メトロノームの設定（#213）", () => {
     expect(metronomeVol()).toBe(DEFAULT_METRONOME_VOL);
     expect(() => setMetronomeOn(true)).not.toThrow();
     expect(() => setMetronomeVol(0.5)).not.toThrow();
+  });
+});
+
+/* #273: 読めない保存の理由は、版が新しいのか壊れているのかを分けて伝える。 */
+describe("unreadableMetaReason", () => {
+  it("新しい版なら版を言う", () => {
+    expect(unreadableMetaReason(JSON.stringify({ version: PROJECT_VERSION + 1 }))).toContain(
+      `新しい版（v${PROJECT_VERSION + 1}）`,
+    );
+  });
+
+  it("それ以外は壊れていると言う", () => {
+    for (const json of [null, "", "{oops", "null", "[]", JSON.stringify({ version: PROJECT_VERSION }), '{"version":"9"}']) {
+      expect(unreadableMetaReason(json)).toContain("壊れています");
+    }
   });
 });
