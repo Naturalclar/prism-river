@@ -1,4 +1,5 @@
 import type { TimeDisplay } from "../lib/bars";
+import { cloneFxChain } from "../lib/fx";
 import type { LoopRange } from "../lib/loop";
 import { rescaleSeconds } from "../lib/stretch";
 import { PROJECT_VERSION, type BusNames, type BusVols, type ProjectMeta, type TakeMeta } from "../lib/store";
@@ -76,7 +77,7 @@ export function projectMetaOf(
       trimEnd: sec(t, t.trimEnd),
       fadeIn: sec(t, t.fadeIn),
       fadeOut: sec(t, t.fadeOut),
-      fx: { room: t.fx.room, eq: { ...t.fx.eq }, comp: { ...t.fx.comp } },
+      fx: { room: t.fx.room, chain: cloneFxChain(t.fx.chain) },
       color: t.color,
       bus: t.bus,
       ...(t.midiChannel === null ? {} : { midiChannel: t.midiChannel }),

@@ -1,5 +1,5 @@
 import { BUS_IDS, type BusId, type BusVols } from "../lib/store";
-import { buildFxChain, connectRoom, ROOM_SECONDS, scheduleFades } from "./graph";
+import { connectRoom, insertFxChain, ROOM_SECONDS, scheduleFades } from "./graph";
 import type { Downloads, Track } from "./types";
 
 /** webm 書き出しのコンテナ。MediaRecorder の対応はブラウザ依存なので使用前に確認する。 */
@@ -59,17 +59,15 @@ export async function renderMix(
     } else {
       s.connect(g);
     }
-    /* エフェクトはプレーンなデータからオフライン側のノードを組み直す。
-       素通し（EQ 全バンド 0dB・コンプ OFF）のときは挟まない。 */
+    /* エフェクトはプレーンなデータからオフライン側のノードを組み直す。組み方は
+       リアルタイムと同じ関数（#260）。素通しの要素（EQ 全バンド 0dB・コンプ OFF）は
+       挟まれず、A/B 比較の「FX なし」側は空の配列を渡して直結にする。
+       #241 でフェーダーを FX の後ろへ移すときは、入力（g）・出力（p）に加えて、すぐ下の
+       Room の戻し先（p）も音量ノードへ移す。入力・出力だけ差し替えると Room が
+       フェーダーを通らなくなる（リアルタイム側は `Engine.wireFx` / `syncRoom`）。 */
     const bypass = preview?.bypass === t.id;
-    const chain = bypass ? null : buildFxChain(off, t.fx);
-    if (chain) {
-      g.connect(chain.input);
-      chain.output.connect(p);
-    } else {
-      g.connect(p);
-    }
-    if (!bypass && t.fx.room > 0) connectRoom(off, chain?.output ?? g, p, t.fx.room);
+    const wire = insertFxChain(off, g, p, bypass ? [] : t.fx.chain);
+    if (!bypass && t.fx.room > 0) connectRoom(off, wire.tail, p, t.fx.room);
     p.connect(t.bus ? busG[t.bus] : mg);
     s.start(Math.max(0, clipAt), t.trimStart + skip, eff - skip);
   }

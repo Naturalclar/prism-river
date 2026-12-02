@@ -1,8 +1,9 @@
-import type { CSSProperties } from "react";
+import type { CSSProperties, ReactNode } from "react";
 import { MAX_COMPARE_SECONDS } from "../audio/comparison";
 import { PitchPanel } from "./PitchPanel";
 import { engine } from "../audio/instance";
-import type { Snapshot } from "../audio/engine";
+import type { FxTarget, Snapshot } from "../audio/engine";
+import { findFx, FX_RANGES, type FxItem } from "../lib/fx";
 
 const BANDS = [
   ["low", "LOW"],
@@ -13,21 +14,22 @@ const BANDS = [
 const COMP: readonly {
   key: "threshold" | "ratio" | "attack" | "release";
   label: string;
-  min: number;
-  max: number;
   step: number;
   show: (v: number) => string;
 }[] = [
-  { key: "threshold", label: "THR", min: -60, max: 0, step: 1, show: (v) => `${v} dB` },
-  { key: "ratio", label: "RATIO", min: 1, max: 20, step: 0.5, show: (v) => `${v}:1` },
-  { key: "attack", label: "ATK", min: 0.001, max: 0.1, step: 0.001, show: (v) => `${Math.round(v * 1000)} ms` },
-  { key: "release", label: "REL", min: 0.05, max: 1, step: 0.01, show: (v) => `${Math.round(v * 1000)} ms` },
+  { key: "threshold", label: "THR", step: 1, show: (v) => `${v} dB` },
+  { key: "ratio", label: "RATIO", step: 0.5, show: (v) => `${v}:1` },
+  { key: "attack", label: "ATK", step: 0.001, show: (v) => `${Math.round(v * 1000)} ms` },
+  { key: "release", label: "REL", step: 0.01, show: (v) => `${Math.round(v * 1000)} ms` },
 ];
 
 /**
  * ヘッダの FX ボタンで開くトラックエフェクトのパネル。開いている間は
  * 選択トラックに追従する（#79）。パラメータは常設ノードに直結しているので、
  * 再生中でも即座に効く。
+ *
+ * ここはトラック用の外枠（見出し・A/B 比較・音程・Room）。EQ とコンプの段は
+ * `FxChainEditor` が「どの FX の配列を編集するか」を引数で受けて描く（#260）。
  */
 export function FxPanel({ snap }: { snap: Snapshot }) {
   const t = snap.tracks.find((x) => x.id === snap.fxId);
@@ -66,69 +68,101 @@ export function FxPanel({ snap }: { snap: Snapshot }) {
 
       <PitchPanel key={`${t.id}:${snap.loop?.start}:${snap.loop?.end}`} id={t.id} available={!!snap.loop} />
 
+      <FxChainEditor name={t.name} chain={t.fx.chain} target={{ kind: "track", id: t.id }}>
+        <label className="head-pot">
+          <span>Room</span>
+          <input type="range" min={0} max={1} step={0.01} value={t.fx.room}
+            aria-label={`${t.name} のルームリバーブ`} data-testid="fx-room"
+            onChange={(e) => engine.setRoom(t.id, e.currentTarget.valueAsNumber)} />
+          <em>{Math.round(t.fx.room * 100)}%</em>
+        </label>
+      </FxChainEditor>
+    </div>
+  );
+}
+
+/**
+ * FX の配列 1 本ぶんの編集欄（EQ の段とコンプの段）。対象（`target`）と配列
+ * （`chain`）を引数で受けるので、トラック以外（バス #244・マスター #245）の
+ * パネルからもそのまま使える。`name` は aria-label に入れる持ち主の名前。
+ * `children` は EQ の列の末尾に置く（トラックの Room。配列の外の枝なので外から渡す）。
+ *
+ * 並べ替え・追加の UI（#248 / #249）が入るまでは、種類ごとに最初の 1 つを
+ * 決まった場所に描く。そのため、保存としては読めても画面から触れない配列がある:
+ * 空の配列は段が 1 つも出ず（足す手段も無い）、同じ種類が 2 つあると 2 つ目は
+ * 鳴っているのに出ない。アプリ自身はどちらも書かない（手で書いた保存だけ）ので、
+ * 配列をそのまま並べて描く形にするのは #248 / #249 で。
+ * 種類を足したときは、ここに段を足す（型では止まらない。`lib/fx.ts` の冒頭の一覧）。
+ */
+export function FxChainEditor({ name, chain, target, children }: {
+  name: string;
+  chain: readonly FxItem[];
+  target: FxTarget;
+  children?: ReactNode;
+}) {
+  const eq = findFx(chain, "eq3");
+  const comp = findFx(chain, "comp");
+  return (
+    <>
       {/* EQ と Room／コンプの2列（#152）。ドックで横幅が取れるときは2列に並べて
           パネルを低く保つ（スライダーの行を当たり判定どおり 24px にしても伸びすぎない）。
           狭いときは .fx-cols が1列に戻る（styles.css のコンテナクエリ）。 */}
       <div className="fx-cols">
         <div className="fx-col">
-          {BANDS.map(([band, label]) => (
+          {eq && BANDS.map(([band, label]) => (
             <div className="head-pot" key={band}>
               <span>{label}</span>
               <input
                 type="range"
-                min={-12}
-                max={12}
+                min={FX_RANGES.eq3[band][0]}
+                max={FX_RANGES.eq3[band][1]}
                 step={0.5}
-                value={t.fx.eq[band]}
+                value={eq.params[band]}
                 data-testid={`fx-${band}`}
-                aria-label={`${t.name} の EQ ${label}`}
-                onChange={(e) => engine.setEq(t.id, band, e.currentTarget.valueAsNumber)}
+                aria-label={`${name} の EQ ${label}`}
+                onChange={(e) => engine.setFxParam(target, eq.id, band, e.currentTarget.valueAsNumber)}
               />
-              <em>{t.fx.eq[band]} dB</em>
+              <em>{eq.params[band]} dB</em>
             </div>
           ))}
 
-          <label className="head-pot">
-            <span>Room</span>
-            <input type="range" min={0} max={1} step={0.01} value={t.fx.room}
-              aria-label={`${t.name} のルームリバーブ`} data-testid="fx-room"
-              onChange={(e) => engine.setRoom(t.id, e.currentTarget.valueAsNumber)} />
-            <em>{Math.round(t.fx.room * 100)}%</em>
-          </label>
+          {children}
         </div>
-        <div className="fx-col">
-          <div className="fx-top">
-            <button
-              className="tog"
-              aria-pressed={t.fx.comp.on}
-              data-testid="fx-comp"
-              aria-label={`${t.name} のコンプ`}
-              onClick={() => engine.toggleComp(t.id)}
-            >
-              C
-            </button>
-            <span>Compressor</span>
+        {comp && (
+          <div className="fx-col">
+            <div className="fx-top">
+              <button
+                className="tog"
+                aria-pressed={comp.on}
+                data-testid="fx-comp"
+                aria-label={`${name} のコンプ`}
+                onClick={() => engine.toggleFx(target, comp.id)}
+              >
+                C
+              </button>
+              <span>Compressor</span>
+            </div>
+
+            {COMP.map((c) => (
+              <div className="head-pot" key={c.key}>
+                <span>{c.label}</span>
+                <input
+                  type="range"
+                  min={FX_RANGES.comp[c.key][0]}
+                  max={FX_RANGES.comp[c.key][1]}
+                  step={c.step}
+                  value={comp.params[c.key]}
+                  disabled={!comp.on}
+                  data-testid={`fx-${c.key}`}
+                  aria-label={`${name} のコンプ ${c.label}`}
+                  onChange={(e) => engine.setFxParam(target, comp.id, c.key, e.currentTarget.valueAsNumber)}
+                />
+                <em>{c.show(comp.params[c.key])}</em>
+              </div>
+            ))}
           </div>
-
-          {COMP.map((c) => (
-            <div className="head-pot" key={c.key}>
-              <span>{c.label}</span>
-              <input
-                type="range"
-                min={c.min}
-                max={c.max}
-                step={c.step}
-                value={t.fx.comp[c.key]}
-                disabled={!t.fx.comp.on}
-                data-testid={`fx-${c.key}`}
-                aria-label={`${t.name} のコンプ ${c.label}`}
-                onChange={(e) => engine.setComp(t.id, c.key, e.currentTarget.valueAsNumber)}
-              />
-              <em>{c.show(t.fx.comp[c.key])}</em>
-            </div>
-          ))}
-        </div>
+        )}
       </div>
-    </div>
+    </>
   );
 }

@@ -83,7 +83,8 @@ import { clamp } from "../lib/time";
 import { MIN_CLIP, trimEndTo, trimStartTo } from "../lib/trim";
 import { encodeWav } from "../lib/wav";
 import { deliverBlob, deliverWav, recordToWebm, renderMix, webmSupported } from "./bounce";
-import { EQ_HIGH_HZ, EQ_LOW_HZ, EQ_MID_HZ, connectRoom, makeBiquad, rms, scheduleFades } from "./graph";
+import { connectRoom, insertFxChain, rms, scheduleFades } from "./graph";
+import { cloneFxChain, normalizeFxChain, type FxItem } from "../lib/fx";
 import { renderDrums } from "./drums";
 import { renderMidi } from "./midi";
 import { slicePhrase, stretchInWorker } from "./stretch";
@@ -95,6 +96,7 @@ import {
   defaultFx,
   HUE,
   TAKE_KEYS,
+  type FxTarget,
   type Snapshot,
   type Take,
   type Telemetry,
@@ -104,7 +106,7 @@ import {
 /* 型と定数は types.ts が正本。コンポーネントは従来どおりここから import できる。 */
 export { BUS_COLOR, CLIP_PAD, HUE, LANE_H } from "./types";
 export { BUS_IDS, BUS_NAME_MAX, limitBusName, type BusId } from "../lib/store";
-export type { Snapshot, Take, Telemetry, Track, TrackFx, TrackView } from "./types";
+export type { FxTarget, Snapshot, Take, Telemetry, Track, TrackFx, TrackView } from "./types";
 
 /* 拡張子は入口の粗い篩。実際に読めるかは decodeAudioData（ブラウザ依存）が決める。
    opus / oga / webm / weba も通す — 自前の webm 書き出しを読み戻せるように（#22）。 */
@@ -460,7 +462,7 @@ export class Engine {
         fadeIn: t.fadeIn,
         fadeOut: t.fadeOut,
         bus: t.bus,
-        fx: { room: t.fx.room, eq: { ...t.fx.eq }, comp: { ...t.fx.comp } },
+        fx: { room: t.fx.room, chain: cloneFxChain(t.fx.chain) },
         dimmed: t.mute || (solo && !t.solo),
         selected: t.id === this.selectedId,
         stretch: t.stretch ? { ...t.stretch } : null,
@@ -815,16 +817,12 @@ export class Engine {
     const ctx = this.audio();
     const gain = ctx.createGain();
     const pan = ctx.createStereoPanner();
-    /* エフェクトは常設で gain → EQ3段 → pan に挟む（ゲイン 0dB の棚/ピークは
-       素通しなので、未使用でも音は変わらない）。コンプはトグル時に配線する。 */
-    const fxLow = makeBiquad(ctx, "lowshelf", EQ_LOW_HZ, 0);
-    const fxMid = makeBiquad(ctx, "peaking", EQ_MID_HZ, 0);
-    const fxHigh = makeBiquad(ctx, "highshelf", EQ_HIGH_HZ, 0);
-    const fxComp = ctx.createDynamicsCompressor();
-    gain.connect(fxLow);
-    fxLow.connect(fxMid);
-    fxMid.connect(fxHigh);
-    fxHigh.connect(pan);
+    /* エフェクトは gain と pan の間に、配列（fx.chain）の並びで挟む（#260）。
+       ON の要素は素通しの設定でも常設（ゲイン 0dB の棚/ピークは素通しなので、
+       未使用でも音は変わらない）。OFF の要素（既定ではコンプ）は線ごと外れている。 */
+    const fx = defaultFx();
+    const fxUnits: Track["fxUnits"] = new Map();
+    const fxWire = insertFxChain(ctx, gain, pan, fx.chain, { units: fxUnits, keepFlat: true });
     if (this.master) pan.connect(this.master);
     const t: Track = {
       id: `t${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`,
@@ -853,11 +851,9 @@ export class Engine {
       fadeOut: 0,
       fade: null,
       bus: null,
-      fx: defaultFx(),
-      fxLow,
-      fxMid,
-      fxHigh,
-      fxComp,
+      fx,
+      fxUnits,
+      fxWire,
       roomSend: null,
       color: HUE[this.nextHue++ % HUE.length],
       decodeMs: ms,
@@ -938,7 +934,7 @@ export class Engine {
        ピークを、もう片方が自分のものとして読まないように）。 */
     t.takes = src.takes.map((k) => (k ? { ...k, peaks: null } : null));
     t.takeIndex = src.takeIndex;
-    /* fx は applyFx でデータと常設ノードの両方へ（コンプの配線込み）。 */
+    /* fx は applyFx でデータとノードの両方へ（配線込み）。 */
     this.applyFx(t, src.fx);
     t.bus = src.bus;
     this.routeTrack(t);
@@ -1002,17 +998,9 @@ export class Engine {
     const t = s.track;
     /* 起こらないはずだが、同じ id が居るなら二重に並べない。 */
     if (this.find(t.id)) return false;
-    /* detach で外した常設ノードを push() / toggleComp() と同じ形に繋ぎ直す。
-       ノードのパラメータ（EQ・コンプの値）はノード側に残っている。 */
-    t.gain.connect(t.fxLow);
-    t.fxLow.connect(t.fxMid);
-    t.fxMid.connect(t.fxHigh);
-    if (t.fx.comp.on) {
-      t.fxHigh.connect(t.fxComp);
-      t.fxComp.connect(t.pan);
-    } else {
-      t.fxHigh.connect(t.pan);
-    }
+    /* detach で外した配線を push() と同じ形に繋ぎ直す。
+       ノード（EQ・コンプ）は fxUnits に残っているので、それを使い回す。 */
+    this.wireFx(t);
     this.routeTrack(t);
     /* 消している間に返ってきたストレッチの結果は捨てられている。まだ計算中の
        ものが戻したあとに返っても被せないよう、世代を進めておく。 */
@@ -1046,11 +1034,9 @@ export class Engine {
     this.stopSrc(t);
     this.clearRoom(t);
     try {
+      t.fxWire?.disconnect();
+      t.fxWire = null;
       t.gain.disconnect();
-      t.fxLow.disconnect();
-      t.fxMid.disconnect();
-      t.fxHigh.disconnect();
-      t.fxComp.disconnect();
       t.pan.disconnect();
     } catch {
       /* 既に切れているだけなので無視してよい */
@@ -2992,7 +2978,9 @@ export class Engine {
     } else if (t.roomSend) {
       t.roomSend.gain.value = t.fx.room;
     } else {
-      t.roomSend = connectRoom(this.audio(), t.fx.comp.on ? t.fxComp : t.fxHigh, t.pan, t.fx.room);
+      /* 取り出し口は FX の配列の末尾、戻し先は pan。#241 で配列の出力を音量ノードに
+         変えるときは、戻し先も同じノードに揃える（`wireFx` の申し送りを参照）。 */
+      t.roomSend = connectRoom(this.audio(), t.fxWire?.tail ?? t.gain, t.pan, t.fx.room);
     }
   }
 
@@ -3002,65 +2990,74 @@ export class Engine {
     this.writeMixValues([{ track: t, room: clamp(amount, 0, 1) }]);
   }
 
-  /** EQ のバンドゲイン（dB）。常設ノードなので再生中でも即座に効く。 */
-  setEq(id: string, band: "low" | "mid" | "high", dB: number): void {
-    const t = this.find(id);
-    if (!t) return;
-    t.fx.eq[band] = dB;
-    const node = band === "low" ? t.fxLow : band === "mid" ? t.fxMid : t.fxHigh;
-    node.gain.value = dB;
+  /**
+   * gain と pan の間に fx.chain を張る（張ってあれば張り直す）。組み方は
+   * 書き出しと同じ `insertFxChain`。
+   *
+   * #241（フェーダーを FX の後ろへ: `source → fade → FX の配列 → 音量 → pan`）への
+   * 申し送り。ここと `bounce.ts` の入力・出力ノードを差し替えるだけでは足りない:
+   * - **FX の入力にする常設ノードが要る。** 今の入力は常設の `t.gain`（音量）だが、
+   *   その前にあるのは再生のたびに作られるノード（`t.src` / `t.fade`）だけ。配列の
+   *   入口になる常設ノードを 1 つ足し、再生ごとのノードはそこへ繋ぐ
+   * - **Room の戻し先も移す。** `syncRoom` は配列の末尾から取って `t.pan` へ戻している。
+   *   出力を音量ノードに変えたら、Room の戻し先も音量ノードにしないと、Room だけが
+   *   フェーダーを通らなくなる（`bounce.ts` も同じ）
+   * - ミュート / ソロは `t.gain` を 0 にして実現している（`balance`）。`syncRoom` の
+   *   「音量 0 なら Room を外す」もそれに依っている
+   */
+  private wireFx(t: Track): void {
+    t.fxWire?.disconnect();
+    t.fxWire = insertFxChain(this.audio(), t.gain, t.pan, t.fx.chain, { units: t.fxUnits, keepFlat: true });
+  }
+
+  /** 配列の形が変わった（ON / OFF・追加・削除・並べ替え）ときの繋ぎ直し。 */
+  private rewireFx(t: Track): void {
+    /* Room は配列の末尾から取っているので、末尾が変わる前に外して張り直す。 */
+    this.clearRoom(t);
+    this.wireFx(t);
+    if (this.playing) this.syncRoom(t);
+  }
+
+  /**
+   * 編集対象（`FxTarget`）から、その FX の配列・ノード・繋ぎ直しを引く。
+   * setter はここを通すので、対象の種類が増えても setter は増えない。
+   */
+  private fxHost(target: FxTarget): { chain: FxItem[]; units: Track["fxUnits"]; rewire(): void } | null {
+    const t = this.find(target.id);
+    return t ? { chain: t.fx.chain, units: t.fxUnits, rewire: () => this.rewireFx(t) } : null;
+  }
+
+  /**
+   * エフェクトのパラメータを 1 つ動かす。ノードの値を直に書くだけで繋ぎ直さない
+   * ので、再生中でも途切れずに即座に効く。
+   */
+  setFxParam(target: FxTarget, fxId: string, key: string, v: number): void {
+    const host = this.fxHost(target);
+    const item = host?.chain.find((x) => x.id === fxId);
+    if (!host || !item || !Object.hasOwn(item.params, key)) return;
+    (item.params as Record<string, number>)[key] = v;
+    host.units.get(fxId)?.set(item);
     this.touched();
   }
 
-  setComp(id: string, key: "threshold" | "ratio" | "attack" | "release", v: number): void {
-    const t = this.find(id);
-    if (!t) return;
-    t.fx.comp[key] = v;
-    t.fxComp[key].value = v;
+  /** エフェクトの ON/OFF。素通しを保証するため、OFF は配線ごと外す。 */
+  toggleFx(target: FxTarget, fxId: string): void {
+    const host = this.fxHost(target);
+    const item = host?.chain.find((x) => x.id === fxId);
+    if (!host || !item) return;
+    item.on = !item.on;
+    host.rewire();
     this.touched();
   }
 
   /**
-   * 復元した fx を今の実装の範囲にクランプして、データと常設ノードの両方へ
+   * 復元した fx を今の実装の範囲にクランプして、データとノードの両方へ
    * 反映する。データを代入するだけではノードに乗らないので必ずここを通す。
    */
   private applyFx(t: Track, fx: FxMeta): void {
     t.fx.room = clamp(fx.room ?? 0, 0, 1);
-    t.fx.eq.low = clamp(fx.eq.low, -12, 12);
-    t.fx.eq.mid = clamp(fx.eq.mid, -12, 12);
-    t.fx.eq.high = clamp(fx.eq.high, -12, 12);
-    t.fxLow.gain.value = t.fx.eq.low;
-    t.fxMid.gain.value = t.fx.eq.mid;
-    t.fxHigh.gain.value = t.fx.eq.high;
-    t.fx.comp.threshold = clamp(fx.comp.threshold, -60, 0);
-    t.fx.comp.ratio = clamp(fx.comp.ratio, 1, 20);
-    t.fx.comp.attack = clamp(fx.comp.attack, 0.001, 0.1);
-    t.fx.comp.release = clamp(fx.comp.release, 0.05, 1);
-    /* 直後の push() ではコンプは未配線（OFF）なので、ON ならトグルで配線する。 */
-    if (fx.comp.on !== t.fx.comp.on) this.toggleComp(t.id);
-  }
-
-  /** コンプの ON/OFF。素通しを保証するため、OFF は配線ごと外す。 */
-  toggleComp(id: string): void {
-    const t = this.find(id);
-    if (!t) return;
-    this.clearRoom(t);
-    t.fx.comp.on = !t.fx.comp.on;
-    t.fxHigh.disconnect();
-    t.fxComp.disconnect();
-    if (t.fx.comp.on) {
-      const c = t.fxComp;
-      c.threshold.value = t.fx.comp.threshold;
-      c.ratio.value = t.fx.comp.ratio;
-      c.attack.value = t.fx.comp.attack;
-      c.release.value = t.fx.comp.release;
-      t.fxHigh.connect(c);
-      c.connect(t.pan);
-    } else {
-      t.fxHigh.connect(t.pan);
-    }
-    if (this.playing) this.syncRoom(t);
-    this.touched();
+    t.fx.chain = normalizeFxChain(fx.chain);
+    this.rewireFx(t);
   }
 
   /* ── フェード ──────────────────────────────────────────────────────── */

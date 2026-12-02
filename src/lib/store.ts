@@ -12,6 +12,7 @@
  */
 
 import { isTimeDisplay, type TimeDisplay } from "./bars";
+import { defaultFxChain, fxChainFromLegacy, isLegacyFx, readFxChain, type FxItem } from "./fx";
 import { normalizeBpm } from "./grid";
 import { DEFAULT_METRONOME_VOL, normalizeMetronomeVol } from "./metronome";
 
@@ -24,18 +25,21 @@ import { DEFAULT_METRONOME_VOL, normalizeMetronomeVol } from "./metronome";
  */
 export const PROJECT_VERSION = 3;
 
-/** トラックエフェクト。engine.ts の TrackFx と構造互換（循環 import を避けて別定義）。 */
+/**
+ * トラックエフェクトの保存の形（#260）。直列のエフェクトは `chain`（`lib/fx.ts` の
+ * 配列）に並びごと持つ。`room` は並列の枝なので配列には入れず、別に持つ（#250 で
+ * Send A に寄せるまで）。
+ *
+ * 配列になる前の保存は `{ room?, eq: { low, mid, high }, comp: { on, … } }` で、
+ * `decodeMeta` が既定の並び（EQ → Comp）の 2 要素として読む。書くのは常に新しい形。
+ */
 export type FxMeta = {
   room?: number;
-  eq: { low: number; mid: number; high: number };
-  comp: { on: boolean; threshold: number; ratio: number; attack: number; release: number };
+  chain: FxItem[];
 };
 
 /** v1 の保存データ（fx 無し）を読むときの補完値。engine の既定と同じ。 */
-export const defaultFxMeta = (): FxMeta => ({
-  eq: { low: 0, mid: 0, high: 0 },
-  comp: { on: false, threshold: -24, ratio: 4, attack: 0.003, release: 0.25 },
-});
+export const defaultFxMeta = (): FxMeta => ({ chain: defaultFxChain() });
 
 /**
  * グループバスの3系統（HANDOFF「命名と構造」）。中身はどれも音量フェーダー1本の
@@ -198,22 +202,18 @@ const num = (v: unknown): v is number => typeof v === "number" && Number.isFinit
 const str = (v: unknown): v is string => typeof v === "string";
 const bool = (v: unknown): v is boolean => typeof v === "boolean";
 
-function isFxMeta(v: unknown): v is FxMeta {
-  if (typeof v !== "object" || v === null) return false;
-  const f = v as { room?: unknown; eq?: Record<string, unknown>; comp?: Record<string, unknown> };
-  if (typeof f.eq !== "object" || f.eq === null) return false;
-  if (typeof f.comp !== "object" || f.comp === null) return false;
-  return (
-    (f.room === undefined || num(f.room)) &&
-    num(f.eq.low) &&
-    num(f.eq.mid) &&
-    num(f.eq.high) &&
-    bool(f.comp.on) &&
-    num(f.comp.threshold) &&
-    num(f.comp.ratio) &&
-    num(f.comp.attack) &&
-    num(f.comp.release)
-  );
+/** 保存の fx を読む。新しい形（配列）も、配列になる前の形も受ける。壊れていれば null。 */
+function readFxMeta(v: unknown): FxMeta | null {
+  if (typeof v !== "object" || v === null) return null;
+  const f = v as { room?: unknown; chain?: unknown };
+  if (f.room !== undefined && !num(f.room)) return null;
+  const room = f.room === undefined ? {} : { room: f.room };
+  if (f.chain !== undefined) {
+    /* 欠けたパラメータは既定値で補われ、知らない種類は null になる（方針は lib/fx.ts）。 */
+    const chain = readFxChain(f.chain);
+    return chain ? { ...room, chain } : null;
+  }
+  return isLegacyFx(v) ? { ...room, chain: fxChainFromLegacy(v) } : null;
 }
 
 /** fx を除く共通フィールド（v1 / v2 で同じ部分）。 */
@@ -317,7 +317,7 @@ export function decodeMeta(json: string | null): ProjectMeta | null {
   /* テンポ導入前の保存には無い（#210）。あるのに数でない保存は信用しない。 */
   if (m.bpm !== undefined && !num(m.bpm)) return null;
   if (!Array.isArray(m.tracks) || !m.tracks.every(isTrackMetaBase)) return null;
-  if (m.version !== 1 && !m.tracks.every((t) => isFxMeta(t.fx))) return null;
+  if (m.version !== 1 && !m.tracks.every((t) => readFxMeta(t.fx))) return null;
   /* テイクは v3 から。それより前の版に付いていたら、その保存は信用しない。 */
   if (m.version !== PROJECT_VERSION && m.tracks.some((t) => t.takes !== undefined)) return null;
   return {
@@ -336,7 +336,7 @@ export function decodeMeta(json: string | null): ProjectMeta | null {
        読めなくなるのは釣り合わない。 */
     ...(isTimeDisplay(m.timeDisplay) ? { timeDisplay: m.timeDisplay } : {}),
     /* JSON.parse 直後の自前オブジェクトなので、fx の補完はその場に書いてよい。 */
-    tracks: m.tracks.map((t) => Object.assign(t, { fx: isFxMeta(t.fx) ? t.fx : defaultFxMeta() })),
+    tracks: m.tracks.map((t) => Object.assign(t, { fx: readFxMeta(t.fx) ?? defaultFxMeta() })),
   };
 }
 

@@ -18,9 +18,16 @@ import {
   takeBlobRanges,
   type ProjectMeta,
   type TakeMeta,
+  type TrackMeta,
 } from "./store";
 
-const track = {
+/* 配列になる前（#260 より前）の fx の形。古い保存を読む試験に使う。 */
+const legacyFx = {
+  eq: { low: -6, mid: 2, high: 0 },
+  comp: { on: true, threshold: -30, ratio: 8, attack: 0.01, release: 0.4 },
+};
+
+const track: TrackMeta = {
   name: "a",
   srcName: "a.wav",
   vol: 0.85,
@@ -33,8 +40,10 @@ const track = {
   fadeIn: 0.1,
   fadeOut: 0,
   fx: {
-    eq: { low: -6, mid: 2, high: 0 },
-    comp: { on: true, threshold: -30, ratio: 8, attack: 0.01, release: 0.4 },
+    chain: [
+      { id: "eq3", type: "eq3", on: true, params: { low: -6, mid: 2, high: 0 } },
+      { id: "comp", type: "comp", on: true, params: { threshold: -30, ratio: 8, attack: 0.01, release: 0.4 } },
+    ],
   },
   color: "#6E8FD4",
 };
@@ -77,10 +86,70 @@ describe("decodeMeta", () => {
   });
 
   it("v2 で fx が壊れていたら null", () => {
-    const broken = { ...track, fx: { eq: { low: 0, mid: 0 }, comp: track.fx.comp } };
+    const broken = { ...track, fx: { eq: { low: 0, mid: 0 }, comp: legacyFx.comp } };
     expect(decodeMeta(JSON.stringify({ ...meta, tracks: [broken] }))).toBeNull();
-    const badComp = { ...track, fx: { eq: track.fx.eq, comp: { ...track.fx.comp, on: "yes" } } };
+    const badComp = { ...track, fx: { eq: legacyFx.eq, comp: { ...legacyFx.comp, on: "yes" } } };
     expect(decodeMeta(JSON.stringify({ ...meta, tracks: [badComp] }))).toBeNull();
+  });
+
+  /* #260: fx は配列（chain）で持つ。配列になる前の { eq, comp } も読み続ける。 */
+  it("配列になる前の { eq, comp } は、既定の並び（EQ → Comp）の 2 要素として読める", () => {
+    for (const version of [2, PROJECT_VERSION]) {
+      const old = { ...track, fx: legacyFx };
+      const decoded = decodeMeta(JSON.stringify({ ...meta, version, tracks: [old] }));
+      expect(decoded?.tracks[0].fx).toEqual(track.fx);
+    }
+  });
+
+  it("古い形の room は配列に入らず、fx.room のまま残る", () => {
+    const old = { ...track, fx: { ...legacyFx, room: 0.35 } };
+    const decoded = decodeMeta(JSON.stringify({ ...meta, tracks: [old] }));
+    expect(decoded?.tracks[0].fx).toEqual({ room: 0.35, chain: track.fx.chain });
+  });
+
+  it("古い形を読んで書くと新しい形になり、もう一度読んでも同じ値（往復）", () => {
+    const old = { ...track, fx: { ...legacyFx, room: 0.2 } };
+    const once = decodeMeta(JSON.stringify({ ...meta, tracks: [old] }));
+    if (!once) throw new Error("decode failed");
+    const written = JSON.parse(encodeMeta(once)) as { tracks: { fx: Record<string, unknown> }[] };
+    expect(new Set(Object.keys(written.tracks[0].fx))).toEqual(new Set(["chain", "room"]));
+    expect(decodeMeta(encodeMeta(once))).toEqual(once);
+  });
+
+  it("配列の並びと ON / OFF は往復で保たれる", () => {
+    const [eq, comp] = track.fx.chain;
+    const swapped = { ...track, fx: { room: 0.5, chain: [{ ...comp, on: false }, eq] } };
+    const m = { ...meta, tracks: [swapped] };
+    expect(decodeMeta(encodeMeta(m))).toEqual(m);
+  });
+
+  /* パラメータを足した版が、足す前の保存をプロジェクトごと読めなくならないこと。 */
+  it("パラメータが欠けた要素は、既定値で補って読める（知らないパラメータは落ちる）", () => {
+    const chain = [
+      { id: "eq3", type: "eq3", on: true, params: { low: -6 } },
+      { id: "comp", type: "comp", on: true, params: { threshold: -30, knee: 12 } },
+    ];
+    const decoded = decodeMeta(JSON.stringify({ ...meta, tracks: [{ ...track, fx: { room: 0.1, chain } }] }));
+    expect(decoded?.tracks[0].fx).toEqual({
+      room: 0.1,
+      chain: [
+        { id: "eq3", type: "eq3", on: true, params: { low: -6, mid: 0, high: 0 } },
+        { id: "comp", type: "comp", on: true, params: { threshold: -30, ratio: 4, attack: 0.003, release: 0.25 } },
+      ],
+    });
+  });
+
+  it("配列の要素が壊れていたら null（知らない種類・数でないパラメータ・id の重複）", () => {
+    const [eq, comp] = track.fx.chain;
+    const bad = (chain: unknown) => decodeMeta(JSON.stringify({ ...meta, tracks: [{ ...track, fx: { chain } }] }));
+    expect(bad([{ ...eq, type: "phaser" }])).toBeNull();
+    expect(bad([{ ...eq, params: { low: 0, mid: "0", high: 0 } }])).toBeNull();
+    expect(bad([eq, { ...comp, id: eq.id }])).toBeNull();
+    expect(bad([{ ...comp, on: "yes" }])).toBeNull();
+    expect(bad({})).toBeNull();
+    expect(decodeMeta(JSON.stringify({ ...meta, tracks: [{ ...track, fx: { room: "wet", chain: [eq] } }] }))).toBeNull();
+    /* 空の配列（エフェクト無し）は正当な値。 */
+    expect(bad([])?.tracks[0].fx).toEqual({ chain: [] });
   });
 
   it("トラックの必須フィールドが欠けていたら null", () => {
