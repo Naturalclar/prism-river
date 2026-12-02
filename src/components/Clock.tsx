@@ -2,6 +2,7 @@ import { useEffect, useRef } from "react";
 import { engine } from "../audio/instance";
 import { formatBars, meterOf, type TimeDisplay } from "../lib/bars";
 import type { TimeSig } from "../lib/grid";
+import type { TempoMap } from "../lib/tempomap";
 import { formatTime } from "../lib/time";
 import { Tempo } from "./Tempo";
 import { TimeSigKey } from "./TimeSigKey";
@@ -30,11 +31,14 @@ import { TimeSigKey } from "./TimeSigKey";
  */
 export function Clock({
   bpm,
+  tempo,
   sig,
   display,
   tempoLocked,
 }: {
   bpm: number;
+  /** テンポトラック（#216）。小節表示の位置は区間ごとのテンポで数える。 */
+  tempo: TempoMap;
   sig: TimeSig;
   display: TimeDisplay;
   tempoLocked: boolean;
@@ -45,7 +49,7 @@ export function Clock({
   const help = bars ? "小節.拍.16分で表示中。押すと時間表示" : "分:秒で表示中。押すと小節・拍の表示";
 
   useEffect(() => {
-    const meter = meterOf(bpm, sig);
+    const meter = meterOf(tempo, sig);
     const paint = () => {
       const now = engine.now();
       if (pos.current) pos.current.textContent = bars ? formatBars(now, meter) : formatTime(now);
@@ -54,7 +58,7 @@ export function Clock({
     /* 止まっている間はフレームが来ない。テンポや表示を変えたその場で書き直す。 */
     paint();
     return engine.onFrame(paint);
-  }, [bpm, bars, sig]);
+  }, [tempo, bars, sig]);
 
   return (
     <div className="clock mono">
@@ -80,7 +84,7 @@ export function Clock({
         {bars ? "1.1.1" : "00:00.00"}
       </button>
       <span className="clock-side">
-        <Tempo bpm={bpm} locked={tempoLocked} />
+        <Tempo bpm={bpm} tempo={tempo} locked={tempoLocked} />
         <span className="clock-under">
           <TimeSigKey sig={sig} locked={tempoLocked} />
           {/* 全長。「/ 」は読み上げと文字列（`/ 00:04.00`）には残し、画面には出さない:

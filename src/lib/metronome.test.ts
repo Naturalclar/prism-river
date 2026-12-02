@@ -280,3 +280,42 @@ describe("拍子ごとのクリック（#219）", () => {
     expect(clicks.map((k) => k.when)).toEqual([10, 10.25, 10.5, 10.75, 11, 11.25, 11.5]);
   });
 });
+
+describe("テンポトラック（#216）: 120BPM → 5 小節目から 60BPM", () => {
+  const MEDLEY = [
+    { beat: 0, bpm: 120 },
+    { beat: 16, bpm: 60 },
+  ];
+
+  it("クリックの間隔は変わり目（8 秒）ちょうどで 0.5 秒から 1 秒に替わる", () => {
+    const at = clicksIn(MEDLEY, 6, 12).map((c) => c.at);
+    expect(at).toEqual([6, 6.5, 7, 7.5, 8, 9, 10, 11]);
+    const gaps = at.slice(1).map((x, i) => x - at[i]);
+    expect(gaps).toEqual([0.5, 0.5, 0.5, 0.5, 1, 1, 1]);
+  });
+
+  it("小節の頭だけ高い。変わり目の 5 小節目の頭も高い", () => {
+    const c = clicksIn(MEDLEY, 7, 13);
+    expect(c.filter((x) => x.accent).map((x) => x.at)).toEqual([8, 12]);
+    expect(c.find((x) => x.at === 8)?.beat).toBe(16);
+  });
+
+  it("クリックはルーラーの拍の線（secAt）の上にビット単位で乗る", () => {
+    const m = meterOf(MEDLEY);
+    const c = clicksIn(MEDLEY, 0, 40);
+    for (const k of c) {
+      const bar = Math.floor(k.beat / 4) + 1;
+      expect(k.at).toBe(secAt(m, bar, (k.beat % 4) + 1));
+    }
+  });
+
+  it("窓を分けても、1 つの窓で数えたのと同じ拍（変わり目で分けても）", () => {
+    const whole = clicksIn(MEDLEY, 0, 20).map((c) => c.at);
+    const split = [...clicksIn(MEDLEY, 0, 8), ...clicksIn(MEDLEY, 8, 13.3), ...clicksIn(MEDLEY, 13.3, 20)].map((c) => c.at);
+    expect(split).toEqual(whole);
+  });
+
+  it("点が 1 つの並びは数と同じ", () => {
+    expect(clicksIn([{ beat: 0, bpm: 93 }], 0, 30)).toEqual(clicksIn(93, 0, 30));
+  });
+});

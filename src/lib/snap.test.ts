@@ -284,3 +284,41 @@ describe("拍子ごとの格子（#219）", () => {
     expect(r).toEqual({ offset: 4.5, snapped: 4.5 });
   });
 });
+
+describe("テンポトラックの格子（#216）", () => {
+  const MEDLEY = [
+    { beat: 0, bpm: 120 },
+    { beat: 16, bpm: 60 },
+  ];
+
+  it("小節の格子は 4 小節目まで 2 秒おき、5 小節目から 4 秒おき。変わり目の線は点の秒そのもの", () => {
+    const m = meterOf(MEDLEY);
+    expect(gridTargetsNear(8.05, MEDLEY, 0.1, 16)).toEqual([8]);
+    expect(gridTargetsNear(8, MEDLEY, 0.1, 16)[0]).toBe(secAt(m, 5));
+    expect(gridTargetsNear(11.95, MEDLEY, 0.1, 16)).toEqual([12]);
+    /* 120 のままなら 10 秒に線があるが、60 の区間には無い。 */
+    expect(gridTargetsNear(10, MEDLEY, 0.1, 16)).toEqual([]);
+    expect(gridTargetsNear(6.02, MEDLEY, 0.1, 16)).toEqual([6]);
+  });
+
+  it("線は小節線（secAt）とビット単位で一致する", () => {
+    const map = [
+      { beat: 0, bpm: 93 },
+      { beat: 13, bpm: 141.5 },
+      { beat: 29.5, bpm: 47 },
+    ];
+    const m = meterOf(map, { num: 3, den: 4 });
+    for (let bar = 1; bar <= 20; bar++) {
+      const at = secAt(m, bar);
+      expect(gridTargetsNear(at + 0.001, map, 0.01, 12)).toContain(at);
+    }
+  });
+
+  it("点が 1 つの並びは秒の刻みと同じ線", () => {
+    for (const at of [0.3, 1.99, 7.77]) {
+      expect(gridTargetsNear(at, [{ beat: 0, bpm: 120 }], 0.2, 4)).toEqual(gridTargetsNear(at, stepSec120, 0.2, 4));
+    }
+  });
+});
+
+const stepSec120 = 60 / 120 / 4;

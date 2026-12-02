@@ -15,6 +15,7 @@ import { isTimeDisplay, type TimeDisplay } from "./bars";
 import { defaultFxChain, fxChainFromLegacy, isLegacyFx, readFxChain, type FxItem } from "./fx";
 import { isTimeSig, normalizeBpm, normalizeTimeSig, type TimeSig } from "./grid";
 import { DEFAULT_METRONOME_VOL, normalizeMetronomeVol } from "./metronome";
+import { isSingle, normalizeTempoMap, type TempoPoint } from "./tempomap";
 
 /**
  * 保存形式のバージョン（v2: fx を追加 / v3: テイクを追加・#163 / v4: コンプの makeup・#247）。
@@ -197,6 +198,12 @@ export type ProjectMeta = {
   timeDisplay?: TimeDisplay;
   /** プロジェクトの拍子（#219）。無印（拍子を選べるようになる前の保存）は 4/4。 */
   timeSig?: TimeSig;
+  /**
+   * テンポトラック（#216）。位置（拍）と BPM の点の並び。点が 1 つ（曲全体で 1 つの
+   * テンポ）のときは書かず、`bpm` だけの今までの形のまま。書くときも `bpm` は先頭の点の
+   * テンポにそろえる（この項目を知らない古いビルドは、`bpm` だけの曲として読む）。
+   */
+  tempoMap?: TempoPoint[];
   tracks: TrackMeta[];
 };
 
@@ -338,7 +345,8 @@ export function decodeMeta(json: string | null): ProjectMeta | null {
     /* 手で書き換えた長すぎる名前・空の名前も、画面から付けたときと同じ形に揃えて読む。 */
     ...(isBusNames(m.busNames) ? { busNames: busNamesOf(m.busNames) } : {}),
     ...(isLoop(m.loop) ? { loop: m.loop } : {}),
-    /* 範囲外の値は読むときに 40〜240 へ丸める。無い保存は 120。 */
+    /* 範囲外の値は読むときに 40〜240 へ丸める。無い保存は 120。テンポトラックがあれば
+       その先頭の点（下の `tempoMapOf` がそろえる）。 */
     bpm: normalizeBpm(m.bpm),
     /* 小節表示の導入前の保存には無い（#211）。知らない値も捨てて既定（時間表示）で読む:
        見え方だけの設定なので、あとの版が増やした値のせいで古い版がプロジェクトごと
@@ -348,9 +356,20 @@ export function decodeMeta(json: string | null): ProjectMeta | null {
        捨てて 4/4 で読む: 小節線の位置が変わるだけで音は同じなので、プロジェクトごと
        読めなくするのは釣り合わない。 */
     ...(isTimeSig(m.timeSig) ? { timeSig: normalizeTimeSig(m.timeSig) } : {}),
+    /* テンポトラック（#216）は無い保存が普通（点が 1 つ）。崩れた並び（並びが乱れている・
+       数でない・範囲外・空）も、プロジェクトごと読めなくはせず、直せるものは直し、
+       直せなければ `bpm` だけのテンポで読む。点が 1 つに落ちたら書かない形にそろえる。 */
+    ...tempoMapOf(m.tempoMap, normalizeBpm(m.bpm)),
     /* JSON.parse 直後の自前オブジェクトなので、fx の補完はその場に書いてよい。 */
     tracks: m.tracks.map((t) => Object.assign(t, { fx: readFxMeta(t.fx) ?? defaultFxMeta() })),
   };
+}
+
+function tempoMapOf(v: unknown, bpm: number): { bpm?: number; tempoMap?: TempoPoint[] } {
+  if (v === undefined) return {};
+  const map = normalizeTempoMap(v, bpm);
+  /* 点が 1 つに落ちた並びも、その点のテンポを `bpm` にする（0 拍の点が `bpm` と違う値の保存）。 */
+  return isSingle(map) ? { bpm: map[0].bpm } : { bpm: map[0].bpm, tempoMap: map.map((p) => ({ ...p })) };
 }
 
 /**
@@ -424,6 +443,7 @@ function unavailable(err: unknown): boolean {
 const META_KEY = "prism-river.project";
 const AUTO_KEY = "prism-river.autosave";
 const GRID_SNAP_KEY = "prism-river.gridsnap";
+const TEMPO_LANE_KEY = "prism-river.tempolane";
 const RACK_KEY = "prism-river.rack";
 const DB_NAME = "prism-river";
 const DB_STORE = "audio";
@@ -493,6 +513,26 @@ export function setMetronomeVol(vol: number): void {
     localStorage.setItem(METRONOME_VOL_KEY, String(normalizeMetronomeVol(vol)));
   } catch {
     /* 同上。 */
+  }
+}
+
+/**
+ * テンポのレーン（ルーラーの下・#216）を開いておくか。既定は閉じる（今までの画面の
+ * まま）。スナップと同じく端末の表示の好みで、プロジェクトには載せない。
+ */
+export function tempoLaneOn(): boolean {
+  try {
+    return localStorage.getItem(TEMPO_LANE_KEY) === "open";
+  } catch {
+    return false;
+  }
+}
+
+export function setTempoLaneOn(on: boolean): void {
+  try {
+    localStorage.setItem(TEMPO_LANE_KEY, on ? "open" : "closed");
+  } catch {
+    /* 保存できなくても、開いている間はそのまま使える。 */
   }
 }
 

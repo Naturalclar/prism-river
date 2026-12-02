@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { emptyPattern, reshapeDrums } from "../lib/drums";
 import { emptyRoll } from "../lib/pianoroll";
-import { settledTrim } from "./project";
+import { projectMetaOf, settledTrim } from "./project";
 import type { Track } from "./types";
 
 /* `settledTrim` が読む項目だけを持つ、トラックの代わり。 */
@@ -12,7 +12,7 @@ function track(over: Partial<Track> & { duration: number }): Track {
     trimEnd: duration,
     fadeIn: 0,
     fadeOut: 0,
-    patternBpm: 120,
+    patternTempo: [{ step: 0, bpm: 120 }],
     drums: null,
     roll: null,
     buf: { duration },
@@ -25,7 +25,7 @@ const SIG_34 = { num: 3, den: 4 };
 
 describe("settledTrim: 作り直しが載った後のトリムの先読み（#214 / #219）", () => {
   it("読み込んだ音声・作り直しを待っていないパターンは今の値のまま", () => {
-    const audio = track({ duration: 3, patternBpm: null, trimStart: 0.5, trimEnd: 2 });
+    const audio = track({ duration: 3, patternTempo: null, trimStart: 0.5, trimEnd: 2 });
     expect(settledTrim(audio, 60, SIG_34)).toEqual({ trimStart: 0.5, trimEnd: 2, fadeIn: 0, fadeOut: 0 });
     const drums = track({ duration: 4, drums: emptyPattern(2) });
     expect(settledTrim(drums, 120, SIG_44)).toEqual({ trimStart: 0, trimEnd: 4, fadeIn: 0, fadeOut: 0 });
@@ -68,5 +68,31 @@ describe("settledTrim: 作り直しが載った後のトリムの先読み（#21
     /* 0.5 倍速で 8 秒になっているドラム。3/4 では 9 秒。 */
     const t = track({ duration: 8, drums: emptyPattern(2) });
     expect(settledTrim(t, 120, SIG_34).trimEnd).toBe(9);
+  });
+});
+
+describe("テンポトラック（#216）", () => {
+  it("変わり目をまたぐ作り直しを待っている間も、載った後の長さで数える", () => {
+    /* 120BPM で作った 2 小節（4 秒）。後半が 60BPM になると 2 + 4 = 6 秒。 */
+    const t = track({ duration: 4, drums: emptyPattern(2) });
+    const need = [{ step: 0, bpm: 120 }, { step: 16, bpm: 60 }];
+    expect(settledTrim(t, need, SIG_44)).toEqual({ trimStart: 0, trimEnd: 6, fadeIn: 0, fadeOut: 0 });
+    /* 詰めた右端（3 秒＝24 ステップ目）は 4 秒へ。 */
+    const cut = track({ duration: 4, drums: emptyPattern(2), trimEnd: 3 });
+    expect(settledTrim(cut, need, SIG_44).trimEnd).toBe(4);
+    /* 作った時計と同じなら今の値のまま。 */
+    const done = track({ duration: 6, drums: emptyPattern(2), patternTempo: need, trimEnd: 5 });
+    expect(settledTrim(done, need, SIG_44).trimEnd).toBe(5);
+  });
+
+  it("保存: 点が 1 つなら tempoMap を書かず今までの形、2 つ以上なら書いて bpm は先頭の点", () => {
+    const meta = (tempo: { beat: number; bpm: number }[]) =>
+      projectMetaOf([], 0.9, 70, { strings: 1, winds: 1, keys: 1 }, { strings: "a", winds: "b", keys: "c" }, null, tempo, "time", SIG_44, () => null);
+    const one = meta([{ beat: 0, bpm: 96 }]);
+    expect(one.bpm).toBe(96);
+    expect("tempoMap" in one).toBe(false);
+    const two = meta([{ beat: 0, bpm: 120 }, { beat: 16, bpm: 60 }]);
+    expect(two.bpm).toBe(120);
+    expect(two.tempoMap).toEqual([{ beat: 0, bpm: 120 }, { beat: 16, bpm: 60 }]);
   });
 });

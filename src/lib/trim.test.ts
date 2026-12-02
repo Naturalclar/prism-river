@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { MIN_CLIP, keepTrimOnResize, trimEndTo, trimStartTo, type ClipSpan } from "./trim";
+import { MIN_CLIP, keepTrimOnResize, retimeTrim, trimEndTo, trimStartTo, type ClipSpan } from "./trim";
+import { localSec, type LocalTempo } from "./tempomap";
 
 const span = (offset: number, trimStart: number, trimEnd: number): ClipSpan => ({
   offset,
@@ -87,5 +88,40 @@ describe("keepTrimOnResize（#219: 拍子の変更で格子が伸びたとき）
     /* 比率が変な値でも 1 として扱う。 */
     expect(keepTrimOnResize(full, 4, 4.5, Number.NaN).trimEnd).toBe(4.5);
     expect(keepTrimOnResize(full, 4, 4.5, 0).trimEnd).toBe(4.5);
+  });
+});
+
+describe("retimeTrim（#216: テンポの変わり目をまたぐパターンの作り直し）", () => {
+  /* 2 小節（32 ステップ）のパターン。120BPM のまま → 後半（16 ステップ目から）が 60BPM。 */
+  const FLAT: LocalTempo = [{ step: 0, bpm: 120 }];
+  const CROSS: LocalTempo = [
+    { step: 0, bpm: 120 },
+    { step: 16, bpm: 60 },
+  ];
+
+  it("切ってある場所はステップで保つ: 前半はそのまま、後半は新しいテンポの秒", () => {
+    /* 0.5 秒（4 ステップ目）から 3 秒（24 ステップ目）まで使っていた。 */
+    const t = { trimStart: 0.5, trimEnd: 3, fadeIn: 0.25, fadeOut: 0.5 };
+    const r = retimeTrim(t, FLAT, CROSS, 1, 4, localSec(CROSS, 32));
+    expect(r.trimStart).toBe(0.5);
+    /* 24 ステップ目は 2 + 8 × 0.25 = 4 秒。 */
+    expect(r.trimEnd).toBe(4);
+    expect(r.fadeIn).toBe(0.25);
+    /* フェードアウトの頭（2.5 秒＝20 ステップ目）は 3 秒へ。長さは 1 秒になる。 */
+    expect(r.fadeOut).toBe(1);
+  });
+
+  it("右端まで使っていてフェードアウトの無いクリップは、新しい右端まで", () => {
+    const r = retimeTrim({ trimStart: 0, trimEnd: 4, fadeIn: 0, fadeOut: 0 }, FLAT, CROSS, 1, 4, 6);
+    expect(r).toEqual({ trimStart: 0, trimEnd: 6, fadeIn: 0, fadeOut: 0 });
+  });
+
+  it("往復すると元の値に戻る（ストレッチの伸びを含めても）", () => {
+    const t = { trimStart: 1.1, trimEnd: 3, fadeIn: 0.2, fadeOut: 0.3 };
+    for (const ratio of [1, 1.5, 0.8]) {
+      const there = retimeTrim(t, FLAT, CROSS, ratio, 4 * ratio, 6 * ratio);
+      const back = retimeTrim(there, CROSS, FLAT, ratio, 6 * ratio, 4 * ratio);
+      for (const k of ["trimStart", "trimEnd", "fadeIn", "fadeOut"] as const) expect(back[k]).toBeCloseTo(t[k], 9);
+    }
   });
 });

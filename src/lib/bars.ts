@@ -5,8 +5,14 @@
  * テンポと拍子は曲全体で 1 つずつ（#210 / #219）。`meterOf(bpm, 拍子)` が `Meter` を
  * 作る唯一の場所で、ルーラーの小節線・時計の `小節.拍.16分`・スナップの格子（#212）・
  * メトロノーム（#213）は全部これを通す。呼ぶ側は bpm の数値ではなく `Meter` を
- * 持ち回り、`4` や `16` を自分で書かない。テンポが途中で変わる曲（#216）が入るときも
- * 差し替える場所はここ。
+ * 持ち回り、`4` や `16` を自分で書かない。
+ *
+ * テンポが途中で変わる曲（#216）: `meterOf` にテンポトラック（`lib/tempomap.ts` の点の並び）を
+ * 渡すと、`Meter` が並びを持ち、位置 ↔ 秒（`posAt` / `secAt` / `secOfStep` / `stepOfSec`）は
+ * 区間ごとの 1 ステップの秒で数える。小節線は区間ごとの間隔で並び、変わり目の点の上に
+ * ビット単位で乗る。拍子は曲全体で 1 つのままなので、小節と拍の番号（何ステップ目か）は
+ * テンポに関係なく決まり、変わるのは秒だけ。点が 1 つなら `Meter` は並びを持たず、
+ * 今までの式（「ステップ番号 × 1 ステップの秒」）そのもの。
  *
  * 拍の数え方（#219）:
  * - 刻み（1 ステップ）は拍子に関係なく 16 分音符。BPM は 4 分音符の数のまま
@@ -19,6 +25,7 @@
  */
 
 import { DEFAULT_TIME_SIG, stepSec, stepsPerBeatOf, type TimeSig } from "./grid";
+import { fastestBpm, isSingle, secAtStep, stepAtSec, type TempoMap } from "./tempomap";
 
 /** ルーラーと時計の表示。小節・拍（`bars`）か、分・秒（`time`）。 */
 export type TimeDisplay = "bars" | "time";
@@ -30,25 +37,52 @@ export const isTimeDisplay = (v: unknown): v is TimeDisplay => v === "bars" || v
 
 /** テンポと拍子。小節・拍の計算はすべてこれを受け取る。 */
 export type Meter = {
-  /** 4 分音符の数（毎分）。拍子が何でも 4 分音符で数える。 */
+  /** 4 分音符の数（毎分）。拍子が何でも 4 分音符で数える。テンポトラックがあれば先頭のテンポ。 */
   bpm: number;
+  /**
+   * 途中でテンポが変わるときのテンポトラック（#216・点が 2 つ以上）。無ければ `bpm` で
+   * 曲全体が同じテンポ。
+   */
+  tempo?: TempoMap;
   /** 1 小節の拍数（拍子の分子）。 */
   beatsPerBar: number;
   /** 1 拍のステップ（16 分音符）数。分母が 4 なら 4、8 なら 2、16 なら 1、2 なら 8。 */
   stepsPerBeat: number;
 };
 
-/** プロジェクトのテンポと拍子から `Meter` を作る。拍子を省くと 4/4。 */
-export function meterOf(bpm: number, sig: TimeSig = DEFAULT_TIME_SIG): Meter {
-  return { bpm, beatsPerBar: sig.num, stepsPerBeat: stepsPerBeatOf(sig) };
+/**
+ * プロジェクトのテンポ（数か、テンポトラックの並び）と拍子から `Meter` を作る。拍子を
+ * 省くと 4/4。点が 1 つだけの並びは数と同じ（`tempo` を持たない）。
+ */
+export function meterOf(tempo: number | TempoMap, sig: TimeSig = DEFAULT_TIME_SIG): Meter {
+  const base = { beatsPerBar: sig.num, stepsPerBeat: stepsPerBeatOf(sig) };
+  if (typeof tempo === "number") return { bpm: tempo, ...base };
+  return isSingle(tempo) ? { bpm: tempo[0].bpm, ...base } : { bpm: tempo[0].bpm, ...base, tempo };
 }
 
-/** 1 ステップ（16 分音符）の秒数。ドラム / ピアノロールの格子（`grid.ts`）と同じ刻み。 */
+/**
+ * 1 ステップ（16 分音符）の秒数。ドラム / ピアノロールの格子（`grid.ts`）と同じ刻み。
+ * テンポトラックがあれば**いちばん速い区間の**値（線が一番詰まる所）。ルーラーの刻みと
+ * スナップの格子の細かさを決めるのに使い、位置の秒は `secOfStep` で出す。
+ */
 export function sixteenthSec(m: Meter): number {
-  return stepSec(m.bpm);
+  return stepSec(m.tempo ? fastestBpm(m.tempo) : m.bpm);
 }
 
-/** 1 拍（分母の音符）の秒数。120BPM なら 4 分の拍で 0.5s、8 分の拍で 0.25s。 */
+/** 頭から数えたステップ（16 分）の位置 → 秒。テンポトラックがあれば区間ごとに数える。 */
+export function secOfStep(m: Meter, step: number): number {
+  return m.tempo ? secAtStep(m.tempo, step) : step * sixteenthSec(m);
+}
+
+/** 秒 → 頭からのステップ（小数）。`secOfStep` の逆。 */
+export function stepOfSec(m: Meter, sec: number): number {
+  return m.tempo ? stepAtSec(m.tempo, sec) : sec / sixteenthSec(m);
+}
+
+/**
+ * 1 拍（分母の音符）の秒数。120BPM なら 4 分の拍で 0.5s、8 分の拍で 0.25s。
+ * テンポトラックがあれば、いちばん速い区間の値（`sixteenthSec`）。
+ */
 export function beatSec(m: Meter): number {
   return sixteenthSec(m) * m.stepsPerBeat;
 }
@@ -95,13 +129,13 @@ export function posOfStep(step: number, m: Meter): BarPos {
  */
 export function posAt(seconds: number, m: Meter): BarPos {
   const s = Number.isFinite(seconds) && seconds > 0 ? seconds : 0;
-  return posOfStep(Math.floor(s / sixteenthSec(m) + EPS), m);
+  return posOfStep(Math.floor(stepOfSec(m, s) + EPS), m);
 }
 
 /** 位置 → 秒。拍と 16 分は省くと小節の頭。 */
 export function secAt(m: Meter, bar: number, beat = 1, sixteenth = 1): number {
   const steps = (bar - 1) * stepsPerBar(m) + (beat - 1) * m.stepsPerBeat + (sixteenth - 1);
-  return Math.max(0, steps) * sixteenthSec(m);
+  return secOfStep(m, Math.max(0, steps));
 }
 
 /** 位置 → `小節.拍.16分`（例 `17.1.1`）。 */
@@ -131,6 +165,10 @@ export type BarRulerStep = { major: number; minor: number };
  * ラベルが 62px 以上離れる最小の刻みを選ぶ。細かい方から 16 分 → 拍 → 1 小節 →
  * 2 / 4 / 8 / 16 … 小節。補助線はその 1 段細かい刻み（1 小節おきなら拍、
  * 拍おきなら 16 分、4 小節おきなら 2 小節）。
+ *
+ * テンポトラックがあれば、いちばん速い区間で決めた刻みを曲全体で使う（`sixteenthSec`）。
+ * 遅い区間ではラベルの間が広がるだけで、どこでも重ならない。区間ごとに刻みを変えると、
+ * 変わり目の前後でラベルが詰まり、スナップの細かさも場所で変わってしまう。
  */
 export function pickBarRulerStep(pxPerSec: number, m: Meter): BarRulerStep {
   const px = sixteenthSec(m) * pxPerSec;

@@ -420,6 +420,31 @@ input[type=range]::-moz-range-thumb{
 }
 .lanes{position:relative}
 
+/* テンポのレーン（#216）。ルーラーの直下に貼り付く（ルーラーと一緒に縦スクロールしても
+   見える）。開いている間は左のヘッダ列の見出し（.rack-top）も同じだけ伸ばし、ヘッダと
+   レーンの行の高さをそろえる。 */
+.tempo-lane{
+  height:48px; position:sticky; top:30px; z-index:3; background:var(--panel);
+  border-bottom:1px solid var(--line); flex:none;
+}
+.stage.tempo-open .rack-top{height:78px}
+.tl-seg{position:absolute; height:0; border-top:2px solid var(--accent); pointer-events:none; margin-top:-1px}
+.tl-rise{position:absolute; width:0; border-left:2px solid var(--accent); pointer-events:none; margin-top:-1px}
+.tl-label{position:absolute; font-size:11px; line-height:13px; color:var(--text-faint); pointer-events:none; white-space:nowrap}
+/* 当たり判定は点の上下いっぱい（48px）× 24px。見えるのは中の小さなひし形だけ。 */
+.tl-point{
+  position:absolute; top:0; width:24px; height:100%; padding:0; border:0; background:none;
+  cursor:grab; touch-action:none;
+}
+.tl-point:disabled{cursor:not-allowed}
+.tl-dot{
+  position:absolute; width:10px; height:10px; transform:rotate(45deg);
+  background:var(--panel); border:2px solid var(--accent); pointer-events:none;
+}
+.tl-point:focus{outline:none}
+.tl-point:focus .tl-dot, .tl-point:active .tl-dot{background:var(--accent)}
+.tl-point:focus-visible{outline:2px solid var(--accent); outline-offset:-2px}
+
 /* ループ区間（#88）。ルーラーの帯とレーンの網掛けで、繰り返す範囲を示す。 */
 .loop-band{
   position:absolute; top:0; bottom:0; z-index:2;

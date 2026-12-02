@@ -11,6 +11,7 @@ import {
   stepsDuration,
 } from "./grid";
 import type { MidiSong } from "./midi";
+import { constantBpm, localSec, type LocalTempo } from "./tempomap";
 
 /**
  * ピアノロール（#55）。ブラウザ上でノートを置いて曲を作る。
@@ -98,8 +99,9 @@ export function rollSteps(p: RollPattern): number {
 }
 
 /** クリップの尺。ノートが途中で終わってもここまでは伸ばす（拍を保つため）。 */
-export function rollDuration(p: RollPattern, bpm: number): number {
-  return stepsDuration(bpm, rollSteps(p));
+export function rollDuration(p: RollPattern, tempo: number | LocalTempo): number {
+  const bpm = typeof tempo === "number" ? tempo : constantBpm(tempo);
+  return bpm === null ? localSec(tempo as LocalTempo, rollSteps(p)) : stepsDuration(bpm, rollSteps(p));
 }
 
 /** 取り置きを `from` ステップ目から先だけにする。残らなければ undefined。 */
@@ -270,8 +272,14 @@ export function toggleRollNote(p: RollPattern, step: number, midi: number, len: 
  * 内蔵シンセに渡せる形に開く。`durationSec` を格子の全長にしておくと、
  * ノートが途中で終わってもクリップの尺が縮まない。`bpm` はプロジェクトのテンポ（#214）。
  */
-export function toMidiSong(p: RollPattern, bpm: number): MidiSong {
-  const sec = stepSec(bpm);
+export function toMidiSong(p: RollPattern, tempo: number | LocalTempo): MidiSong {
+  const bpm = typeof tempo === "number" ? tempo : constantBpm(tempo);
+  const sec = bpm === null ? 0 : stepSec(bpm);
+  /* テンポの変わり目をまたぐパターン（#216）は、音の頭と終わりを区間ごとに秒へ開く。
+     変わり目をまたいで伸ばした音は、変わり目から先が新しいテンポの長さになる。 */
+  const lt = tempo as LocalTempo;
+  const startOf = (step: number) => (bpm === null ? localSec(lt, step) : step * sec);
+  const lenOf = (step: number, len: number) => (bpm === null ? localSec(lt, step + len) - localSec(lt, step) : len * sec);
   /* 内蔵シンセの同時発音数の見積もり（audio/midi.ts）はノートが開始順に
      並んでいることを前提にしているので、ここで必ず揃えてから渡す。
      複製してから並べるので、元の notes は書き換わらない。 */
@@ -281,15 +289,15 @@ export function toMidiSong(p: RollPattern, bpm: number): MidiSong {
     notes: ordered
       .filter((n) => soundingLen(p, n) > 0)
       .map((n) => ({
-        startSec: n.step * sec,
+        startSec: startOf(n.step),
         /* 格子の右端をはみ出す音は端で切る（`soundingLen`。拍子の変更で伸びた分へは伸ばさない）。 */
-        durSec: soundingLen(p, n) * sec,
+        durSec: lenOf(n.step, soundingLen(p, n)),
         midi: n.midi,
         velocity: 100,
         channel: 0,
         program: p.program,
       })),
-    durationSec: rollDuration(p, bpm),
+    durationSec: rollDuration(p, tempo),
     format: 0,
     channels: [0],
   };

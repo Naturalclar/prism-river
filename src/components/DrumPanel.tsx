@@ -64,10 +64,12 @@ export function DrumPanel({ snap }: { snap: Snapshot }) {
         ))}
       </div>
 
-      {/* テンポはプロジェクトに 1 つだけ（#214）。ここでは変えられないので、
-          どのテンポで鳴っているかだけを見せる。変えるのは上の LCD。 */}
+      {/* テンポはプロジェクトのもの（#214）。ここでは変えられないので、
+          どのテンポで鳴っているかだけを見せる。変えるのは上の LCD とテンポのレーン（#216）。 */}
       <small className="drum-note" data-testid="drum-tempo">
-        {snap.bpm} BPM（プロジェクトのテンポ）
+        {snap.tempoMap.length > 1
+          ? "テンポトラックに従う（置いた位置のテンポで鳴る）"
+          : `${snap.bpm} BPM（プロジェクトのテンポ）`}
       </small>
 
       <div className="head-pot">

@@ -459,3 +459,44 @@ describe("拍子ごとの小節・拍（#219）", () => {
     expect(snapGridSec(30, m)).toBe(1.5);
   });
 });
+
+/* ── テンポトラック（#216） ─────────────────────────────────────────── */
+
+describe("テンポトラック: 120BPM → 5 小節目から 60BPM", () => {
+  const MEDLEY = [
+    { beat: 0, bpm: 120 },
+    { beat: 16, bpm: 60 },
+  ];
+  const m = meterOf(MEDLEY);
+
+  it("点が 1 つの並びは数と同じ Meter（並びを持たない）", () => {
+    expect(meterOf([{ beat: 0, bpm: 96 }])).toEqual(meterOf(96));
+    expect(m.tempo).toBe(MEDLEY);
+    expect(m.bpm).toBe(120);
+  });
+
+  it("小節の頭: 4 小節目までは 2 秒おき、5 小節目（8 秒）から 4 秒おき", () => {
+    expect([1, 2, 3, 4, 5, 6, 7].map((bar) => secAt(m, bar))).toEqual([0, 2, 4, 6, 8, 12, 16]);
+    /* 拍の長さ: 変わり目の手前は 0.5 秒、後ろは 1 秒。 */
+    expect(secAt(m, 4, 4) - secAt(m, 4, 3)).toBe(0.5);
+    expect(secAt(m, 5, 2) - secAt(m, 5, 1)).toBe(1);
+  });
+
+  it("秒 → 位置と往復。変わり目ちょうどは 5.1.1", () => {
+    expect(formatBars(8, m)).toBe("5.1.1");
+    expect(formatBars(7.99, m)).toBe("4.4.4");
+    expect(formatBars(9, m)).toBe("5.2.1");
+    expect(formatBars(12, m)).toBe("6.1.1");
+    for (let bar = 1; bar <= 12; bar++) {
+      for (let beat = 1; beat <= 4; beat++) {
+        for (const six of [1, 3]) expect(posAt(secAt(m, bar, beat, six), m)).toEqual({ bar, beat, sixteenth: six });
+      }
+    }
+  });
+
+  it("ルーラーの刻みはいちばん速い区間で決める（遅い区間でもラベルが重ならない）", () => {
+    expect(sixteenthSec(m)).toBe(stepSec(120));
+    expect(pickBarRulerStep(70, m)).toEqual(pickBarRulerStep(70, meterOf(120)));
+    expect(sixteenthSec(meterOf([{ beat: 0, bpm: 60 }, { beat: 8, bpm: 200 }]))).toBe(stepSec(200));
+  });
+});

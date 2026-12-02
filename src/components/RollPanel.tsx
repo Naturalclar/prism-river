@@ -120,7 +120,9 @@ export function RollPanel({ snap }: { snap: Snapshot }) {
 
         {/* テンポはプロジェクトに 1 つだけ（#214）。DrumPanel と同じ。 */}
         <small className="drum-note" data-testid="roll-tempo">
-          {snap.bpm} BPM（プロジェクトのテンポ）
+          {snap.tempoMap.length > 1
+            ? "テンポトラックに従う（置いた位置のテンポで鳴る）"
+            : `${snap.bpm} BPM（プロジェクトのテンポ）`}
         </small>
 
         <div className="head-pot">

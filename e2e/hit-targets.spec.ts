@@ -1,5 +1,5 @@
 import type { Locator, Page } from "@playwright/test";
-import { expect, load, makeTone, menu, test } from "./helpers";
+import { expect, load, makeTone, menu, openMenu, test } from "./helpers";
 
 /**
  * 操作部品の当たり判定（#158）。WCAG 2.2 AA（2.5.8）の最小 24×24px を、
@@ -237,5 +237,14 @@ for (const width of [1440, 390]) {
     await expect(page.locator(".rollpanel")).toBeVisible();
     expectAtLeast(await measureCells(page, ".rollpanel", ".roll-cell"), 20);
     expectAtLeast(await measurePanelSliders(page, "rollpanel"), 24);
+    await page.getByRole("button", { name: `${roll} のロール`, exact: true }).click();
+
+    /* テンポのレーン（#216）の点。曲の頭（左端で止めてある）と、途中に足した点。 */
+    await openMenu(page, "プロジェクト");
+    await page.getByTestId("tempolane").click();
+    const lane = (await page.getByTestId("tempo-lane").boundingBox())!;
+    await page.mouse.dblclick(lane.x + 70 * 2, lane.y + lane.height / 2);
+    await expect(page.getByTestId("tempo-point")).toHaveCount(2);
+    expectAtLeast(await measureHits(page.getByTestId("tempo-point")), 24);
   });
 }

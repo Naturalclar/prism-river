@@ -8,6 +8,8 @@
  * 動かしている端の近くの線だけを `gridTargetsNear` で拾って候補に足す。
  */
 
+import { secAtStep, stepAtSec, type TempoMap } from "./tempomap";
+
 /** しきい値のピクセル数。秒に直すのは呼び出し側（`SNAP_PX / pxPerSec`）。
     ズームインするほど精密になる（DAW の慣習どおり）。 */
 export const SNAP_PX = 8;
@@ -104,17 +106,33 @@ export function gridReachSec(intervalSec: number, thresholdSec: number): number 
  *   間隔を先に秒へ直して `番号 × 間隔` とすると、3/4 や 6/8 の 12 ステップ、7/8 の
  *   14 ステップのように 2 の累乗でない間隔で 1ulp ずれることがある（#219）
  *
+ * テンポが途中で変わる曲（#216）では `unitSec` の代わりにテンポトラックを渡す。線は
+ * 区間ごとの間隔で並び、時刻は `secAtStep(並び, 線の番号 × ステップ数)`——ルーラーの線
+ * （`lib/bars.ts` の `secOfStep`）と同じ式で、変わり目の点の上の線はその点の秒そのもの。
+ *
  * 間隔や幅が 0 以下・数でないときは空。
  */
-export function gridTargetsNear(at: number, unitSec: number, reachSec: number, unitsPerLine = 1): number[] {
-  const interval = unitSec * unitsPerLine;
-  if (!Number.isFinite(at) || !(interval > 0) || !(reachSec >= 0) || !Number.isInteger(unitsPerLine)) return [];
-  /* 0 秒より前の線は無い（Math.max は -0 も 0 にする）。 */
-  const k = Math.max(0, Math.round(at / interval));
+export function gridTargetsNear(
+  at: number,
+  unit: number | TempoMap,
+  reachSec: number,
+  unitsPerLine = 1,
+): number[] {
+  if (!Number.isFinite(at) || !(reachSec >= 0) || !Number.isInteger(unitsPerLine) || !(unitsPerLine > 0)) return [];
+  const lineAt = (i: number) => (typeof unit === "number" ? i * unitsPerLine * unit : secAtStep(unit, i * unitsPerLine));
+  let k: number;
+  if (typeof unit === "number") {
+    const interval = unit * unitsPerLine;
+    if (!(interval > 0)) return [];
+    /* 0 秒より前の線は無い（Math.max は -0 も 0 にする）。 */
+    k = Math.max(0, Math.round(at / interval));
+  } else {
+    k = Math.max(0, Math.round(stepAtSec(unit, at) / unitsPerLine));
+  }
   const out: number[] = [];
   for (const i of [k - 1, k, k + 1]) {
     if (i < 0) continue;
-    const p = i * unitsPerLine * unitSec;
+    const p = lineAt(i);
     if (Math.abs(at - p) <= reachSec) out.push(p);
   }
   return out;
