@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { barSec, meterOf, secAt } from "./bars";
 import { beatMover, secAtTempo, type BeatMemo } from "./beatpos";
-import { beatAtSec, singleTempo, withPointAdded, withPointBpm, withPointMoved, withPointRemoved, type TempoMap } from "./tempomap";
+import { beatAtSec, secAtBeat, singleTempo, withPointAdded, withPointBpm, withPointMoved, withPointRemoved, type TempoMap } from "./tempomap";
 
 describe("secAtTempo", () => {
   it("120 → 100 で 4.0 秒（3 小節目の頭）は 4.8 秒になる", () => {
@@ -164,7 +164,13 @@ describe("点を変えても、その点より手前の位置は 1ulp も動か�
       let map: TempoMap = [{ beat: 0, bpm: bpm() }];
       for (let k = 1 + Math.floor(r() * 5); k > 0; k--) map = withPointAdded(map, 1 + r() * 63, bpm());
       const original = map;
-      const start = Array.from({ length: 12 }, () => r() * 120);
+      /* 位置は、ランダムな秒・点のちょうどの秒・整数の拍（小節や拍の頭）を混ぜる。点の
+         上にちょうどある位置は、`sameUpTo` がその点を見ないので取りこぼしやすい。 */
+      const start = [
+        ...Array.from({ length: 6 }, () => r() * 120),
+        ...map.map((p) => secAtBeat(map, p.beat)),
+        ...Array.from({ length: 6 }, () => secAtBeat(map, Math.floor(r() * 70))),
+      ];
       let at = start;
       let memo: BeatMemo | null = null;
       for (let e = 0; e < 20; e++) {
@@ -205,5 +211,50 @@ describe("点を変えても、その点より手前の位置は 1ulp も動か�
     }
     /* 手前の位置を実際に十分な数だけ確かめたこと（乱数の都合で空振りしていない）。 */
     expect(checked).toBeGreaterThan(5000);
+  });
+});
+
+describe("点の上にちょうどある位置も、点を足して消すと元の秒へちょうど戻る（#291 のレビュー）", () => {
+  it("レビューの再現: 51 拍目のクリップの所に点を足して消す", () => {
+    const map: TempoMap = [
+      { beat: 0, bpm: 57.69 },
+      { beat: 2.75, bpm: 143.45 },
+      { beat: 23.75, bpm: 151.38 },
+      { beat: 24, bpm: 158.81 },
+      { beat: 42.75, bpm: 210.84 },
+    ];
+    const clip = secAtBeat(map, 51);
+    /* 点のテンポは 53.34（この並びでは、足したときにクリップが 1ulp 動く値）。 */
+    const added = withPointAdded(map, 51, 53.34);
+    const a = beatMover(null, map, added);
+    const moved = a.move(clip);
+    /* 戻す（Undo と同じ「点を消す」）と、控えた元の秒へちょうど戻る。 */
+    const b = beatMover(a.memo, added, withPointRemoved(added, added.findIndex((p) => p.beat === 51)));
+    expect(Object.is(b.move(moved), clip)).toBe(true);
+  });
+
+  it("ランダムな並びで、クリップの拍に点を足して消すと、どの位置も元の秒に戻る", () => {
+    const r = rand(2911);
+    const bpm = () => 40 + Math.round(r() * 20000) / 100;
+    let tried = 0;
+    for (let n = 0; n < 150; n++) {
+      let map: TempoMap = [{ beat: 0, bpm: bpm() }];
+      for (let k = 1 + Math.floor(r() * 5); k > 0; k--) map = withPointAdded(map, 1 + r() * 63, bpm());
+      const beats = Array.from({ length: 4 }, () => 1 + Math.floor(r() * 70));
+      const start = [...beats.map((b) => secAtBeat(map, b)), ...map.map((p) => secAtBeat(map, p.beat))];
+      for (const at of beats) {
+        for (let k = 0; k < 10; k++) {
+          const added = withPointAdded(map, at, k === 0 ? undefined : bpm());
+          if (added === map) continue;
+          tried++;
+          const a = beatMover(null, map, added);
+          const moved = start.map(a.move);
+          const removed = withPointRemoved(added, added.findIndex((p) => p.beat === at));
+          const b = beatMover(a.memo, added, removed);
+          moved.map(b.move).forEach((sec, i) => expect(Object.is(sec, start[i]), `${n} ${at} ${i}`).toBe(true));
+        }
+      }
+    }
+    expect(tried).toBeGreaterThan(3000);
   });
 });
