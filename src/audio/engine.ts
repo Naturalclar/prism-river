@@ -921,7 +921,7 @@ export class Engine {
    * レンダー結果は今のミックスのまま使える（float32 の足し算は足す順で最下位ビットが
    * 変わりうるが、16bit にして 1 段以内——e2e/reorder.spec.ts で見ている）。
    *
-   * 結果は `report()` でログ（`role="status"`）に出す。フォーカスは動かしたトラックに
+   * 結果は `report()` でログ（`role="status"`）に出す（録音中だけは省く。`reportMove`）。フォーカスは動かしたトラックに
    * 残り、並びを読み上げる手段がほかに無いので、文が無いとスクリーンリーダーには
    * 動いたかどうかが伝わらない。`say()` にしないのは、直前の削除の「元に戻す」を
    * 終わらせないため（消した後で残りを並べ替えても戻せる。Issue の確認方法）。
@@ -935,8 +935,7 @@ export class Engine {
     if (next === this.tracks) return false;
     const t = this.tracks[from];
     this.tracks = [...next];
-    /* 画面の更新は report() の中の emit() に任せる。 */
-    this.report(`${t.name} を ${this.tracks.indexOf(t) + 1} 番目へ移動しました（全 ${this.tracks.length} 本）。`);
+    this.reportMove(`${t.name} を ${this.tracks.indexOf(t) + 1} 番目へ移動しました（全 ${this.tracks.length} 本）。`);
     this.notifyProjectChanged();
     return true;
   }
@@ -949,8 +948,19 @@ export class Engine {
     const from = this.tracks.findIndex((t) => t.id === id);
     if (from < 0) return false;
     if (this.moveTrack(id, from + by)) return true;
-    this.report(`${this.tracks[from].name} は${by < 0 ? "いちばん上" : "いちばん下"}です。`);
+    this.reportMove(`${this.tracks[from].name} は${by < 0 ? "いちばん上" : "いちばん下"}です。`);
     return false;
+  }
+
+  /**
+   * 並べ替えの通知。録音中（マイク・MIDI）はログに出さず、画面だけ更新する——ログは
+   * 録音が終わるまで「録音中 … もう一度 ● を押すと…」の案内を出している場所で、
+   * 並べ替えの文で置き換えると、止め方の案内が録音の終わりまで戻らない。
+   * ログのほかに読み上げの領域は無いので、録音中だけは通知を省く。
+   */
+  private reportMove(m: string): void {
+    if (this.rec !== null || this.take !== null || this.midiIn !== null) this.emit();
+    else this.report(m);
   }
 
   /** Alt+↑ / Alt+↓ から。選択が無ければ何もしない。 */

@@ -216,15 +216,30 @@ test("Alt+↑ / Alt+↓ で選択中のトラックが 1 つずつ動き、端�
   await expect(status).toContainText("ordC はいちばん下です。");
   expect(await names(page)).toEqual(["ordA", "ordB", "ordC"]);
 
-  /* Deck のメニューボタンにフォーカスがあるとき、矢印はメニューのもの。Alt+↑ でメニューは
-     開くが、トラックは動かない（1 回のキーで 2 つ起きない）。 */
+  /* Deck のメニューボタンにフォーカスがあっても、Alt+矢印は並べ替えでメニューは開かない
+     （1 回のキーで 2 つ起きない）。素の ↑ はメニューを開き、トラックは動かない。 */
   await page.getByTestId("menu-add").focus();
   await page.keyboard.press("Alt+ArrowUp");
+  await expect.poll(() => names(page)).toEqual(["ordA", "ordC", "ordB"]);
+  await expect(page.getByRole("menu")).toHaveCount(0);
+  await page.keyboard.press("ArrowUp");
   await expect(page.getByRole("menu")).toBeVisible();
-  expect(await names(page)).toEqual(["ordA", "ordB", "ordC"]);
-  await expect(status).toContainText("ordC はいちばん下です。");
+  expect(await names(page)).toEqual(["ordA", "ordC", "ordB"]);
+  /* メニューが開いている間は、中のキーはメニューのもの。並べ替えにならない。 */
+  await page.keyboard.press("Alt+ArrowDown");
+  await page.keyboard.press("Alt+ArrowUp");
+  await expect(page.getByRole("menu")).toBeVisible();
+  expect(await names(page)).toEqual(["ordA", "ordC", "ordB"]);
+  await expect(status).toContainText("ordC を 2 番目へ移動しました");
   await page.keyboard.press("Escape");
   await expect(page.getByRole("menu")).toHaveCount(0);
+
+  /* メトロノームのボタン（右クリックでメニューが出る部品）を押した直後でも効く。 */
+  await page.getByTestId("metronome").click();
+  await expect(page.getByTestId("metronome")).toBeFocused();
+  await page.keyboard.press("Alt+ArrowDown");
+  await expect.poll(() => names(page)).toEqual(["ordA", "ordB", "ordC"]);
+  await page.getByTestId("metronome").click();
 
   /* スライダーにフォーカスがあっても並べ替えになり、スライダーの値は動かない。 */
   const vol = await page.getByLabel("ordC の音量").inputValue();
@@ -426,10 +441,11 @@ test("トラックを削除 → 別のトラックを並べ替え → 「元に�
   for (let i = 44 + 44100 * 2; i < 44 + 44100 * 6; i += 2) peak = Math.max(peak, Math.abs(v.getInt16(i, true)));
   expect(peak).toBeGreaterThan(1000);
 
-  /* 戻したあとも並べ替えられ、その順で保存される。書き出しのあとフォーカスは Deck の
-     メニューボタンに戻っている（そこでは矢印はメニューのもの）ので、トラックへ移してから押す。 */
-  await heads(page).nth(1).locator(".head-name").focus();
+  /* 戻したあとも並べ替えられ、その順で保存される。書き出しメニューを使った直後で
+     フォーカスはそのメニューボタンに残っているが、Alt+矢印は並べ替えのまま。 */
+  await expect(page.getByTestId("menu-export")).toBeFocused();
   await page.keyboard.press("Alt+ArrowDown");
+  await expect(page.getByRole("menu")).toHaveCount(0);
   await expect.poll(() => names(page)).toEqual(["delD", "delC", "delB", "delA"]);
   await expect
     .poll(async () => (await savedProject(page))?.tracks.map((t) => t.name), { timeout: 15_000 })
@@ -474,6 +490,9 @@ test("録り直しの最中に並べ替えても、仮クリップは録音先�
   await expect(lanes.nth(1)).toHaveClass(/retaking/);
   await expect(lanes.nth(1).getByTestId("rec-clip")).toBeVisible();
   await expect(lanes.nth(1).getByTestId("clip-tag")).toHaveText("録音 1");
+  /* ログは止め方の案内のまま。並べ替えの通知で置き換えない。 */
+  await expect(page.getByTestId("log")).toContainText("録音 1 に録り直し中");
+  await expect(page.getByTestId("log")).not.toContainText("移動しました");
   await expect(page.getByTestId("rec-clip")).toHaveCount(1);
 
   /* 別のトラックを録音先の上へ（ドラッグ）。録音先は 3 本目へ押し出され、仮クリップも付いていく。 */
@@ -514,6 +533,7 @@ test("新しいトラックへの録音中に並べ替えても、仮レーン�
   await expect(page.getByTestId("rec-lane").getByTestId("rec-clip")).toBeVisible();
   await expect(page.locator(".lane.retaking")).toHaveCount(0);
   expect(await laneNames(page)).toEqual(["guide", "backing"]);
+  await expect(page.getByTestId("log")).toContainText("録音中 … もう一度 ● を押すと");
 
   await page.waitForTimeout(500);
   await stop.click();
