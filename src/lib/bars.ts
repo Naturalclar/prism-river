@@ -160,3 +160,16 @@ export function isBeatStart(step: number, m: Meter): boolean {
 export function isBarStart(step: number, m: Meter): boolean {
   return step % stepsPerBar(m) === 0;
 }
+
+/**
+ * スナップの格子の間隔（秒・#212）。小節表示のルーラーがそのズームで描く**一番細かい線**
+ * （補助線があれば補助線、無ければラベル付きの線）に合わせる。ズームインするほど
+ * 小節 → 拍 → 16 分と細かく合う（Logic の「スマート」スナップと同じ考え方）。
+ * 見えていない線に吸い付くと、どこに合ったのかが画面から読めない。
+ *
+ * ルーラーが時間表示のときも同じ値を返す（テンポはどちらの表示でもある）。
+ */
+export function snapGridSec(pxPerSec: number, m: Meter): number {
+  const { major, minor } = pickBarRulerStep(pxPerSec, m);
+  return (minor || major) * sixteenthSec(m);
+}

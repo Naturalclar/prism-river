@@ -12,6 +12,7 @@ import {
   posAt,
   secAt,
   sixteenthSec,
+  snapGridSec,
   stepsPerBar,
 } from "./bars";
 import { BPM_MAX, BPM_MIN, stepSec } from "./grid";
@@ -248,5 +249,38 @@ describe("isTimeDisplay", () => {
     expect(isTimeDisplay("beats")).toBe(false);
     expect(isTimeDisplay(undefined)).toBe(false);
     expect(isTimeDisplay(null)).toBe(false);
+  });
+});
+
+describe("snapGridSec（スナップの格子・#212）", () => {
+  const m = meterOf(120);
+
+  it("ルーラーに見える一番細かい線に合わせる: ズームインするほど 小節 → 拍 → 16 分", () => {
+    expect(snapGridSec(500, m)).toBeCloseTo(0.125, 12); /* 16 分おきのラベル・補助線なし */
+    expect(snapGridSec(400, m)).toBeCloseTo(0.125, 12); /* 拍おきのラベル・16 分の補助線 */
+    expect(snapGridSec(124, m)).toBeCloseTo(0.125, 12);
+    expect(snapGridSec(123, m)).toBeCloseTo(0.5, 12); /* 1 小節おきのラベル・拍の補助線 */
+    expect(snapGridSec(70, m)).toBeCloseTo(0.5, 12);
+    expect(snapGridSec(30, m)).toBeCloseTo(2, 12); /* 2 小節おきのラベル・1 小節の補助線 */
+    expect(snapGridSec(8, m)).toBeCloseTo(4, 12);
+  });
+
+  it("テンポが変われば格子も変わる", () => {
+    /* 90BPM・70px/s: 拍は 46.7px（ラベルは 1 小節おき）→ 格子は拍 = 0.666…s。 */
+    expect(snapGridSec(70, meterOf(90))).toBeCloseTo(2 / 3, 12);
+    /* 60BPM: 拍が 70px でラベルが拍おきになり、補助線の 16 分（0.25s）が格子。 */
+    expect(snapGridSec(70, meterOf(60))).toBeCloseTo(0.25, 12);
+    /* 240BPM: 1 小節 70px でラベルは 1 小節おき、補助線の拍（0.25s）が格子。 */
+    expect(snapGridSec(70, meterOf(240))).toBeCloseTo(0.25, 12);
+  });
+
+  it("どのテンポ・どのズームでも、格子は 16 分の整数倍で、ルーラーの線と同じ", () => {
+    for (const bpm of [BPM_MIN, 90, 120, 174, BPM_MAX]) {
+      const mm = meterOf(bpm);
+      for (let pps = 8; pps <= 400; pps += 7) {
+        const { major, minor } = pickBarRulerStep(pps, mm);
+        expect(snapGridSec(pps, mm), `${bpm}BPM ${pps}px/s`).toBeCloseTo((minor || major) * sixteenthSec(mm), 12);
+      }
+    }
   });
 });

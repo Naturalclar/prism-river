@@ -206,6 +206,8 @@ export type Snapshot = {
   metronomeVol: number;
   /** ルーラーと時計の表示（小節・拍 / 時間・#211）。 */
   timeDisplay: TimeDisplay;
+  /** 拍の格子へのスナップ（#212）が ON か。端末の設定で、プロジェクトには保存しない。 */
+  gridSnap: boolean;
   masterVol: number;
   busVol: BusVols;
   /** バスの表示名（#209）。画面のバス名はすべてここから引く。 */

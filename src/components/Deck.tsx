@@ -304,6 +304,22 @@ export function Deck({
           >
             自動保存 {auto ? "ON" : "OFF"}
           </button>
+          {/* 拍の格子へのスナップ（#212）。プロジェクトではなくこの端末の設定で、
+              自動保存の切り替えと同じ並びに置く（Deck 本体には足さない）。 */}
+          <button
+            role="menuitemcheckbox"
+            tabIndex={-1}
+            aria-checked={snap.gridSnap}
+            data-testid="gridsnap"
+            title={
+              snap.gridSnap
+                ? "クリップの移動・トリム・ループ範囲を、ルーラーの小節・拍の線に吸着させる（細かさはズームで変わる）。Shift を押している間は吸着しない"
+                : "拍の格子への吸着は切ってある。他のクリップの端と 0 秒には今までどおり吸着する"
+            }
+            onClick={() => engine.setGridSnap(!snap.gridSnap)}
+          >
+            拍にスナップ {snap.gridSnap ? "ON" : "OFF"}
+          </button>
           {savedAt !== null && idle && (
             <button role="menuitem" tabIndex={-1} disabled={storeBusy} onClick={onRestore}>
               前回を復元
