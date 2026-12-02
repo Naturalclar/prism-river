@@ -4,6 +4,7 @@ import type { DrumPattern } from "../lib/drums";
 import type { RollPattern } from "../lib/pianoroll";
 import type { BusId, BusNames, BusVols } from "../lib/store";
 import type { LoopRange } from "../lib/loop";
+import type { TimeDisplay } from "../lib/bars";
 import type { StretchParams } from "../lib/stretch";
 import type { TakeHost } from "../lib/takes";
 
@@ -193,6 +194,8 @@ export type Snapshot = {
   duration: number;
   /** プロジェクトのテンポ（BPM・#210）。正本は Engine で、ここは表示用の写し。 */
   bpm: number;
+  /** ルーラーと時計の表示（小節・拍 / 時間・#211）。 */
+  timeDisplay: TimeDisplay;
   masterVol: number;
   busVol: BusVols;
   /** バスの表示名（#209）。画面のバス名はすべてここから引く。 */
