@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { defaultFxMeta, PROJECT_VERSION, type ProjectMeta } from "./store";
-import { buildZip } from "./zip";
-import { audioEntryName, packProject, unpackProject } from "./projectfile";
+import { blobSrcNames } from "./store";
+import { buildZip, readZip } from "./zip";
+import { audioEntryName, looseSrcNames, missingAudio, packProject, packRawSave, unpackProject } from "./projectfile";
 
 const meta: ProjectMeta = {
   version: PROJECT_VERSION,
@@ -120,5 +121,69 @@ describe("packProject / unpackProject", () => {
     const file = await packProject(meta, [new Blob([new Uint8Array([1])])]);
     const r = unpackProject(await bytes(file));
     expect("error" in r && r.error).toMatch(/audio\/1\.json/);
+  });
+});
+
+/* #273: 読めなかった保存を、中身を直さずに持ち出す。 */
+describe("packRawSave / looseSrcNames", () => {
+  const withTakes: ProjectMeta = {
+    ...meta,
+    tracks: [{ ...meta.tracks[0], takes: [take("t1.webm"), null, take("t3.ogg")] }, meta.tracks[1]],
+  };
+
+  it("読める保存なら、元ファイル名の並びは blobSrcNames と同じ", () => {
+    expect(looseSrcNames(JSON.stringify(withTakes))).toEqual(blobSrcNames(withTakes));
+    expect(looseSrcNames(JSON.stringify(meta))).toEqual(blobSrcNames(meta));
+  });
+
+  it("検証に通らないメタからも、分かる範囲で名前を拾う", () => {
+    expect(looseSrcNames('{"version":99,"tracks":[{"srcName":"a.wav"},{"name":"x"},{"srcName":"b.mp3"}]}')).toEqual([
+      "a.wav",
+      "",
+      "b.mp3",
+    ]);
+    expect(looseSrcNames("{oops")).toEqual([]);
+    expect(looseSrcNames("null")).toEqual([]);
+    expect(looseSrcNames('{"tracks":"x"}')).toEqual([]);
+  });
+
+  it("メタは文字列のまま、音声はキーの番号で全部入る（拾えない名前は .bin）", async () => {
+    const json = '{"version":99,"tracks":[{"srcName":"a.wav"}]}';
+    const file = await packRawSave(json, [
+      { key: 0, blob: new Blob([new Uint8Array([1, 2])]) },
+      { key: 1, blob: new Blob([new Uint8Array([3])]) },
+      { key: "odd/key", blob: new Blob([new Uint8Array([4])]) },
+    ]);
+    const entries = readZip(await bytes(file));
+    expect(entries.map((e) => e.name)).toEqual(["project.json", "audio/0.wav", "audio/1.bin", "audio/odd%2Fkey.bin"]);
+    expect(new TextDecoder().decode(entries[0].data)).toBe(json);
+    expect(entries[1].data).toEqual(new Uint8Array([1, 2]));
+  });
+
+  it("メタが求める音声のうち、無い番号を返す", () => {
+    const json = '{"tracks":[{"srcName":"a.wav"},{"srcName":"b.wav","takes":[null,{"srcName":"c.wav"}]}]}';
+    expect(missingAudio(json, [0, 2])).toEqual([1]);
+    expect(missingAudio(json, [0, 1, 2, 7])).toEqual([]);
+    expect(missingAudio(json, [])).toEqual([0, 1, 2]);
+    expect(missingAudio("{oops", [])).toEqual([]);
+  });
+
+  it("壊れたメタも、そのまま入る", async () => {
+    const file = await packRawSave("{oops", [{ key: 0, blob: new Blob(["x"]) }]);
+    const entries = readZip(await bytes(file));
+    expect(new TextDecoder().decode(entries[0].data)).toBe("{oops");
+    expect(entries[1].name).toBe("audio/0.bin");
+  });
+
+  it("読める保存を書き出したものは、普通の .prism として開ける", async () => {
+    const blobs = ["one", "two", "three", '{"bpm":120}'].map((s) => new Blob([s]));
+    const file = await packRawSave(
+      JSON.stringify(withTakes),
+      blobs.map((blob, key) => ({ key, blob })),
+    );
+    const r = unpackProject(await bytes(file));
+    if ("error" in r) throw new Error(r.error);
+    expect(r.meta).toEqual(withTakes);
+    expect(await r.blobs[2].text()).toBe("three");
   });
 });
