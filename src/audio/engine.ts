@@ -113,6 +113,7 @@ import {
 import {
   carve,
   clipAt,
+  clipPlays,
   endOf,
   lengthOf,
   placeOf,
@@ -1428,8 +1429,7 @@ export class Engine {
    * トラックを複製して元の直後に挿入し、複製側を選択する（#77）。
    * `buf` と `srcBytes` は再生・保存時に読むだけの不変データなので**参照を共有**
    * する——コピーすると PCM がまるごと倍になるだけ（10分ステレオ1本で約202MB）。
-   * 共有のぶん、テレメトリの RAM 表示（トラックごとの合計）は実メモリより
-   * 大きく出るが、表示は現状のままにしてある。
+   * テレメトリの RAM 表示は同じバッファを 1 回だけ数える（#255 の分割と同じ）。
    */
   duplicate(id: string): void {
     const src = this.find(id);
@@ -2052,11 +2052,13 @@ export class Engine {
   }
 
   private refreshTelemetry(): void {
-    /* 使っていないテイクの PCM もメモリには乗っている（#162）。 */
-    const ram = this.tracks.reduce(
-      (n, t) => n + t.sources.reduce((m, k) => m + k.buf.length * k.buf.numberOfChannels * 4, 0),
-      0,
-    );
+    /* 使っていないテイクの PCM もメモリには乗っている（#162）。同じバッファは 1 回だけ
+       数える——分割したクリップ（#255）と複製したトラック（#77）は参照を共有していて、
+       実際のメモリは増えていない。 */
+    const bufs = new Set<AudioBuffer>();
+    for (const t of this.tracks) for (const k of t.sources) bufs.add(k.buf);
+    let ram = 0;
+    for (const b of bufs) ram += b.length * b.numberOfChannels * 4;
     this.telemetry = {
       ...this.telemetry,
       decoded: this.decodeTotal ? `${this.decodeTotal.toFixed(0)} ms` : "—",
@@ -4682,16 +4684,18 @@ export class Engine {
       /* 録り直しの録音先は、録音が終わるまで鳴らさない（#164）。 */
       if (t === this.recTarget) continue;
       this.syncRoom(t);
-      for (const c of t.clips) {
+      /* クリップごとに AudioBufferSourceNode を 1 つ（#255）。どこから鳴らすかは書き出しと
+         同じ `clipPlays` が決める。同じソースを指すクリップは同じバッファを読むだけなので、
+         PCM は増えない。 */
+      for (const p of clipPlays(t.clips, this.seekAt)) {
+        const c = t.clips[p.index];
         const eff = c.trimEnd - c.trimStart;
-        const local = this.seekAt - c.offset;
-        if (local >= eff) continue;
         const s = ctx.createBufferSource();
         s.buffer = c.source.buf;
         /* フェードは音量ミキサー（t.gain）とは別の GainNode に張る。 */
         if (c.fadeIn > 0 || c.fadeOut > 0) {
           const f = ctx.createGain();
-          scheduleFades(f.gain, at - local, eff, c.fadeIn, c.fadeOut);
+          scheduleFades(f.gain, at + (c.offset - this.seekAt), eff, c.fadeIn, c.fadeOut);
           s.connect(f);
           f.connect(t.gain);
           c.fade = f;
@@ -4699,8 +4703,7 @@ export class Engine {
           s.connect(t.gain);
         }
         /* トリムは非破壊なので、start の第2・第3引数でバッファ内の範囲を切る。 */
-        if (local >= 0) s.start(at, c.trimStart + local, eff - local);
-        else s.start(at - local, c.trimStart, eff);
+        s.start(at + (p.at - this.seekAt), p.start, p.dur);
         c.src = s;
       }
     }

@@ -1,4 +1,4 @@
-import { endOf } from "../lib/clips";
+import { clipPlays, endOf } from "../lib/clips";
 import { BUS_IDS, type BusId, type BusVols } from "../lib/store";
 import { connectRoom, insertFxChain, ROOM_SECONDS, scheduleFades } from "./graph";
 import type { Downloads, Track } from "./types";
@@ -42,30 +42,28 @@ export async function renderMix(
     busG[bus] = g;
   }
   for (const t of audible) {
-    const plays = t.clips.filter((c) => {
-      const skip = Math.max(0, origin - c.offset);
-      return skip < c.trimEnd - c.trimStart && !(preview && c.offset >= dur);
-    });
+    /* どのクリップをどこから鳴らすかは、再生（`Engine.play`）と同じ `clipPlays` で決める
+       （#255）。鳴らすクリップが 1 つも無いトラックはノードも組まない。 */
+    const plays = clipPlays(t.clips, origin).filter((p) => !(preview && t.clips[p.index].offset >= dur));
     if (!plays.length) continue;
     const g = off.createGain();
     const p = off.createStereoPanner();
     g.gain.value = t.vol;
     p.pan.value = t.panv;
-    for (const c of plays) {
+    for (const play of plays) {
+      const c = t.clips[play.index];
       const eff = c.trimEnd - c.trimStart;
-      const clipAt = c.offset - origin;
-      const skip = Math.max(0, -clipAt);
       const s = off.createBufferSource();
       s.buffer = c.source.buf;
       if (c.fadeIn > 0 || c.fadeOut > 0) {
         const f = off.createGain();
-        scheduleFades(f.gain, clipAt, eff, c.fadeIn, c.fadeOut);
+        scheduleFades(f.gain, c.offset - origin, eff, c.fadeIn, c.fadeOut);
         s.connect(f);
         f.connect(g);
       } else {
         s.connect(g);
       }
-      s.start(Math.max(0, clipAt), c.trimStart + skip, eff - skip);
+      s.start(play.at - origin, play.start, play.dur);
     }
     /* エフェクトはプレーンなデータからオフライン側のノードを組み直す。組み方は
        リアルタイムと同じ関数（#260）。素通しの要素（EQ 全バンド 0dB・コンプ OFF）は
