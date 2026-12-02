@@ -223,6 +223,22 @@ test("点にフォーカスがあっても、Alt+↑↓ はテンポではなく
   await expect(page.getByTestId("track-head").first()).toContainText("tt-alt-b");
 });
 
+test("点にフォーカスがあるときの Ctrl+Backspace / Ctrl+Delete は点を消し、選択中のトラックは消さない", async ({ page }) => {
+  await load(page, [makeTone("tt-mod-del.wav", 440, 12)]);
+  await openLane(page);
+  await addPointAt(page, 4);
+  await addPointAt(page, 8);
+  await page.getByTestId("clip").click();
+  await expect(page.getByTestId("track-head").first()).toHaveClass(/selected/);
+  await point(page, 2).focus();
+  await page.keyboard.press("Control+Backspace");
+  await expect(page.getByTestId("tempo-point")).toHaveCount(2);
+  await expect(page.getByTestId("track-head")).toHaveCount(1);
+  await page.keyboard.press("Control+Delete");
+  await expect(page.getByTestId("tempo-point")).toHaveCount(1);
+  await expect(page.getByTestId("track-head")).toHaveCount(1);
+});
+
 test("点を左右にドラッグすると拍に吸着して動き、上下でテンポが変わる（離したときに確定）", async ({ page }) => {
   await load(page, [makeTone("tt-drag.wav", 440, 12)]);
   await openLane(page);
@@ -434,6 +450,17 @@ test("テンポの変わり目をまたぐドラムは、変わり目より後�
   /* 変わり目より後ろ（8 秒）へ動かすと、全体が 60BPM で作り直される。 */
   await moveClip(page, 0, 8 * PPS);
   await expect(page.getByTestId("log")).toContainText(/— 60BPM \/ 2小節/, { timeout: 15_000 });
+  const clipW = async () => (await page.getByTestId("clip").boundingBox())?.width ?? 0;
+  /* 8 秒の所では全体が 60BPM: 2 小節で 8 秒（560px）。 */
+  await expect.poll(clipW, { timeout: 15_000 }).toBeCloseTo(8 * PPS, 0);
+
+  /* 移動を戻すと、元の位置（またぐ所）のテンポで作り直される: 2 + 4 秒（420px）。 */
+  await page.keyboard.press("Control+z");
+  await expect.poll(async () => (await savedProject(page))?.tracks[0]?.offset, { timeout: 15_000 }).toBe(0);
+  await expect.poll(clipW, { timeout: 15_000 }).toBeCloseTo(6 * PPS, 0);
+  /* やり直すと、また 60BPM の 8 秒。 */
+  await page.keyboard.press("Control+Shift+z");
+  await expect.poll(clipW, { timeout: 15_000 }).toBeCloseTo(8 * PPS, 0);
 });
 
 test("変わり目をまたぐドラムの作り直しを待っている間の保存も、読み戻すと載った後と同じ長さ", async ({ page }) => {

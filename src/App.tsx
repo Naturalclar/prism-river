@@ -57,13 +57,21 @@ function initialRackOpen(): boolean {
 
 /* テンポのレーンの点（#216）が自分で扱うキー。点にフォーカスがあるときは全体のキー操作に
    使わない（Delete で選択中のトラックを消さない）。Space などほかのキーは今までどおり
-   全体のもの（点はボタンなので、Space は再生のまま）。修飾キー付き（Alt+↑↓ のトラックの
+   全体のもの（点はボタンなので、Space は再生のまま）。修飾キー付きの矢印（Alt+↑↓ のトラックの
    並べ替え・#254 など）も全体のまま。 */
 const TEMPO_POINT_KEYS = new Set(["Delete", "Backspace", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"]);
 
 function ownsKeys(target: EventTarget | null, key?: string, modified = false): boolean {
   if (!(target instanceof HTMLElement)) return false;
-  if (key !== undefined && !modified && TEMPO_POINT_KEYS.has(key) && target.closest("[data-tempo-point]")) return true;
+  /* 修飾キー付きで全体に回すのは矢印だけ（Alt+↑↓ の並べ替え）。Delete / Backspace は修飾キーが
+     付いていても点のもの——⌘+Backspace などで選択中のトラックを消さない。 */
+  if (
+    key !== undefined &&
+    TEMPO_POINT_KEYS.has(key) &&
+    !(modified && key.startsWith("Arrow")) &&
+    target.closest("[data-tempo-point]")
+  )
+    return true;
   if (target.isContentEditable) return true;
   if (target.closest("[role=menu]")) return true;
   if (target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement) return true;

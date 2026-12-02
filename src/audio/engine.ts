@@ -1052,6 +1052,9 @@ export class Engine {
     const map = normalizeTempoMap(compact, compact[0]?.beat === 0 ? compact[0].bpm : DEFAULT_BPM);
     if (this.tempoLocked()) return "";
     this.setTempoMap(map);
+    /* 読み込みは履歴に載らない編集なので、テンポだけを積んで残さない（最初の Ctrl+Z が
+       トラックを残したままテンポだけを戻してしまう）。ほかの載らない編集と同じく空にする。 */
+    this.endUndo();
     const clipped = tempos.some((p) => p.bpm < BPM_MIN || p.bpm > BPM_MAX);
     /* 0 拍に補った点のぶんを数えない。上限で後ろを捨てたなら黙らない。 */
     const cut = compact.length > TEMPO_POINTS_MAX;
@@ -3740,6 +3743,9 @@ export class Engine {
       t.fadeIn = clamp(fit(s.fadeIn), 0, eff);
       t.fadeOut = clamp(fit(s.fadeOut), 0, Math.max(0, eff - t.fadeIn));
       t.peaks = null;
+      /* 置き場所でテンポが変わるドラム / 打ち込み（#216）は、戻した位置のテンポで作り直す
+         （`commitOffset` と同じ）。動かした先のテンポの音のまま残さない。 */
+      this.retimePatterns();
       this.rebuildIfPlaying();
       this.touched();
       return true;
