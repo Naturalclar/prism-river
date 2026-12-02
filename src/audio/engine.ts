@@ -3,6 +3,7 @@ import { prepareGroupPitch, type PitchState } from "./group-pitch";
 import { MixPlans } from "./mix-plans";
 import { MAX_COMPARE_SECONDS, playComparison, prepareComparison, prepareMixPair, type PreparedPair, type CompareSide } from "./comparison";
 import { encodeMp3InWorker } from "./mp3";
+import { measureLoudnessInWorker } from "./loudness";
 import {
   decodeDrumPattern,
   emptyPattern,
@@ -23,6 +24,7 @@ import {
   type RollPattern,
 } from "../lib/pianoroll";
 import { MP3_KBPS } from "../lib/mp3";
+import { formatLoudness } from "../lib/loudness";
 import { nextNumber } from "../lib/naming";
 import { computePeaks, type Peaks } from "../lib/peaks";
 import {
@@ -345,6 +347,8 @@ export class Engine {
   private bouncing = false;
   private webmBusy = false;
   private mp3Busy = false;
+  /* 書き出さずにラウドネスだけ測っている最中（#243）。 */
+  private loudBusy = false;
   /* .prism の書き出し中（#160）。音声の書き出しの排他（exporting）には含めない。 */
   private projectBusy = false;
   private message = "音声ファイルを読み込むと計測が始まります。";
@@ -483,6 +487,7 @@ export class Engine {
       openingMidi: this.openingMidi,
       webmBusy: this.webmBusy,
       mp3Busy: this.mp3Busy,
+      loudBusy: this.loudBusy,
       projectBusy: this.projectBusy,
     };
   }
@@ -3439,7 +3444,7 @@ export class Engine {
    * メモリが倍になるうえ、ログ行が1つしかないので後着が先の結果を消す。
    */
   private get exporting(): boolean {
-    return this.bouncing || this.webmBusy || this.mp3Busy;
+    return this.bouncing || this.webmBusy || this.mp3Busy || this.loudBusy;
   }
 
   async bounce(scope: "mix" | "selection" = "mix"): Promise<void> {
@@ -3456,13 +3461,14 @@ export class Engine {
     try {
       const { rendered: output, ms } = await this.renderMix(dur, range);
       const wav = encodeWav(output);
+      const loud = await this.loudnessNote(output);
       const rt = (dur / (ms / 1000)).toFixed(0);
       const size = (wav.size / 1048576).toFixed(1);
       this.report(
         `レンダー完了: ${output.duration.toFixed(2)}s / ${size}MB / 実時間の約${rt}倍速。保存を試みています …`,
       );
 
-      await deliverWav(wav, rt, size, (m) => this.report(m), range ? "prism-river-selection.wav" : undefined);
+      await deliverWav(wav, rt, size, (m) => this.report(m + loud), range ? "prism-river-selection.wav" : undefined);
     } catch (err) {
       this.report(`書き出しに失敗しました: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
@@ -3514,16 +3520,19 @@ export class Engine {
       }
       this.report("webm 書き出し: まずミックスをレンダーしています …");
       const { rendered } = await this.renderMix(dur);
+      /* 実時間の録音を待つ間に測っておく（loudnessNote は reject しない）。 */
+      const measuring = this.loudnessNote(rendered, "ラウドネス（エンコード前）");
       const blob = await recordToWebm(ctx, rendered, (el, total) =>
         this.report(`webm 書き出し中（実時間）… ${el.toFixed(0)}s / ${total.toFixed(0)}s`),
       );
+      const loud = await measuring;
       const size = (blob.size / 1048576).toFixed(1);
       this.telemetry = { ...this.telemetry, webm: `${rendered.duration.toFixed(1)} s（実時間）` };
       const ok = await deliverBlob(blob, "prism-river-mix.webm");
       this.report(
-        ok
+        (ok
           ? `webm を書き出しました: ${dur.toFixed(2)}s / ${size}MB（Opus・実時間の1.0倍。WAV の一括レンダーと違い実時間かかるのは仕様）。`
-          : `webm のレンダーは完了（${size}MB）。ただしこのビューではファイル保存が使えません。`,
+          : `webm のレンダーは完了（${size}MB）。ただしこのビューではファイル保存が使えません。`) + loud,
       );
     } catch (err) {
       this.report(`webm の書き出しに失敗しました: ${err instanceof Error ? err.message : String(err)}`);
@@ -3548,21 +3557,64 @@ export class Engine {
     try {
       const { rendered, ms: renderMs } = await this.renderMix(dur);
       this.report("MP3 書き出し: WASM（LAME）でエンコード中 …");
+      /* エンコードと並べて測る（別の Worker。loudnessNote は reject しない）。 */
+      const measuring = this.loudnessNote(rendered, "ラウドネス（エンコード前）");
       const { bytes, ms: encodeMs } = await encodeMp3InWorker(rendered);
+      const loud = await measuring;
       const blob = new Blob([bytes], { type: "audio/mpeg" });
       const rt = (dur / (encodeMs / 1000)).toFixed(0);
       this.telemetry = { ...this.telemetry, mp3: `${encodeMs.toFixed(0)} ms（約${rt}倍速）` };
       const size = (blob.size / 1048576).toFixed(2);
       const ok = await deliverBlob(blob, "prism-river-mix.mp3");
       this.report(
-        ok
+        (ok
           ? `MP3 を書き出しました: ${dur.toFixed(2)}s / ${size}MB（CBR ${MP3_KBPS}kbps）。レンダー ${renderMs.toFixed(0)}ms + エンコード ${encodeMs.toFixed(0)}ms — エンコードは実時間の約${rt}倍速。`
-          : `MP3 のエンコードは完了（${size}MB / 実時間の約${rt}倍速）。ただしこのビューではファイル保存が使えません。`,
+          : `MP3 のエンコードは完了（${size}MB / 実時間の約${rt}倍速）。ただしこのビューではファイル保存が使えません。`) + loud,
       );
     } catch (err) {
       this.report(`MP3 の書き出しに失敗しました: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
       this.mp3Busy = false;
+      this.emit();
+    }
+  }
+
+  /**
+   * 書き出しのログに添えるラウドネスの一文（#243）。先頭に空白を付けて返すので、
+   * 完了の文の後ろにそのまま足せる。計測に失敗しても書き出しは止めない——
+   * 書き出したファイル自体は正しいので、添え書きだけを諦める。
+   */
+  private async loudnessNote(buf: AudioBuffer, label = "ラウドネス"): Promise<string> {
+    try {
+      const { loudness } = await measureLoudnessInWorker(buf);
+      return ` ${label}: ${formatLoudness(loudness)}。`;
+    } catch {
+      return "";
+    }
+  }
+
+  /**
+   * 書き出さずにミックスのラウドネスとトゥルーピークだけ測る（#243）。
+   * 書き出しと同じオフラインレンダーの結果を測るので、出る値は WAV の書き出しの
+   * ログと同じ。レンダーは走らせるので、書き出しと同じ排他（exporting）に入れる。
+   */
+  async measureLoudness(): Promise<void> {
+    const dur = this.total();
+    if (!dur || this.exporting) return;
+    this.audio();
+    this.loudBusy = true;
+    this.say("ラウドネスを測っています …");
+    try {
+      const { rendered, ms: renderMs } = await this.renderMix(dur);
+      const { loudness, ms } = await measureLoudnessInWorker(rendered);
+      const rt = (rendered.duration / (ms / 1000)).toFixed(0);
+      this.report(
+        `ミックスのラウドネス: ${formatLoudness(loudness)}（${rendered.duration.toFixed(2)}s を レンダー ${renderMs.toFixed(0)}ms + 計測 ${ms.toFixed(0)}ms — 計測は実時間の約${rt}倍速）。`,
+      );
+    } catch (err) {
+      this.report(`ラウドネスの計測に失敗しました: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      this.loudBusy = false;
       this.emit();
     }
   }
