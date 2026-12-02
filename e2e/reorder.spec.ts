@@ -43,6 +43,23 @@ async function exportWav(page: Page, name: string): Promise<Buffer> {
   return readFileSync(putCopy(name, tmp));
 }
 
+/** 2 つの WAV（16bit）のサンプルの差。最大の差・違ったサンプルの数・振幅の最大。 */
+function wavDiff(a: Buffer, b: Buffer) {
+  const va = new DataView(a.buffer, a.byteOffset, a.byteLength);
+  const vb = new DataView(b.buffer, b.byteOffset, b.byteLength);
+  let max = 0;
+  let differing = 0;
+  let peak = 0;
+  for (let i = 44; i + 1 < Math.min(a.byteLength, b.byteLength); i += 2) {
+    const x = va.getInt16(i, true);
+    const d = Math.abs(x - vb.getInt16(i, true));
+    if (d > 0) differing++;
+    max = Math.max(max, d);
+    peak = Math.max(peak, Math.abs(x));
+  }
+  return { max, differing, samples: (a.byteLength - 44) / 2, peak };
+}
+
 test("3 本目のヘッダを 1 本目の上へドラッグすると、ヘッダとレーンがその順になる", async ({ page }) => {
   await load3(page);
   const before = await colors(page);
@@ -234,7 +251,7 @@ test("再生中に並べ替えても、音が途切れず再生位置もずれ�
   expect(await calls()).toBe(3);
 });
 
-test("並べ替えの前後で、書き出した WAV が一致する", async ({ page }) => {
+test("並べ替えの前後で、書き出した WAV が一致する（16bit の丸め 1 段以内）", async ({ page }) => {
   await load3(page);
   /* トラックごとに違う設定を載せ、「設定がトラックに付いたまま動く」ことも一緒に見る。 */
   await setRange(page, '[aria-label="ordA の音量"]', 0.5);
@@ -254,7 +271,17 @@ test("並べ替えの前後で、書き出した WAV が一致する", async ({ 
 
   const after = await exportWav(page, "reorder-after.wav");
   expect(after.byteLength).toBe(before.byteLength);
-  expect(after.equals(before)).toBe(true);
+  /* ヘッダ（長さ・チャンネル数・サンプルレート）は完全に同じ。 */
+  expect(after.subarray(0, 44).equals(before.subarray(0, 44))).toBe(true);
+  /* サンプルは 16bit の 1 段（±1）まで許す。ミックスは float32 の足し算で、足す順が変わると
+     最下位ビットが変わりうる——ブラウザが入力を足す順はこちらから決められず、手元の Chrome では
+     バイト単位で一致したが、CI の Chromium では一致しなかった。16bit へ丸める境目をまたいだ
+     サンプルだけが 1 段ずれる。トラックの取り違え・設定の付け替えなら桁違いにずれるので、
+     「順番が音に影響しない」はこの幅で見分けられる。 */
+  const diff = wavDiff(before, after);
+  expect(diff.max, JSON.stringify(diff)).toBeLessThanOrEqual(1);
+  /* 念のため、無音どうしを比べていないことも見る。 */
+  expect(diff.peak).toBeGreaterThan(1000);
 });
 
 test("並べ替えた順番が、リロード後も .prism の往復でも残る", async ({ page }) => {
