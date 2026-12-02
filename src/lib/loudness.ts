@@ -2,7 +2,9 @@
  * ラウドネス（ITU-R BS.1770-4 の Integrated LUFS）とトゥルーピークの計測（#243）。
  *
  * 書き出したミックス（レンダー済みの PCM）をオフラインで測るための純粋関数。
- * 再生中の表示（Momentary / Short-term）は #261 で、ここには無い。
+ * 再生中の表示（Momentary / Short-term・#261）も、K 特性の係数（`kWeightingIir`）・
+ * 100ms の刻み・ゲーティング（`gatedLufs`）はここのものを使う（`liveloudness.ts`）。
+ * 式を二か所に持つと、書き出しの値と再生中の値が黙ってずれる。
  *
  * チャンネルの重みは全部 1.0 で足す。BS.1770 はサラウンドの Ls / Rs だけ 1.41 倍に
  * するが、このアプリのミックスはステレオ（L / R とも 1.0）なので区別していない。
@@ -31,8 +33,11 @@ const HPF_HZ = 38.13547087602444;
 const HPF_Q = 0.5003270373238773;
 
 /** ゲーティングブロックは 400ms、75% 重ねるので 100ms ずつ進む。 */
-const STEP_SEC = 0.1;
+export const STEP_SEC = 0.1;
 const STEPS_PER_BLOCK = 4;
+/** Momentary は 400ms（＝ゲーティングブロック 1 つ）、Short-term は 3 秒の窓（EBU R128）。 */
+export const MOMENTARY_STEPS = STEPS_PER_BLOCK;
+export const SHORT_TERM_STEPS = 30;
 const ABSOLUTE_GATE_LUFS = -70;
 const RELATIVE_GATE_LU = -10;
 /** 1kHz の正弦波で K 特性のゲイン（+0.691dB）を打ち消すための規格の定数。 */
@@ -66,12 +71,29 @@ export function kWeighting(sampleRate: number): [Biquad, Biquad] {
 }
 
 /**
+ * K 特性の 2 段を `IIRFilterNode` に渡す形（分子 / 分母の係数列）にしたもの（#261）。
+ * 再生中の計測はこれでノードを組む。`BiquadFilterNode` だと近似になる: Web Audio の
+ * highshelf は Q を取らず中点のゲインも固定（√A）で、highpass は通過域を 1 に正規化する
+ * ので、規格の値をそのまま渡すと 48kHz で 1.5kHz 付近が 0.49dB、1kHz でも 0.26dB ずれる
+ * （パラメータを当てはめ直せば 0.04dB まで寄るが、一致はしない）。`IIRFilterNode` なら
+ * この係数がそのまま通って一致する（PR #293 の説明）。
+ */
+export function kWeightingIir(sampleRate: number): { feedforward: number[]; feedback: number[] }[] {
+  return kWeighting(sampleRate).map((q) => ({ feedforward: [q.b0, q.b1, q.b2], feedback: [1, q.a1, q.a2] }));
+}
+
+/** 100ms の刻みのサンプル数。オフラインと再生中で同じ値を使う。 */
+export function stepFrames(sampleRate: number): number {
+  return Math.max(1, Math.round(sampleRate * STEP_SEC));
+}
+
+/**
  * K 特性を掛けたあとの 100ms ごとのエネルギー（全チャンネルの二乗和）。
  * 400ms ブロックは 100ms 刻みで重なるので、100ms ぶんを先に畳んでおけば
  * 各ブロックは 4 つ足すだけで済み、サンプルを 4 回なめ直さなくてよい。
  */
-function stepEnergies(channels: readonly Float32Array[], sampleRate: number): { sums: Float64Array; step: number } {
-  const step = Math.max(1, Math.round(sampleRate * STEP_SEC));
+export function stepEnergies(channels: readonly Float32Array[], sampleRate: number): { sums: Float64Array; step: number } {
+  const step = stepFrames(sampleRate);
   const frames = channels.reduce((n, c) => Math.min(n, c.length), Infinity);
   const steps = Number.isFinite(frames) ? Math.floor(frames / step) : 0;
   const sums = new Float64Array(steps);
@@ -104,6 +126,11 @@ function stepEnergies(channels: readonly Float32Array[], sampleRate: number): { 
 
 const toLufs = (meanSquare: number) => OFFSET_DB + 10 * Math.log10(meanSquare);
 
+/** 平均二乗（K 特性を掛け、チャンネルを足したもの）→ LUFS。0 は -Infinity。 */
+export function meanSquareLufs(meanSquare: number): number {
+  return meanSquare > 0 ? toLufs(meanSquare) : -Infinity;
+}
+
 /**
  * Integrated loudness（LUFS）。400ms ブロックの平均二乗を、絶対ゲート（-70 LUFS）と
  * 相対ゲート（絶対ゲートを通ったブロックの平均から -10 LU）の 2 段でふるってから平均する。
@@ -120,11 +147,22 @@ export function integratedLufs(channels: readonly Float32Array[], sampleRate: nu
     for (let k = 0; k < STEPS_PER_BLOCK; k++) e += sums[j + k];
     blocks[j] = e / per;
   }
+  return gatedLufs(blocks);
+}
+
+/**
+ * 400ms ブロックの平均二乗の列から、ゲーティングを掛けた Integrated loudness（LUFS）。
+ * 絶対ゲート（-70 LUFS）と相対ゲート（絶対ゲートを通ったブロックの平均から -10 LU）の
+ * 2 段でふるってから平均する。通るブロックが無ければ -Infinity。
+ * オフライン（`integratedLufs`）と再生中の累計（#261）の両方がここを通る。
+ */
+export function gatedLufs(blocks: ArrayLike<number>): number {
   const absolute = 10 ** ((ABSOLUTE_GATE_LUFS - OFFSET_DB) / 10);
   const mean = (floor: number) => {
     let total = 0;
     let count = 0;
-    for (const z of blocks) {
+    for (let i = 0; i < blocks.length; i++) {
+      const z = blocks[i];
       if (z > floor) {
         total += z;
         count++;
