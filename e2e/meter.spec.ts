@@ -17,6 +17,27 @@ const pause = (page: Page) => page.getByRole("button", { name: "一時停止", e
 const mic = (page: Page) => page.getByRole("button", { name: "マイクから録音", exact: true });
 const stopRec = (page: Page) => page.getByRole("button", { name: "録音を停止", exact: true });
 
+/**
+ * マイクの入力を途切れない音にする。フェイクマイク（--use-fake-device-for-media-stream）
+ * のビープは 10ms ほどしかなく、マイクを素の入力で開く（#296）と、メーターの短い
+ * 窓に入らないまま数秒過ぎることがある。実際のマイクの音は途切れないので、
+ * ここではメーターが入力を拾って振れるか、だけを見る。
+ */
+async function steadyMic(page: Page) {
+  await page.evaluate(() => {
+    navigator.mediaDevices.getUserMedia = async () => {
+      const ctx = new AudioContext();
+      await ctx.resume();
+      const osc = ctx.createOscillator();
+      osc.frequency.value = 330;
+      const dest = ctx.createMediaStreamDestination();
+      osc.connect(dest);
+      osc.start();
+      return dest.stream;
+    };
+  });
+}
+
 test("ソロにした 1 本のメーターだけが振れ、そのバスとマスターも振れる", async ({ page }) => {
   await load(page, [makeTone("m-a.wav", 440, 8), makeTone("m-b.wav", 330, 8)]);
   await page.getByRole("button", { name: "m-a をソロ", exact: true }).click();
@@ -117,12 +138,12 @@ test("マスターが 0dBFS を超えるとクリップの印が点き、止め�
 });
 
 test("新しいトラックへの録音中は、入力レベルが仮のレーンに出て、マスターには出ない", async ({ page }) => {
+  await steadyMic(page);
   await mic(page).click();
   await expect(page.getByTestId("rec-clip")).toBeVisible();
   const lane = "[data-testid=rec-lane] [data-testid=meter-rec]";
   await expect(page.locator(lane)).toBeVisible();
 
-  /* フェイクマイクはビープを断続的に鳴らすので、1 回は入る長さで見る。 */
   const [input, master] = await Promise.all([meterSwing(page, lane, 2500), meterSwing(page, MASTER, 2500)]);
   expect(input).toBeGreaterThan(0.2);
   expect(master).toBe(0);
@@ -133,6 +154,7 @@ test("新しいトラックへの録音中は、入力レベルが仮のレー�
 });
 
 test("録り直し中は、入力レベルが録音先のトラックのメーターに出て、マスターには出ない", async ({ page }) => {
+  await steadyMic(page);
   await mic(page).click();
   await expect(page.getByTestId("rec-clip")).toBeVisible();
   await page.waitForTimeout(700);

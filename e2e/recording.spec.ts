@@ -25,6 +25,37 @@ test("マイク録音を停止するとトラックが1本増える", async ({ p
   expect((await download).suggestedFilename()).toBe("prism-river-mix.wav");
 });
 
+/* #296: `audio: true` で開くと、ブラウザが通話向けのノイズ抑制・エコー除去・
+   自動音量調整をかけ、伸ばした音が数秒で消えていた。開いたマイクの実際の
+   設定（getSettings）で、3 つとも切れていることを見る。 */
+test("マイクはノイズ抑制・エコー除去・自動音量調整を切って開く", async ({ page }) => {
+  await page.evaluate(() => {
+    const devices = navigator.mediaDevices;
+    const getUserMedia = devices.getUserMedia.bind(devices);
+    devices.getUserMedia = async (constraints) => {
+      const stream = await getUserMedia(constraints);
+      const s = stream.getAudioTracks()[0]?.getSettings() ?? {};
+      document.documentElement.dataset.micSettings = JSON.stringify({
+        echoCancellation: s.echoCancellation,
+        noiseSuppression: s.noiseSuppression,
+        autoGainControl: s.autoGainControl,
+      });
+      return stream;
+    };
+  });
+  await page.getByRole("button", { name: "マイクから録音", exact: true }).click();
+  await expect(page.getByTestId("log")).toContainText("録音中");
+  const settings = await page.locator("html").getAttribute("data-mic-settings");
+  expect(JSON.parse(settings ?? "{}")).toEqual({
+    echoCancellation: false,
+    noiseSuppression: false,
+    autoGainControl: false,
+  });
+  await page.waitForTimeout(500);
+  await page.getByRole("button", { name: "録音を停止", exact: true }).click();
+  await expect(page.getByTestId("track-head")).toHaveCount(1, { timeout: 10_000 });
+});
+
 /* #64: 曲の途中に重ねて録ったトラックが 0秒 に落ちていた回帰。録音を始めた
    位置に置かれること（クリップの left は offset × pxPerSec）を見る。 */
 test("再生に重ねた録音は、録り始めた位置に置かれる", async ({ page }) => {
