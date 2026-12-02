@@ -343,6 +343,7 @@ export function decodeMeta(json: string | null): ProjectMeta | null {
 
 const META_KEY = "prism-river.project";
 const AUTO_KEY = "prism-river.autosave";
+const GRID_SNAP_KEY = "prism-river.gridsnap";
 const RACK_KEY = "prism-river.rack";
 const DB_NAME = "prism-river";
 const DB_STORE = "audio";
@@ -368,6 +369,29 @@ export function setAutoSaveOn(on: boolean): void {
     localStorage.setItem(AUTO_KEY, on ? "on" : "off");
   } catch {
     /* 保存できないだけなので、この設定も諦めてよい。 */
+  }
+}
+
+/**
+ * 拍の格子へのスナップ（#212）を使うか。既定は ON。
+ *
+ * プロジェクトではなく端末の設定にしてある（自動保存の切り替えと同じ置き場所）。
+ * 「格子に合わせて並べたいか」は曲ではなく作業のしかたの好みで、プロジェクトを
+ * 開き直すたびに戻るものではない。localStorage が使えなくても既定の ON で動く。
+ */
+export function gridSnapOn(): boolean {
+  try {
+    return localStorage.getItem(GRID_SNAP_KEY) !== "off";
+  } catch {
+    return true;
+  }
+}
+
+export function setGridSnapOn(on: boolean): void {
+  try {
+    localStorage.setItem(GRID_SNAP_KEY, on ? "on" : "off");
+  } catch {
+    /* 覚えておけないだけで、このセッションの切り替えは効く。 */
   }
 }
 

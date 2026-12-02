@@ -36,10 +36,10 @@ import {
   type RecPass,
   type RecTake,
 } from "../lib/rectake";
-import { DEFAULT_TIME_DISPLAY, isTimeDisplay, type TimeDisplay } from "../lib/bars";
+import { DEFAULT_TIME_DISPLAY, isTimeDisplay, meterOf, snapGridSec, type TimeDisplay } from "../lib/bars";
 import { DEFAULT_BPM, normalizeBpm } from "../lib/grid";
 import { clampLoop, loopEnd, loopStart, makeLoop, type LoopRange } from "../lib/loop";
-import { SNAP_PX, snapEdge, snapOffset } from "../lib/snap";
+import { gridReachSec, gridTargetsNear, SNAP_PX, snapEdge, snapMove } from "../lib/snap";
 import { isProjectFileName, packProject, PROJECT_FILE_NAME, unpackProject } from "../lib/projectfile";
 import {
   isIdentity,
@@ -51,6 +51,8 @@ import {
 import {
   BUS_IDS,
   defaultBusNames,
+  gridSnapOn,
+  setGridSnapOn,
   normalizeBusName,
   takeBlobRanges,
   type BusId,
@@ -291,6 +293,11 @@ export class Engine {
   private bpm = DEFAULT_BPM;
   /** ルーラーと時計を小節・拍で出すか、分・秒で出すか（#211）。2 つで共通の 1 つの設定。 */
   private timeDisplay: TimeDisplay = DEFAULT_TIME_DISPLAY;
+  /**
+   * 拍の格子へのスナップ（#212）を使うか。プロジェクトではなく端末の設定なので、
+   * 新規プロジェクトや読み込みでは変えない（localStorage から読んだ値のまま）。
+   */
+  private gridSnap = gridSnapOn();
   private lastRender: AudioBuffer | null = null;
   private mixRevision = 0;
   private listeningPlan: string | null = null;
@@ -434,6 +441,7 @@ export class Engine {
       duration: this.total(),
       bpm: this.bpm,
       timeDisplay: this.timeDisplay,
+      gridSnap: this.gridSnap,
       masterVol: this.masterVol,
       busVol: { ...this.busVol },
       busNames: { ...this.busNames },
@@ -2586,6 +2594,23 @@ export class Engine {
     this.notifyProjectChanged();
   }
 
+  /**
+   * 拍の格子へのスナップ（#212）の ON / OFF。切っても、他のクリップの端と 0 秒への
+   * 吸着は残る。音もクリップの位置も変わらず、プロジェクトにも保存しない端末の設定
+   * なので、`emit()` だけで締める（保存の通知もしない）。
+   */
+  setGridSnap(on: boolean): void {
+    if (on === this.gridSnap) return;
+    this.gridSnap = on;
+    setGridSnapOn(on);
+    this.say(
+      on
+        ? "拍の格子へのスナップを ON にしました。クリップの移動・トリム・ループ範囲が、ルーラーの小節・拍の線に吸着します。"
+        : "拍の格子へのスナップを OFF にしました。他のクリップの端と 0 秒には今までどおり吸着します。",
+    );
+    this.emit();
+  }
+
   setPxPerSec(v: number): void {
     this.pxPerSec = v;
     for (const t of this.tracks) t.peaks = null;
@@ -2608,10 +2633,13 @@ export class Engine {
       return { offset: raw, snapped: false };
     }
     /* しきい値はピクセルで持つ。ズームインするほど精密になる。 */
-    const r = snapOffset(
+    /* 他クリップの端と 0 秒には左右どちらの端も、拍の格子には左端だけを合わせる
+       （理由は snapMove）。 */
+    const r = snapMove(
       raw,
       t.trimEnd - t.trimStart,
       this.snapTargets(t),
+      this.gridTargets(raw),
       SNAP_PX / this.pxPerSec,
     );
     t.offset = r.offset;
@@ -2629,6 +2657,21 @@ export class Engine {
       targets.push(x.offset, x.offset + (x.trimEnd - x.trimStart));
     }
     return targets;
+  }
+
+  /**
+   * 拍の格子（#212）のうち、`at`（動かしている端・タイムライン上の秒）の近くにある線。
+   * トリムとループ範囲は `snapTargets` の候補に足して同じ `snapEdge` に通し、移動は
+   * 左端だけを合わせる（`snapMove`）。格子とクリップの端が両方しきい値内なら、近い方が勝つ。
+   *
+   * 細かさはズームで決まる（`snapGridSec`: ルーラーの小節表示に見える一番細かい線）。
+   * ルーラーが時間表示でも効く。スナップ OFF のときは空。
+   */
+  private gridTargets(at: number): number[] {
+    if (!this.gridSnap) return [];
+    const interval = snapGridSec(this.pxPerSec, meterOf(this.bpm));
+    const reach = gridReachSec(interval, SNAP_PX / this.pxPerSec);
+    return gridTargetsNear(at, interval, reach);
   }
 
   /** ドラッグを離したときに呼ぶ。ここで初めて React と再生を組み直す。 */
@@ -2664,8 +2707,9 @@ export class Engine {
     let want = sec;
     let point: number | null = null;
     if (snap) {
-      const targets = this.snapTargets(t);
-      const r = snapEdge(toTimeline(sec), targets, SNAP_PX / this.pxPerSec);
+      const at = toTimeline(sec);
+      const targets = [...this.snapTargets(t), ...this.gridTargets(at)];
+      const r = snapEdge(at, targets, SNAP_PX / this.pxPerSec);
       point = r.snapped;
       if (point !== null) want = sec + (r.at - toTimeline(sec));
     }
@@ -3232,14 +3276,17 @@ export class Engine {
   }
 
   /**
-   * ルーラーのドラッグ中に端を吸着させる（#84 のトリムと同じスナップ点）。
+   * ルーラーのドラッグ中に端を吸着させる（#84 のトリムと同じスナップ点。拍の格子
+   * （#212）も同じ）。格子の線は全長より先にもあるが、そこへ吸着することはない——
+   * `sec` は全長までに丸めてあり、全長（＝一番後ろのクリップの終端）自身がスナップ点
+   * なので、その先の線より必ず全長の方が近い。
    * ドラッグ中は React を挟まず DOM を直に書くので、その手前の一点計算だけを
    * Engine から借りる形にしてある。
    */
   snapTime(sec: number, snap = true): number {
     const at = Math.max(0, Math.min(this.total(), sec));
     if (!snap) return at;
-    return snapEdge(at, this.snapTargets(null), SNAP_PX / this.pxPerSec).at;
+    return snapEdge(at, [...this.snapTargets(null), ...this.gridTargets(at)], SNAP_PX / this.pxPerSec).at;
   }
 
   private tick = (): void => {

@@ -192,6 +192,9 @@ test("1280×720 で Deck は1段に収まり、全部の操作にメニューか
   await check("プロジェクト");
   await openMenu(page, "プロジェクト");
   await expect(page.getByTestId("autosave")).toHaveAttribute("role", "menuitemcheckbox");
+  /* 拍の格子へのスナップ（#212）も同じメニューの切り替え。Deck 本体には足さない。 */
+  await expect(page.getByTestId("gridsnap")).toHaveAttribute("role", "menuitemcheckbox");
+  await expect(page.getByTestId("gridsnap")).toHaveAttribute("aria-checked", "true");
 });
 
 test("メニューはキーボードだけで開いて選べ、Escape でボタンに戻る", async ({ page }) => {
