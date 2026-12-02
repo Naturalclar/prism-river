@@ -63,6 +63,22 @@ test("スレッショルドを下げるとゲインリダクションの表示�
   /* トラックヘッダの FX ボタンにも、効いている間だけ印が点く（枠の色が変わる）。 */
   await expect(fxButton).toHaveAttribute("data-comp-active", "");
   const lit = await fxButton.evaluate((el) => getComputedStyle(el).borderTopColor);
+  /* 色だけに頼らない（PR #287 のレビュー指摘 1）。パネルを開いている＝押下中（--accent の塗り）
+     でも、右上の点（::after）と、枠の内側の --bg の輪で見分けられる。支援技術には
+     aria-description で伝える（状態が少し続いてから書く）。 */
+  await expect(fxButton).toHaveAttribute("aria-pressed", "true");
+  const cue = await fxButton.evaluate((el) => {
+    const dot = getComputedStyle(el, "::after");
+    const bg = getComputedStyle(document.body).getPropertyValue("--bg").trim();
+    return { dot: dot.content, dotW: dot.width, shadow: getComputedStyle(el).boxShadow, bg };
+  });
+  expect(cue.dot).toBe('""');
+  expect(cue.dotW).toBe("6px");
+  const [r, g, b] = [1, 3, 5].map((i) => Number.parseInt(cue.bg.slice(i, i + 2), 16));
+  expect(cue.shadow).toContain(`rgb(${r}, ${g}, ${b})`);
+  await expect(fxButton).toHaveAttribute("aria-description", "コンプが効いています");
+  /* 名前は変えない（ほかの spec が「… のエフェクト」で引いている）。 */
+  await expect(fxButton).toHaveAccessibleName("gr のエフェクト");
 
   /* 再生中でもコンプを OFF にすると 0 に戻り、ヘッダの印も消える。 */
   await comp.click();
@@ -77,6 +93,9 @@ test("スレッショルドを下げるとゲインリダクションの表示�
   await expect(value).toHaveText("0.0 dB");
   await expect(meter).toHaveAttribute("aria-valuenow", "0.0");
   await expect(fxButton).not.toHaveAttribute("data-comp-active");
+  /* 停止すると onFrame は来なくなるが、読み上げの文言も消える。 */
+  await expect(fxButton).not.toHaveAttribute("aria-description");
+  expect(await fxButton.evaluate((el) => getComputedStyle(el, "::after").content)).toBe("none");
 });
 
 test("メイクアップ +6dB で書き出しの振幅が約 2 倍になり、コンプ OFF では変わらない（#247）", async ({ page }) => {

@@ -200,24 +200,34 @@ export const dbToGain = (db: number): number => 10 ** (db / 20);
 export const GR_FLOOR_DB = -20;
 /**
  * 「コンプが効いている」とみなすゲインリダクションの深さ（トラックヘッダの印・#247）。
- * 0 ちょうどで判定すると、ニーの裾でわずかに触れているだけでも点きっぱなしになる。
+ * 点けるのと消すのでしきい値を分ける（ヒステリシス）。1 つのしきい値だと、GR がその前後を
+ * 行き来するあいだ印がフレームごとに点滅する。0 ちょうどで点けないのは、ニーの裾で
+ * わずかに触れているだけでも点きっぱなしになるため。
  */
-export const GR_ACTIVE_DB = -0.5;
+export const GR_ACTIVE_ON_DB = -0.5;
+export const GR_ACTIVE_OFF_DB = -0.2;
 
 /**
  * `DynamicsCompressorNode.reduction` の読みを、表示用の値にする（#247）。
  * - `db`: 0 以下に揃えた dB（実装によって符号が違っても、壊れた値でも 0 以下の数にする）
  * - `fill`: メーターの振れ（0〜1。`GR_FLOOR_DB` で 1）
  * - `label`: `-4.2 dB` の形。掛かっていなければ `0.0 dB`（`-0.0` は出さない）
- * - `active`: トラックヘッダの印を点けるか
  */
-export function grReading(reduction: number): { db: number; fill: number; label: string; active: boolean } {
+export function grReading(reduction: number): { db: number; fill: number; label: string } {
   const db = Number.isFinite(reduction) ? -Math.abs(reduction) : 0;
   const shown = Math.round(db * 10) / 10;
   return {
     db,
     fill: Math.min(1, db / GR_FLOOR_DB),
     label: `${shown === 0 ? "0.0" : shown.toFixed(1)} dB`,
-    active: db <= GR_ACTIVE_DB,
   };
+}
+
+/**
+ * トラックヘッダの「コンプが効いている」印の次の状態（#247）。消えているときは
+ * `GR_ACTIVE_ON_DB` より深くなったら点け、点いているときは `GR_ACTIVE_OFF_DB` より
+ * 浅くなるまで点けたままにする。`db` は `grReading` の `db`（0 以下）。
+ */
+export function nextCompActive(prev: boolean, db: number): boolean {
+  return prev ? db <= GR_ACTIVE_OFF_DB : db <= GR_ACTIVE_ON_DB;
 }

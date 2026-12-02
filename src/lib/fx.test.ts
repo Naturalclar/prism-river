@@ -8,6 +8,9 @@ import {
   fxChainFromLegacy,
   fxIsFlat,
   grReading,
+  nextCompActive,
+  GR_ACTIVE_OFF_DB,
+  GR_ACTIVE_ON_DB,
   isLegacyFx,
   normalizeFxChain,
   readFxChain,
@@ -211,22 +214,49 @@ describe("dbToGain", () => {
 
 describe("grReading", () => {
   it("掛かっていなければ 0。-0 を出さない", () => {
-    expect(grReading(0)).toEqual({ db: -0, fill: 0, label: "0.0 dB", active: false });
+    expect(grReading(0)).toEqual({ db: -0, fill: 0, label: "0.0 dB" });
     expect(grReading(-0.04).label).toBe("0.0 dB");
   });
 
   it("dB を 0.1 刻みで出し、メーターは -20dB で振り切る", () => {
-    expect(grReading(-4.24)).toMatchObject({ label: "-4.2 dB", fill: 4.24 / 20, active: true });
+    expect(grReading(-4.24)).toMatchObject({ label: "-4.2 dB", fill: 4.24 / 20 });
     expect(grReading(-35)).toMatchObject({ label: "-35.0 dB", fill: 1 });
   });
 
   it("符号が正で返る実装でも、壊れた値でも 0 以下として読む", () => {
     expect(grReading(3).db).toBe(-3);
-    expect(grReading(Number.NaN)).toMatchObject({ db: 0, label: "0.0 dB", active: false });
+    expect(grReading(Number.NaN)).toMatchObject({ db: 0, label: "0.0 dB" });
   });
 
-  it("ヘッダの印は -0.5dB より深く掛かったときだけ点く", () => {
-    expect(grReading(-0.4).active).toBe(false);
-    expect(grReading(-0.5).active).toBe(true);
+});
+
+/* PR #287 のレビュー指摘 2。点けると消すのしきい値が同じだと、GR が -0.5dB 前後を
+   行き来するあいだヘッダの枠がフレームごとに点滅する。 */
+describe("nextCompActive（ヘッダの印のヒステリシス）", () => {
+  it("消えているときは -0.5dB より深くなって初めて点く", () => {
+    expect(GR_ACTIVE_ON_DB).toBe(-0.5);
+    expect(nextCompActive(false, -0.4)).toBe(false);
+    expect(nextCompActive(false, -0.5)).toBe(true);
+    expect(nextCompActive(false, -6)).toBe(true);
+  });
+
+  it("点いているときは -0.2dB より浅くなるまで消えない", () => {
+    expect(GR_ACTIVE_OFF_DB).toBe(-0.2);
+    expect(nextCompActive(true, -0.3)).toBe(true);
+    expect(nextCompActive(true, -0.2)).toBe(true);
+    expect(nextCompActive(true, -0.1)).toBe(false);
+    expect(nextCompActive(true, 0)).toBe(false);
+  });
+
+  it("-0.5dB 前後を行き来しても、点いたら消えず、消えたら点かない", () => {
+    const wobble = [-0.45, -0.55, -0.45, -0.55, -0.35, -0.6, -0.3];
+    let on = false;
+    const seen = wobble.map((db) => (on = nextCompActive(on, db)));
+    /* 最初に -0.55 で点いた後は、-0.3〜-0.45 に戻っても点いたまま。 */
+    expect(seen).toEqual([false, true, true, true, true, true, true]);
+    let off = true;
+    const fading = [-0.15, -0.3, -0.15, -0.4].map((db) => (off = nextCompActive(off, db)));
+    /* 一度消えたら、-0.5dB より深くならない限り点き直さない。 */
+    expect(fading).toEqual([false, false, false, false]);
   });
 });
