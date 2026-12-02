@@ -53,6 +53,7 @@ test("書き出し中でも 1280 / 1366 / 1440 で Deck の右端に余りが残
       label.data = before;
       return result;
     });
+    console.log(`SLACK-PROBE ${width} ${spacer}`);
     expect(height, `${width}px の Deck の高さ`).toBeLessThan(80);
     expect(spacer, `${width}px の右端の余り`).toBeGreaterThanOrEqual(SLACK);
   }

@@ -48,11 +48,12 @@ test("IBM Plex / Noto Sans JP / Noto Sans Symbols 2 を手元のファイルか�
   expect(await renderedFonts(page, ".clock")).toEqual([{ name: "IBMPlexMono-Medium", custom: true }]);
   expect(await renderedFonts(page, ".brand h1")).toEqual([{ name: "IBMPlexSansCond-Bold", custom: true }]);
 
-  /* 字幅も Plex のもの。100px の「Prism River」は Plex Sans で 509.9px、端末の代替
-     フォント（総称 sans-serif）とは違う幅になる。 */
+  /* 字幅も Plex のもの。1000px の「Prism River」は Plex Sans で約 5099px。端末の代替フォント
+     （総称 sans-serif。DejaVu Sans なら約 5167px）とは 50px 以上違う。CI の Chromium は字の送りを
+     整数 px に丸めるらしく（100px で手元 509.9px、CI 511px）、11 字ぶんの丸めの差を許す。 */
   const [plex, fallback] = await page.evaluate(() => {
     const s = document.createElement("span");
-    s.style.cssText = 'position:absolute; white-space:nowrap; font:400 100px "IBM Plex Sans"';
+    s.style.cssText = 'position:absolute; white-space:nowrap; font:400 1000px "IBM Plex Sans"';
     s.textContent = "Prism River";
     document.body.append(s);
     const a = s.getBoundingClientRect().width;
@@ -61,6 +62,6 @@ test("IBM Plex / Noto Sans JP / Noto Sans Symbols 2 を手元のファイルか�
     s.remove();
     return [a, b];
   });
-  expect(plex).toBeCloseTo(509.9, 0);
-  expect(Math.abs(plex - fallback)).toBeGreaterThan(5);
+  expect(Math.abs(plex - 5099), `Plex Sans の幅 ${plex}px`).toBeLessThan(12);
+  expect(Math.abs(plex - fallback), `代替フォントの幅 ${fallback}px`).toBeGreaterThan(30);
 });
