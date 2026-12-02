@@ -8,7 +8,7 @@
 
 ライセンスは **GPL-3.0**（[`LICENSE`](LICENSE)）。将来 `aubio` や `Rubber Band` など GPL の音楽資産を WASM で持ち込む可能性を残している。
 
-公開先は **https://smashcat.dev/prism-river** 。[`Naturalclar/smashcat.dev`](https://github.com/Naturalclar/smashcat.dev) が Cloudflare Worker としてホスト名を持ち、`/prism-river/*` を GitHub Pages へプロキシしている（`/medley-generator` と同じ構成）。**実体は GitHub Pages のまま**で、`main` への push で更新される（`.github/workflows/ci.yml` の `deploy` ジョブ）。`naturalclar.github.io/prism-river/` でも同じものが開くが、**人に渡すのは smashcat.dev 側**。
+公開先は **https://smashcat.dev/prism-river** 。[`Naturalclar/smashcat.dev`](https://github.com/Naturalclar/smashcat.dev) が Cloudflare Worker としてホスト名を持ち、`/prism-river/*` を GitHub Pages へプロキシしている（`/medley-generator` と同じ構成）。**実体は GitHub Pages のまま**で、`main` への push で更新される（`.github/workflows/ci.yml` の `build` → `deploy` の 2 ジョブ。#223 で分割）。`naturalclar.github.io/prism-river/` でも同じものが開くが、**人に渡すのは smashcat.dev 側**。
 
 SNS に貼ったときのカード（OGP）は `index.html` のメタタグと `public/ogp.png`。画像は `pnpm ogp` で生成する（`scripts/ogp/`。テンプレート HTML を Playwright で 1200×630 撮影するだけで、外部の画像素材は持ち込まない）。**`og:url` / `og:image` / canonical は絶対 URL でハードコード**してある——SNS のクローラは相対パスを辿らないため。公開先を変えるときはここも手で直す。
 
