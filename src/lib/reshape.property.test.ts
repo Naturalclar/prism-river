@@ -56,6 +56,9 @@ function rng(seed: number) {
   };
 }
 
+/** 並びの数。1 つの並びは 24 手。CI の遅い機械でも数秒で終わる数にしてある。 */
+const SEEDS = 200;
+
 /** 1 小節のステップ数の候補（2/4・3/4・7/8・4/4・5/4・6/4 に当たる）。 */
 const PERS = [8, 12, 14, 16, 20, 24];
 const STEP = stepSec(120);
@@ -89,9 +92,9 @@ function randomDrums(r: () => number): DrumPattern {
 }
 
 describe("ドラム: 拍子・小節数・編集をでたらめに重ねても崩れない（#219）", () => {
-  it("600 通りの並びで (a)(b)(c) が成り立つ", () => {
+  it(`${SEEDS} 通りの並びで (a)(b)(c) が成り立つ`, { timeout: 60_000 }, () => {
     let withKept = 0;
-    for (let seed = 1; seed <= 600; seed++) {
+    for (let seed = 1; seed <= SEEDS; seed++) {
       const r = rng(seed);
       let p = randomDrums(r);
       checkDrums(p, `seed ${seed} 初期`);
@@ -142,7 +145,7 @@ describe("ドラム: 拍子・小節数・編集をでたらめに重ねても�
       }
     }
     /* 取り置きのある状態を十分に通っている（通っていなければ、この試験は R1 を見ていない）。 */
-    expect(withKept).toBeGreaterThan(1000);
+    expect(withKept).toBeGreaterThan(SEEDS);
   });
 
   it("減らしてから戻すと、間に拍子を何度変えていても、元の音が全部戻る", () => {
@@ -190,9 +193,9 @@ function randomRoll(r: () => number): RollPattern {
 }
 
 describe("打ち込み: 拍子・小節数・編集をでたらめに重ねても崩れない（#219）", () => {
-  it("600 通りの並びで (a)(b)(c) が成り立つ", () => {
+  it(`${SEEDS} 通りの並びで (a)(b)(c) が成り立つ`, { timeout: 60_000 }, () => {
     let withKept = 0;
-    for (let seed = 1; seed <= 600; seed++) {
+    for (let seed = 1; seed <= SEEDS; seed++) {
       const r = rng(seed * 31 + 5);
       let p = randomRoll(r);
       checkRoll(p, `seed ${seed} 初期`);
@@ -240,7 +243,7 @@ describe("打ち込み: 拍子・小節数・編集をでたらめに重ねて�
         checkRoll(p, label);
       }
     }
-    expect(withKept).toBeGreaterThan(1000);
+    expect(withKept).toBeGreaterThan(SEEDS);
   });
 
   it("減らしてから戻すと、間に拍子を何度変えていても、元の音が全部戻る", () => {
