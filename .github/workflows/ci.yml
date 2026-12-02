@@ -32,20 +32,18 @@ jobs:
 
   # main に push されてチェックが通ったときだけ GitHub Pages へ公開する。
   # リポジトリ設定は Settings → Pages → Source: GitHub Actions。
-  deploy:
+  # ビルド＋アップロード（build）とデプロイ（deploy）を別ジョブに分けている（#223）。
+  # 同じジョブで upload の直後に deploy-pages を呼ぶと、成果物の一覧への反映が
+  # 間に合わず「No artifacts named "github-pages"」で断続的に落ちていた。
+  # また分けておけば、deploy だけ再実行しても成果物が二重にならない
+  # （1 ジョブのまま再実行すると同じ run に github-pages が 2 つでき、
+  # 「Multiple artifacts named "github-pages"」で落ちる）。
+  build:
     if: github.ref == 'refs/heads/main'
     needs: check
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      pages: write
-      id-token: write
-    concurrency:
-      group: github-pages
-      cancel-in-progress: false
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -55,8 +53,24 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
-      - uses: actions/upload-pages-artifact@v3
+      # v4 以降はドットファイルを成果物に含めない（dist/ には無いので影響なし）。
+      - uses: actions/upload-pages-artifact@v5
         with:
           path: dist
+
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    concurrency:
+      group: github-pages
+      cancel-in-progress: false
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
       - id: deployment
         uses: actions/deploy-pages@v4
