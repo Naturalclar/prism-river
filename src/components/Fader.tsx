@@ -62,6 +62,8 @@ export function GainSlider({
   label: string;
   id?: string;
 }) {
+  /* 押した時点の倍率。引いて元の位置へ戻して離したら、ちょうどこの倍率に戻す。 */
+  const held = useRef<number | null>(null);
   return (
     <input
       type="range"
@@ -74,7 +76,19 @@ export function GainSlider({
       /* 支援技術には位置（0〜1）ではなく dB を読ませる。 */
       aria-valuetext={formatDb(gain)}
       title={`${formatDb(gain)}（ダブルクリック / Alt + クリックで 0dB）`}
-      onChange={(e) => onChange(faderToGain(e.currentTarget.valueAsNumber))}
+      onChange={(e) => {
+        /* 保存の倍率（既定の 0.85 など）は、つまみの刻みの上に乗っているとは限らない。
+           刻みの位置から倍率を作り直すと、引いて元の位置へ戻しただけでも 0.85 が 0.849… に
+           なり、履歴（#251）は「変えた」1 件を残す。押した時点（押していなければ今）の倍率と
+           同じ刻みに来たら、その倍率をそのまま使う。 */
+        const at = Math.round(e.currentTarget.valueAsNumber / STEP);
+        const anchor = held.current ?? gain;
+        if (at === Math.round(gainToFader(anchor) / STEP)) {
+          if (anchor !== gain) onChange(anchor);
+          return;
+        }
+        onChange(faderToGain(e.currentTarget.valueAsNumber));
+      }}
       onDoubleClick={() => onChange(1)}
       onKeyDown={(e) => {
         const next = dbKey(e, gain);
@@ -84,6 +98,9 @@ export function GainSlider({
         if (next !== gain) onChange(next);
       }}
       onPointerDown={(e) => {
+        held.current = gain;
+        /* 離したら（要素の外で離しても）忘れる。 */
+        addEventListener("pointerup", () => (held.current = null), { once: true, capture: true });
         if (e.button !== 0 || !e.altKey) return;
         /* 押した位置へつまみが跳ぶ既定の動きを止めてから 0dB にする。止めないと、
            0dB にした直後に押した位置の値で上書きされる。 */

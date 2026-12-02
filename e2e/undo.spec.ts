@@ -76,7 +76,8 @@ test("音量を動かして Ctrl+Z で元の値に戻り、Shift+Ctrl+Z でも�
 
   /* 戻した値は自動保存にも乗る。 */
   await undo(page);
-  await expect.poll(async () => (await saved(page))?.vol).toBe(Number(before));
+  /* スライダーの値はつまみの位置（#241）なので、保存の倍率は既定の 0.85 で見る。 */
+  await expect.poll(async () => (await saved(page))?.vol).toBe(0.85);
 
   /* 戻すものが無くなったら、押しても何も起きない。 */
   await undo(page);
@@ -115,15 +116,20 @@ test("スライダーを 1 回ドラッグすると、途中の値が何個あ�
   await redo(page);
   await expect(vol).toHaveValue(second);
 
-  /* キーボードで動かしたときは、押して離すまでが 1 件（押すたびに 1 件）。 */
+  /* キーボードで動かしたときは、押して離すまでが 1 件（押すたびに 1 件）。キーは dB で
+     刻む（#241。→ で次の整数の dB へ +1dB）ので、値は dB の欄で見る。 */
+  const db = page.getByLabel("dragA のフェーダー（dB）");
+  const secondDb = await db.inputValue();
   await vol.focus();
   await page.keyboard.press("ArrowRight");
+  const oneDb = await db.inputValue();
   await page.keyboard.press("ArrowRight");
-  const keyed = (Number(second) + 0.02).toFixed(2);
-  await expect(vol).toHaveValue(String(Number(keyed)));
+  const twoDb = await db.inputValue();
+  expect(new Set([secondDb, oneDb, twoDb]).size).toBe(3);
   await undo(page);
-  await expect(vol).toHaveValue(String(Number((Number(second) + 0.01).toFixed(2))));
+  await expect(db).toHaveValue(oneDb);
   await undo(page);
+  await expect(db).toHaveValue(secondDb);
   await expect(vol).toHaveValue(second);
 });
 
@@ -516,10 +522,12 @@ test("スライダーを掴んでいる間の Ctrl+Z も無視し、引いて元
   /* 元の値になる位置まで戻して離す（つまみの幅のぶん、押した位置と値は少しずれる）。 */
   let back = x - 10;
   await page.mouse.move(back, y, { steps: 6 });
+  /* つまみの刻みは 1px より細かい（#241）ので、1/4px ずつ探す。 */
   // oxlint-disable-next-line no-await-in-loop
   while ((await vol.inputValue()) !== start && back < x + 12) {
+    back += 0.25;
     // oxlint-disable-next-line no-await-in-loop
-    await page.mouse.move(++back, y);
+    await page.mouse.move(back, y);
   }
   await expect(vol).toHaveValue(start);
   await page.mouse.up();

@@ -334,3 +334,56 @@ test.describe("タッチ端末", () => {
     expect(db!.y).toBeGreaterThanOrEqual(fader!.y + fader!.height - 0.5);
   });
 });
+
+/* Undo / Redo（#251）の確定点に乗ること: 矢印キーの押しっぱなしで 1 件、dB の数字の確定で 1 件、
+   打たずに Enter では積まない。マスター・バスも同じ部品（`Fader.tsx`）を通る。 */
+test("フェーダーの操作は履歴の 1 件ずつに乗る（押しっぱなし・数字の確定・マスターとバス）", async ({ page }) => {
+  await load(page, [makeTone("hist.wav", 440, 1)]);
+  const field = page.getByLabel("hist のフェーダー（dB）");
+  const undoLabel = async () => {
+    await openMenu(page, "プロジェクト");
+    const text = await page.getByTestId("undo").textContent();
+    await closeMenu(page);
+    return text;
+  };
+  await expect.poll(undoLabel).toBe("元に戻す");
+
+  /* ↑ を押しっぱなし（リピート 3 回）で -1.4 → +2.0dB、離すまでが 1 件。 */
+  await page.getByRole("slider", { name: "hist の音量" }).focus();
+  await page.keyboard.down("ArrowUp");
+  await page.keyboard.down("ArrowUp");
+  await page.keyboard.down("ArrowUp");
+  await page.keyboard.down("ArrowUp");
+  await page.keyboard.up("ArrowUp");
+  await expect(field).toHaveValue("+2.0 dB");
+  expect(await undoLabel()).toBe("元に戻す: 音量（hist）");
+
+  /* 数字を打って確定で 1 件。 */
+  await typeDb(page, "hist のフェーダー（dB）", "-12");
+  await expect(field).toHaveValue("-12.0 dB");
+  /* 打たずに Enter は積まない。 */
+  await field.click();
+  await page.keyboard.press("Enter");
+
+  await page.keyboard.press("Control+z");
+  await expect(field).toHaveValue("+2.0 dB");
+  await page.keyboard.press("Control+z");
+  await expect(field).toHaveValue("-1.4 dB");
+  await expect.poll(async () => (await savedProject(page))?.tracks[0].vol).toBe(0.85);
+  expect(await undoLabel()).toBe("元に戻す");
+  await page.keyboard.press("Control+Shift+z");
+  await expect(field).toHaveValue("+2.0 dB");
+
+  /* マスター: 数字の確定で 1 件。バス: PageDown で 1 件。 */
+  await typeDb(page, "Master のフェーダー（dB）", "-3");
+  expect(await undoLabel()).toBe("元に戻す: マスター音量");
+  await page.locator("#busvol-strings").focus();
+  await page.keyboard.press("PageDown");
+  await expect(page.locator("#busvol-strings")).toHaveAttribute("aria-valuetext", "-6.0 dB");
+  expect(await undoLabel()).toMatch(/^元に戻す: バス音量（/);
+  await page.keyboard.press("Control+z");
+  await expect(page.locator("#busvol-strings")).toHaveAttribute("aria-valuetext", "0.0 dB");
+  await page.keyboard.press("Control+z");
+  await expect(page.getByTestId("master-db")).toHaveValue("-0.9 dB");
+  await expect.poll(async () => (await savedProject(page))?.masterVol).toBe(0.9);
+});
