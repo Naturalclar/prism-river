@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { expect, menu, savedProject, setRange, setTempo, stallRenders, test, wavWindowPeak } from "./helpers";
+import { expect, failRenders, menu, savedProject, setRange, setTempo, stallRenders, test, wavWindowPeak } from "./helpers";
 
 /**
  * アプリ内で作るドラムループ（#54）。読み込むファイルが1つも無くても
@@ -392,4 +392,120 @@ test("作り直しを待っているドラムを複製しても、両方とも�
   await expect.poll(() => clipWidths(page), { timeout: 15_000 }).toEqual([560, 560]);
   await page.waitForTimeout(800);
   expect(await clipWidths(page)).toEqual([560, 560]);
+});
+
+/* ── #271: 作り直しの失敗 ─────────────────────────────────────────────── */
+
+test("作り直しが 1 回失敗しても、自動のやり直しで新しいテンポの音になる（#271）", async ({ page }) => {
+  await menu(page, "追加", "ドラムを追加");
+  await expect.poll(() => clipWidths(page)).toEqual([280]);
+  await failRenders(page, 1);
+  await setTempo(page, 60);
+  /* やり直しが載れば、60BPM の 2 小節＝8 秒の音。印は出ない。 */
+  await expect(page.getByTestId("log")).toContainText("60BPM / 2小節", { timeout: 10_000 });
+  await expect.poll(() => clipWidths(page)).toEqual([560]);
+  await expect(page.locator(".clock i")).toHaveText("/ 00:08.00");
+  await expect(page.getByTestId("stale-retry")).toHaveCount(0);
+});
+
+test("2 回とも失敗したら、全長は実際の音の長さになり、ヘッダの「作り直す」で直る（#271）", async ({ page }) => {
+  await menu(page, "追加", "ドラムを追加");
+  await expect.poll(() => clipWidths(page)).toEqual([280]);
+  await failRenders(page, 2);
+  await setTempo(page, 60);
+  const retry = page.getByTestId("stale-retry");
+  await expect(retry).toBeVisible({ timeout: 10_000 });
+  await expect(retry).toHaveAccessibleName("ドラム 1 を今のテンポ・拍子で作り直す");
+  await expect(page.getByTestId("log")).toContainText("ドラム 1 を今のテンポ・拍子で作り直せませんでした");
+  /* 鳴っているのは 120BPM の 2 小節（4 秒）の音。時計の全長も 8 秒を先読みせず、4 秒。 */
+  await expect(page.locator(".clock i")).toHaveText("/ 00:04.00");
+  expect(await clipWidths(page)).toEqual([280]);
+  /* 保存も鳴っている音と同じ（4 秒で切る）。その音を作った時計を添える。 */
+  await expect.poll(async () => (await savedProject(page))?.bpm, { timeout: 15_000 }).toBe(60);
+  await expect.poll(async () => (await savedProject(page))?.tracks[0].patternClock).toEqual([{ step: 0, bpm: 120 }]);
+  expect((await savedProject(page))?.tracks[0].trimEnd).toBeCloseTo(4, 3);
+
+  await retry.click();
+  await expect(page.getByTestId("log")).toContainText("60BPM / 2小節", { timeout: 10_000 });
+  await expect(retry).toHaveCount(0);
+  await expect(page.locator(".clock i")).toHaveText("/ 00:08.00");
+  expect(await clipWidths(page)).toEqual([560]);
+  await expect.poll(async () => (await savedProject(page))?.tracks[0].trimEnd, { timeout: 15_000 }).toBeCloseTo(8, 3);
+  expect((await savedProject(page))?.tracks[0].patternClock).toBeUndefined();
+});
+
+test("作り直せていない印は、後の格子の編集やテンポを戻すことでも外れる（#271）", async ({ page }) => {
+  await menu(page, "追加", "ドラムを追加");
+  await expect.poll(() => clipWidths(page)).toEqual([280]);
+  const retry = page.getByTestId("stale-retry");
+
+  /* テンポを戻す: 鳴っている音が今のテンポのものに戻るので、作り直さずに印が消える。 */
+  await failRenders(page, 2);
+  await setTempo(page, 60);
+  await expect(retry).toBeVisible({ timeout: 10_000 });
+  await setTempo(page, 120);
+  await expect(retry).toHaveCount(0);
+  await expect(page.locator(".clock i")).toHaveText("/ 00:04.00");
+
+  /* 格子の編集: 今のテンポで作り直されて載れば、印が消える。 */
+  await failRenders(page, 2);
+  await setTempo(page, 60);
+  await expect(retry).toBeVisible({ timeout: 10_000 });
+  await onlyKickAt(page, 5);
+  await expect(retry).toHaveCount(0, { timeout: 10_000 });
+  await expect(page.locator(".clock i")).toHaveText("/ 00:08.00");
+  expect(await clipWidths(page)).toEqual([560]);
+});
+
+test("作り直せていないまま閉じても、読み込みで同じ音から始めて今のテンポに作り直す（#271）", async ({ page }) => {
+  await menu(page, "追加", "ドラムを追加");
+  await onlyKickAt(page, 5);
+  await expect.poll(() => clipWidths(page)).toEqual([280]);
+  await failRenders(page, 2);
+  await setTempo(page, 60);
+  await expect(page.getByTestId("stale-retry")).toBeVisible({ timeout: 10_000 });
+  await expect.poll(async () => (await savedProject(page))?.tracks[0].patternClock, { timeout: 15_000 }).toEqual([{ step: 0, bpm: 120 }]);
+
+  /* 読み込みでもう一度失敗させる: 1 回目（保存した時計で鳴らす）は通し、作り直しの 2 回を落とす。
+     保存した時と同じ 120BPM の 4 秒の音のまま、印が付いて残る。 */
+  await page.addInitScript(() => {
+    const start = OfflineAudioContext.prototype.startRendering;
+    let n = 0;
+    OfflineAudioContext.prototype.startRendering = function (this: OfflineAudioContext) {
+      n++;
+      if (n === 2 || n === 3) return Promise.reject(new Error("テスト用に失敗させたレンダー"));
+      return start.call(this);
+    };
+  });
+  await page.reload();
+  await expect(page.getByTestId("track-head")).toHaveCount(1, { timeout: 15_000 });
+  await expect(page.getByTestId("stale-retry")).toBeVisible({ timeout: 10_000 });
+  await expect(page.getByTestId("bpm")).toHaveValue("60");
+  await expect(page.locator(".clock i")).toHaveText("/ 00:04.00");
+  expect(await clipWidths(page)).toEqual([280]);
+
+  /* 作り直せば 60BPM の 8 秒になり、置いた 1 発も残っている。 */
+  await page.getByTestId("stale-retry").click();
+  await expect(page.getByTestId("stale-retry")).toHaveCount(0, { timeout: 10_000 });
+  await expect(page.locator(".clock i")).toHaveText("/ 00:08.00");
+  await page.getByRole("button", { name: /のドラム$/ }).click();
+  await expect(page.getByTestId("drum-kick-5")).toHaveAttribute("aria-pressed", "true");
+});
+
+test("作り直せていないまま閉じたプロジェクトは、ふつうに読めば今のテンポで作り直される（#271）", async ({ page }) => {
+  await menu(page, "追加", "ドラムを追加");
+  await expect.poll(() => clipWidths(page)).toEqual([280]);
+  await failRenders(page, 2);
+  await setTempo(page, 60);
+  await expect(page.getByTestId("stale-retry")).toBeVisible({ timeout: 10_000 });
+  await expect.poll(async () => (await savedProject(page))?.tracks[0].patternClock, { timeout: 15_000 }).toBeTruthy();
+
+  await page.reload();
+  await expect(page.getByTestId("track-head")).toHaveCount(1, { timeout: 15_000 });
+  await expect(page.locator(".clock i")).toHaveText("/ 00:08.00", { timeout: 10_000 });
+  await expect.poll(() => clipWidths(page)).toEqual([560]);
+  await expect(page.getByTestId("stale-retry")).toHaveCount(0);
+  /* 作り直しが載ったので、次の保存はふつうの形（時計を添えない・作り直し後の秒数）。 */
+  await expect.poll(async () => (await savedProject(page))?.tracks[0].patternClock, { timeout: 15_000 }).toBeUndefined();
+  expect((await savedProject(page))?.tracks[0].trimEnd).toBeCloseTo(8, 3);
 });

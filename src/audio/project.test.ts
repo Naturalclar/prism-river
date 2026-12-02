@@ -95,4 +95,20 @@ describe("テンポトラック（#216）", () => {
     expect(two.bpm).toBe(120);
     expect(two.tempoMap).toEqual([{ beat: 0, bpm: 120 }, { beat: 16, bpm: 60 }]);
   });
+
+  it("作り直せていないトラック（#271）は先読みせず今のトリムを書き、その音を作った時計を添える", () => {
+    /* 120BPM の 2 小節（4 秒）の音のまま、テンポだけ 60 になった。 */
+    const t = track({
+      duration: 4, drums: emptyPattern(2), id: "t1", name: "ドラム 1", srcName: "ドラム 1.drums.json",
+      fx: { room: 0, chain: [] }, takes: [null], stretch: null, midiChannel: null, bus: null,
+    });
+    const meta = (stale: boolean) =>
+      projectMetaOf([t], 0.9, 70, { strings: 1, winds: 1, keys: 1 }, { strings: "a", winds: "b", keys: "c" }, null,
+        [{ beat: 0, bpm: 60 }], "time", SIG_44, () => [{ step: 0, bpm: 60 }], () => stale);
+    /* ふつうは作り直し後（8 秒）を書き、時計は添えない。 */
+    expect(meta(false).tracks[0]).toMatchObject({ trimStart: 0, trimEnd: 8 });
+    expect("patternClock" in meta(false).tracks[0]).toBe(false);
+    /* 作り直せていなければ、鳴っている 4 秒と、120BPM の時計。 */
+    expect(meta(true).tracks[0]).toMatchObject({ trimStart: 0, trimEnd: 4, patternClock: [{ step: 0, bpm: 120 }] });
+  });
 });

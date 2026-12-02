@@ -1,5 +1,5 @@
 import type { Page } from "@playwright/test";
-import { expect, load, makeTone, menu, test } from "./helpers";
+import { expect, failRenders, load, makeTone, menu, setTempo, test } from "./helpers";
 
 /**
  * トラックヘッダの並び（#161）。名前を 1 行に分けたので、長めの名前でも
@@ -42,7 +42,7 @@ async function measureHeads(page: Page) {
         /* ボタンが右端・下端を越えない。 */
         buttonsInside: buttons.every((b) => b.right <= innerRight + 0.5 && b.bottom <= innerBottom + 0.5),
         /* 同じ行のボタンは同じ高さに並ぶ（折り返していない）。 */
-        rowsSingleLine: [...h.querySelectorAll<HTMLElement>(".head-row")].every((r) => {
+        rowsSingleLine: [...h.querySelectorAll<HTMLElement>(".head-row, .head-bus")].every((r) => {
           const tops = [...r.querySelectorAll("button")].map((b) => Math.round(b.getBoundingClientRect().top));
           return new Set(tops).size <= 1;
         }),
@@ -77,6 +77,10 @@ for (const scheme of ["dark", "light"] as const) {
 
       await transposeUp12(page, drum);
       await transposeUp12(page, roll);
+      /* 作り直せていない印の「作り直す」（#271）が出て、バスのボタンが詰まっても収まる。 */
+      await failRenders(page, 4);
+      await setTempo(page, 100);
+      await expect(page.getByTestId("stale-retry")).toHaveCount(2, { timeout: 15_000 });
 
       await page.setViewportSize({ width, height: 900 });
       const heads = await measureHeads(page);
