@@ -168,7 +168,7 @@ for (const scheme of ["dark", "light"] as const) {
 test.describe("キーボード", () => {
   test.use({ viewport: WIDE });
 
-  test("開閉ボタンに Tab で届き、Enter / Space で開け閉めでき、aria-expanded が切り替わる", async ({ page }) => {
+  test("開閉ボタンに Tab で届き、Enter で開け閉めでき aria-expanded が切り替わる。Space は再生のまま（#168）", async ({ page }) => {
     await addTracks(page, 2);
     const btn = fold(page);
     await expect(btn).toHaveAttribute("aria-controls", "rack-list");
@@ -188,21 +188,16 @@ test.describe("キーボード", () => {
     await page.keyboard.press("Enter");
     await expect(btn).toHaveAttribute("aria-expanded", "false");
     await expect(page.getByTestId("track-strip")).toHaveCount(2);
-    await page.keyboard.press("Space");
+    await page.keyboard.press("Enter");
     await expect(btn).toHaveAttribute("aria-expanded", "true");
-    /* キーボードで押した Space は開閉だけで、再生は始めない。 */
-    await expect(page.getByRole("button", { name: "再生", exact: true })).toBeVisible();
-    await page.keyboard.press("Space");
-    await expect(btn).toHaveAttribute("aria-expanded", "false");
-    await expect(page.getByRole("button", { name: "再生", exact: true })).toBeVisible();
+    await expect(btn).toBeFocused();
 
-    /* マウスで押した後に残ったフォーカスでは、Space は再生のまま（#151）。
-       キーボードのフォーカスを外してから、マウスで押し直す。 */
-    await page.locator("body").click({ position: { x: 1, y: 1 } });
-    await btn.click();
-    await expect(btn).toHaveAttribute("aria-expanded", "true");
+    /* ボタンにフォーカスがあっても Space は再生／一時停止で、開閉はしない（#151 / #168）。 */
     await page.keyboard.press("Space");
     await expect(page.getByRole("button", { name: "一時停止", exact: true })).toBeVisible();
+    await expect(btn).toHaveAttribute("aria-expanded", "true");
+    await page.keyboard.press("Space");
+    await expect(page.getByRole("button", { name: "再生", exact: true })).toBeVisible();
     await expect(btn).toHaveAttribute("aria-expanded", "true");
   });
 });

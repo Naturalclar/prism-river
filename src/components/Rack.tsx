@@ -27,11 +27,8 @@ export function Rack({
       <div className="rack-top">
         <span className="rack-title">Tracks</span>
         {/* 名前は開閉どちらでも同じにし、状態は aria-expanded で伝える。見た目の向き（« / »）と
-            title だけが状態で変わる。Space でも開け閉めできるよう data-space-activates を付ける
-            （App.tsx の Space＝再生より優先する）。ただしマウス・タッチで押してフォーカスが
-            残っただけのときは Space を再生のままにしたい（#151）ので、ポインタで押したことを
-            data-pointer に残し、フォーカスが外れたら消す。:focus-visible では見分けられない
-            ——キーを押した瞬間にブラウザが :focus-visible を付けるため。 */}
+            title だけが状態で変わる。キーボードでは他のボタンと同じく Enter で開け閉めし、
+            Space は常に再生／一時停止のまま（#151 / #168）。 */}
         <button
           type="button"
           className="tog rack-fold"
@@ -40,13 +37,6 @@ export function Rack({
           aria-label="トラックのヘッダ列"
           title={open ? "ヘッダ列を畳む" : "ヘッダ列を開く"}
           data-testid="rack-fold"
-          data-space-activates=""
-          onPointerDown={(e) => {
-            e.currentTarget.dataset.pointer = "";
-          }}
-          onBlur={(e) => {
-            delete e.currentTarget.dataset.pointer;
-          }}
           onClick={onToggle}
         >
           <span aria-hidden="true">{open ? "«" : "»"}</span>

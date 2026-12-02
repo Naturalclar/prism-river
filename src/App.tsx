@@ -48,14 +48,6 @@ function initialRackOpen(): boolean {
   return rackOpenSaved() ?? !matchMedia(NARROW).matches;
 }
 
-/* Space で押せるボタンか（#225）。Space は再生／一時停止（#151）なので、ボタンは原則
-   Enter で押す。ヘッダ列の開閉は Issue の確認方法どおり Space でも開け閉めできるよう、
-   キーボードでフォーカスしているときだけ Space をボタンに任せる。マウス・タッチで押した後に
-   フォーカスが残っているだけなら（data-pointer・Rack.tsx）、#151 のとおり Space は再生のまま。 */
-function spaceActivates(target: EventTarget | null): boolean {
-  return target instanceof HTMLElement && target.matches("[data-space-activates]:not([data-pointer])");
-}
-
 function ownsKeys(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
   if (target.isContentEditable) return true;
@@ -298,14 +290,13 @@ export default function App() {
         return;
       }
       if (e.code !== "Space") return;
-      if (spaceActivates(e.target)) return;
       e.preventDefault();
       engine.toggle();
     };
     /* ボタンは Space の keyup で click が発火するブラウザがあるので、
        keyup 側も止めて二重に押されないようにする（#151）。 */
     const onKeyUp = (e: KeyboardEvent) => {
-      if (e.code === "Space" && !ownsKeys(e.target) && !spaceActivates(e.target)) e.preventDefault();
+      if (e.code === "Space" && !ownsKeys(e.target)) e.preventDefault();
     };
     addEventListener("keydown", onKey);
     addEventListener("keyup", onKeyUp);
