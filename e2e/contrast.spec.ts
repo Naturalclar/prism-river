@@ -17,10 +17,12 @@ const TARGETS = [
   ".head:not(.selected) .head-pot span", // VOL / PAN（非選択）
   ".head:not(.selected) .head-pot em",
   ".lm-read", // メーターの数字（#242。トラックヘッダと Deck のマスター）
+  ".lufs-row > i", // 再生中のラウドネスの M / S（#261）
+  ".lufs-row b", // その数字
   '.head .tog:not([aria-pressed="true"])', // S / M / FX / 移調（非選択時）
   '.head .bus-seg:not([aria-pressed="true"])',
   ".rack-top", // Tracks
-  ".deck .pot > label", // Master / Bus / Zoom
+  ".deck .pot label", // Master / Bus / Zoom（Master は再生中のラウドネスと縦に積んだ箱の中・#261）
   ".brand small",
   ".clock i", // 時計の全長
   ".tempo span", // テンポの単位（BPM・#210）

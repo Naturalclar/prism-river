@@ -4,6 +4,7 @@ import { MixPlans, mixError } from "./mix-plans";
 import { MAX_COMPARE_SECONDS, playComparison, prepareComparison, prepareMixPair, type PreparedPair, type CompareSide } from "./comparison";
 import { encodeMp3InWorker } from "./mp3";
 import { measureLoudnessInWorker } from "./loudness";
+import { LoudnessTap } from "./loudnessmeter";
 import {
   applyPreset,
   decodeDrumPattern,
@@ -36,7 +37,8 @@ import {
   type RollPattern,
 } from "../lib/pianoroll";
 import { MP3_KBPS } from "../lib/mp3";
-import { formatLoudness, overshootNote } from "../lib/loudness";
+import { formatLoudness, overshootNote, type Loudness } from "../lib/loudness";
+import type { LiveReading } from "../lib/liveloudness";
 import { nextNumber, normalizeTrackName, TRACK_NAME_MAX, trackNameIsCut } from "../lib/naming";
 import { computePeaks, type Peaks } from "../lib/peaks";
 import { moveItem } from "../lib/reorder";
@@ -338,6 +340,10 @@ export class Engine {
   private analyser: { L: AnalyserNode; R: AnalyserNode } | null = null;
   /** トラック別・バス別のメーターの枝（#242）。読まれたノードにだけ付く。 */
   private taps = new MeterTaps();
+  /** 再生中のラウドネス（#261）。マスターの出口の枝。作成は audio() で。 */
+  private loud: LoudnessTap | null = null;
+  /** 最後に測った書き出しのラウドネス（#243 / #261）。マスターのラウドネスの脇に残す。 */
+  private lastLoudness: Snapshot["lastLoudness"] = null;
 
   private tracks: Track[] = [];
   /** 録音セッション。マイクのストリームと入力レベル用のアナライザを持つ。 */
@@ -680,6 +686,8 @@ export class Engine {
       webmBusy: this.webmBusy,
       mp3Busy: this.mp3Busy,
       loudBusy: this.loudBusy,
+      liveLoudness: this.loud?.state ?? "idle",
+      lastLoudness: this.lastLoudness,
       projectBusy: this.projectBusy,
     };
   }
@@ -902,7 +910,12 @@ export class Engine {
     const aR = meterAnalyser(ctx);
     const monitor = ctx.createGain();
     this.monitor = monitor;
-    master.connect(monitor);
+    /* マスターの出口。モニター（スピーカーと L/R のメーター）も再生中のラウドネス（#261）も
+       ここから取る。マスター FX（#245）を挿すときは、その最後のノードをここに置けば両方が
+       FX の後ろを見る。試聴・A/B 比較は monitor へ直に入るので、ラウドネスには乗らない。 */
+    const masterOut: AudioNode = master;
+    masterOut.connect(monitor);
+    this.loud = new LoudnessTap(ctx, masterOut, () => this.emit());
     monitor.connect(splitter);
     splitter.connect(aL, 0);
     splitter.connect(aR, 1);
@@ -1987,6 +2000,7 @@ export class Engine {
     /* 前のプロジェクトで付けた名前は、新しい曲の中身とは関係がない（#209）。 */
     this.busNames = defaultBusNames();
     this.projectGen++;
+    this.forgetLoudness();
     this.masterVol = DEFAULT_MASTER_VOL;
     if (this.master) this.master.gain.value = this.masterVol;
     this.pxPerSec = DEFAULT_PX_PER_SEC;
@@ -2187,6 +2201,7 @@ export class Engine {
       this.busNames[b] = normalizeBusName(meta.busNames?.[b] ?? "", b);
     }
     this.projectGen++;
+    this.forgetLoudness();
     this.masterVol = clamp(meta.masterVol, 0, 1.4);
     if (this.master) this.master.gain.value = this.masterVol;
     this.pxPerSec = clamp(meta.pxPerSec, 8, 400);
@@ -4406,6 +4421,8 @@ export class Engine {
     if (ctx.state === "suspended") void ctx.resume();
     const at = ctx.currentTime + 0.06;
     this.startedAt = at;
+    /* ラウドネスは、音が鳴り出す時刻から 100ms ずつ数える（#261）。 */
+    this.loud?.run(at);
     for (const t of this.tracks) {
       this.stopSrc(t);
       this.clearRoom(t);
@@ -4444,6 +4461,7 @@ export class Engine {
       if (!letRoomDecay) this.clearRoom(t);
     }
     if (this.playing && !quiet) this.seekAt = Math.min(this.total(), this.now());
+    if (this.playing) this.loud?.hold(this.ctx?.currentTime ?? 0);
     this.playing = false;
     cancelAnimationFrame(this.raf);
     this.emit();
@@ -4645,6 +4663,27 @@ export class Engine {
     return this.rec && this.take ? readAnalyser(this.rec.analyser) : null;
   }
 
+  /**
+   * 再生中のラウドネス（#261）。Momentary / Short-term は再生している間だけ値を持ち、
+   * Integrated は再生してきた分の累計（`resetLoudness()` まで）。AudioWorklet が
+   * 読み込めていない（まだ音を出していない・使えないブラウザ）ときは null。
+   */
+  loudnessLive(): LiveReading | null {
+    return this.loud?.state === "ready" ? this.loud.read() : null;
+  }
+
+  /** Integrated の累計を捨てる。止まっている間もすぐ表示に出す。 */
+  resetLoudness(): void {
+    this.loud?.resetIntegrated();
+    this.emitFrame();
+  }
+
+  /** プロジェクトを置き換えたら、前の曲のラウドネスは残さない。 */
+  private forgetLoudness(): void {
+    this.loud?.resetIntegrated();
+    this.lastLoudness = null;
+  }
+
   /* ── 書き出し ──────────────────────────────────────────────────────── */
 
   /**
@@ -4682,7 +4721,7 @@ export class Engine {
         this.report(m);
       }, scope === "selection" ? "prism-river-selection.wav" : undefined);
       /* 測るのは保存の後。書き出しの成否を計測に左右させない（#243）。 */
-      await this.appendLoudness(saved, output, "16bit に丸める前のミックス");
+      await this.appendLoudness(saved, output, "16bit に丸める前のミックス", range ? "選択範囲の WAV" : "WAV");
     } catch (err) {
       this.report(`書き出しに失敗しました: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
@@ -4803,7 +4842,7 @@ export class Engine {
           ? `webm を書き出しました: ${dur.toFixed(2)}s / ${size}MB（Opus・実時間の1.0倍。WAV の一括レンダーと違い実時間かかるのは仕様）。`
           : `webm のレンダーは完了（${size}MB）。ただしこのビューではファイル保存が使えません。`;
       this.report(saved);
-      await this.appendLoudness(saved, rendered, "エンコード前のミックス");
+      await this.appendLoudness(saved, rendered, "エンコード前のミックス", "webm");
     } catch (err) {
       this.report(`webm の書き出しに失敗しました: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
@@ -4838,7 +4877,7 @@ export class Engine {
       this.report(saved);
       /* エンコードと並べず、済んでから測る: 並べると PCM のコピーが LAME 用と計測用で
          同時に 2 本生き、長尺のピークメモリが 1 本ぶん増える。 */
-      await this.appendLoudness(saved, rendered, "エンコード前のミックス");
+      await this.appendLoudness(saved, rendered, "エンコード前のミックス", "MP3");
     } catch (err) {
       this.report(`MP3 の書き出しに失敗しました: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
@@ -4854,15 +4893,22 @@ export class Engine {
    * `what` は何を測った値か（WAV は 16bit に丸める前、MP3 / webm はエンコード前で、
    * どれも降りてきたファイルそのものの値ではない）。
    */
-  private async appendLoudness(saved: string, buf: AudioBuffer, what: string): Promise<void> {
+  private async appendLoudness(saved: string, buf: AudioBuffer, what: string, format: string): Promise<void> {
     try {
       const { loudness } = await measureLoudnessInWorker(buf);
+      /* ログは次の通知で流れるので、値はマスターのラウドネスの脇にも残す（#261）。 */
+      this.keepLoudness(loudness, `${format} の書き出し（${what}）`);
       /* 待っている間に別の通知（自動保存の失敗など）が出ていたら、上書きしない。 */
       if (this.message !== saved) return;
       this.report(`${saved} ラウドネス（${what}）: ${formatLoudness(loudness)}。${overshootNote(loudness)}`);
     } catch {
       /* 添え書きなしのまま。 */
     }
+  }
+
+  private keepLoudness(l: Loudness, source: string): void {
+    this.lastLoudness = { integrated: l.integrated, truePeak: l.truePeak, source };
+    this.emit();
   }
 
   /**
@@ -4879,6 +4925,7 @@ export class Engine {
     try {
       const { rendered, ms: renderMs } = await this.renderMix();
       const { loudness, ms } = await measureLoudnessInWorker(rendered);
+      this.keepLoudness(loudness, "ラウドネスを測る（書き出さずにレンダーしたミックス）");
       const rt = (rendered.duration / (ms / 1000)).toFixed(0);
       this.report(
         `ミックスのラウドネス: ${formatLoudness(loudness)}（${rendered.duration.toFixed(2)}s を レンダー ${renderMs.toFixed(0)}ms + 計測 ${ms.toFixed(0)}ms — 計測は実時間の約${rt}倍速）。${overshootNote(loudness)}`,

@@ -6,6 +6,7 @@ import { BusName } from "./BusName";
 import { Clock } from "./Clock";
 import { DeckMenu } from "./DeckMenu";
 import { BusMeter, MasterMeter } from "./LevelMeter";
+import { LoudnessKey } from "./LoudnessKey";
 import { MetronomeKey } from "./MetronomeKey";
 
 const PLAY = "M3 2l11 6-11 6z";
@@ -141,7 +142,11 @@ export function Deck({
       <Clock bpm={snap.bpm} tempo={snap.tempoMap} sig={snap.timeSig} display={snap.timeDisplay} tempoLocked={snap.tempoLocked} />
 
       <div className="pot">
-        <label htmlFor="mVol">Master</label>
+        {/* 見出しの下に再生中のラウドネス（#261）。Deck には横に足す余りが無いので、見出しの幅の中に縦に積む。 */}
+        <span className="pot-stack">
+          <label htmlFor="mVol">Master</label>
+          <LoudnessKey state={snap.liveLoudness} last={snap.lastLoudness} />
+        </span>
         <input
           type="range"
           id="mVol"

@@ -299,6 +299,17 @@ export type Snapshot = {
   mp3Busy: boolean;
   /** 書き出さずにラウドネスだけ測っている最中（#243）。 */
   loudBusy: boolean;
+  /**
+   * 再生中のラウドネス（#261）の AudioWorklet の状態。`idle` はまだ音を出していない
+   * （AudioContext を作っていない）、`failed` はこのブラウザで使えない。
+   */
+  liveLoudness: "idle" | "loading" | "ready" | "failed";
+  /**
+   * 最後に測った書き出しのラウドネス（#243）。ログは次の通知で流れるので、マスターの
+   * ラウドネスの脇に残して出す。`source` は何を測った値か（「WAV の書き出し（16bit に
+   * 丸める前のミックス）」など）。プロジェクトを置き換えたら null に戻る。
+   */
+  lastLoudness: { integrated: number; truePeak: number; source: string } | null;
   /** .prism（プロジェクトファイル）を書き出し中。閉じたメニューにも出す（#160）。 */
   projectBusy: boolean;
 };
