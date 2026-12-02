@@ -121,6 +121,9 @@ button{font:inherit; color:inherit; background:none; border:none; cursor:pointer
   text-align:right; cursor:ns-resize; appearance:textfield; -moz-appearance:textfield;
 }
 .tempo input:focus{cursor:text}
+/* 録音中は変えられない（#215）。他の押せないボタンと同じ薄さ。 */
+.tempo input:disabled,.tap:disabled{opacity:.38; cursor:not-allowed}
+.tap:disabled:hover{border-color:var(--line-strong)}
 .tempo input::-webkit-inner-spin-button,.tempo input::-webkit-outer-spin-button{appearance:none; margin:0}
 .tempo span{color:var(--text-faint); font-size:11px; line-height:12px; letter-spacing:.08em}
 /* 叩いている途中の見込み（#217）。まだプロジェクトに入っていない値だと分かるように。 */

@@ -2,7 +2,7 @@ import { TAP_RESET_MS, tapSeries, tapTempo } from "../lib/taptempo";
 
 /** Tapper が Engine から使う分。単体テストでは代わりのものを渡す。 */
 export interface TapTarget {
-  getSnapshot(): { projectGen: number };
+  getSnapshot(): { projectGen: number; tempoLocked: boolean };
   setBpm(v: number): void;
   subscribe(fn: () => void): () => void;
 }
@@ -34,7 +34,10 @@ export class Tapper {
     /* 叩いている途中で新規プロジェクト・読み込みが入ったら、前のプロジェクトで叩いた
        見込みを新しいプロジェクトの欄に出し続けない。 */
     engine.subscribe(() => {
-      if (this.taps.length && engine.getSnapshot().projectGen !== this.gen) this.cancel();
+      const snap = engine.getSnapshot();
+      /* 叩いている途中で録音が始まったら、叩いた分は捨てる（録音中はテンポを変えられない
+         ので、見込みを出し続けても確定できずに元の値へ戻るだけになる・#215）。 */
+      if (this.taps.length && (snap.projectGen !== this.gen || snap.tempoLocked)) this.cancel();
     });
   }
 
@@ -51,6 +54,8 @@ export class Tapper {
    * ハンドラの中で時計を読むより、メインスレッドが詰まっていた分だけ正確になる。
    */
   tap(at: number): void {
+    /* 録音中はテンポを変えられない（#215）。見込みも出さない。 */
+    if (this.engine.getSnapshot().tempoLocked) return;
     /* 前のタップから 2 秒以上あいていたら、前の分はもう叩き終わっている。確定の
        タイマーが先に走っているのが普通だが、メインスレッドが詰まっているとこのタップの
        ほうが先に届く。そのまま並びをやり直すと出ていた見込みが捨てられるので、先に確定する。 */

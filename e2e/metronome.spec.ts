@@ -258,15 +258,13 @@ test("再生中にテンポを変えると、次の拍から新しい間隔で�
   await expect.poll(() => clockSec(page), { timeout: 15_000 }).toBeGreaterThan(5.3);
   await page.getByRole("button", { name: "一時停止", exact: true }).click();
 
-  /* テンポを変えても再生は予約し直さない（音は動かない）ので、対応は最初の 1 つ。 */
+  /* テンポを変えると再生位置は拍に付いて動き（#215）、再生は同じ拍から 1 回だけ予約し直す。
+     変える前のクリックは最初の予約、変えた後は 2 つ目の予約からタイムライン上の位置を出す。 */
   const ps = await plays(page);
-  expect(ps).toHaveLength(1);
-  const clicks = (await liveClicks(page)).map((c) => ({ pos: ps[0].offset + (c.when - ps[0].when), hz: c.hz }));
-  /* 末尾から、1 秒おきに続いているぶんが新しいテンポ。 */
-  let from = clicks.length - 1;
-  while (from > 0 && Math.abs(clicks[from].pos - clicks[from - 1].pos - 1) < 1e-6) from--;
-  const after = clicks.slice(from);
-  const before = clicks.slice(0, from);
+  expect(ps).toHaveLength(2);
+  const all = await liveClicks(page);
+  const before = all.filter((c) => c.when < ps[1].when).map((c) => ({ pos: ps[0].offset + (c.when - ps[0].when), hz: c.hz }));
+  const after = all.filter((c) => c.when >= ps[1].when).map((c) => ({ pos: ps[1].offset + (c.when - ps[1].when), hz: c.hz }));
   expect(before.length).toBeGreaterThanOrEqual(2);
   expect(after.length).toBeGreaterThanOrEqual(3);
   /* 変える前は 0.5 秒おき。 */
@@ -274,13 +272,18 @@ test("再生中にテンポを変えると、次の拍から新しい間隔で�
     expect(c.pos).toBeCloseTo(i * 0.5, 6);
     expect(c.hz).toBe(i % 4 === 0 ? HI : LO);
   }
-  /* 変えた後は 60BPM の格子（整数秒）。古いテンポの拍（x.5 秒）は鳴らない。
-     先頭は古いテンポの最後の拍かもしれないので、高さは 2 つ目から見る。 */
-  for (const c of after) expectOnGrid(c.pos, 1);
-  for (const c of after.slice(1)) expect(c.hz).toBe(Math.round(c.pos) % 4 === 0 ? HI : LO);
+  /* 変えた後は 60BPM の格子（整数秒）に、抜けも重なりも無く 1 秒おき。小節の頭（4 秒おき）
+     だけ高い。 */
+  for (const [i, c] of after.entries()) {
+    expectOnGrid(c.pos, 1);
+    expect(c.hz).toBe(Math.round(c.pos) % 4 === 0 ? HI : LO);
+    if (i > 0) expect(c.pos - after[i - 1].pos).toBeCloseTo(1, 6);
+  }
   expect(after.find((c) => Math.round(c.pos) === 4)?.hz).toBe(HI);
-  /* 「次の拍から」: 切り替わりで 1 拍ぶんより長く空かない。 */
-  expect(after[0].pos - before[before.length - 1].pos).toBeLessThanOrEqual(1 + 1e-6);
+  /* 「次の拍から」: 鳴らし直した位置から 1 拍以内に最初のクリックが来る。 */
+  expect(after[0].pos - ps[1].offset).toBeLessThanOrEqual(1 + 1e-6);
+  /* 同じ拍を 2 回鳴らさない: 変えた後の最初の拍は、変える前の最後の拍（0.5 秒＝1 拍）より先。 */
+  expect(Math.round(after[0].pos)).toBeGreaterThan(Math.round(before[before.length - 1].pos / 0.5));
 });
 
 test("ON のまま書き出した WAV にクリックは入らず、メーターにも乗らない", async ({ page }) => {
@@ -501,3 +504,52 @@ test("メトロノームが OFF でも、録音中に音量を選んだときは
   await page.getByTestId("metronome-menu").getByRole("menuitemradio", { name: "音量 小" }).click();
   await expect.poll(async () => (await liveClicks(page)).length).toBe(1);
 });
+
+/* #215: テンポを変えると再生位置は拍に付いて動く。クリックも、変えた後の位置から
+   新しいテンポの格子（0 秒から数える）で積み直す。 */
+for (const withDrums of [false, true]) {
+  test(`再生中にテンポを変えても、クリックは新しい格子に乗り、小節の頭だけ高い${withDrums ? "（ドラムの作り直しあり）" : ""}（#215）`, async ({ page }) => {
+    await tapClicks(page);
+    await load(page, [makeTone("click-tempo.wav", 440, 12)]);
+    if (withDrums) {
+      await menu(page, "追加", "ドラムを追加");
+      await expect(page.getByTestId("track-head")).toHaveCount(2, { timeout: 10_000 });
+    }
+    await key(page).click();
+    await expect(key(page)).toHaveAttribute("aria-pressed", "true");
+    await page.getByRole("button", { name: "再生", exact: true }).click();
+    await expect.poll(async () => (await liveClicks(page)).length, { timeout: 10_000 }).toBeGreaterThanOrEqual(3);
+    const startedWith = (await plays(page)).length;
+
+    /* 120 → 240。位置は半分の秒へ移り、拍は 0.25 秒おきになる。 */
+    await typeBpm(page, "240");
+    await expect.poll(async () => (await plays(page)).length, { timeout: 10_000 }).toBeGreaterThan(startedWith);
+    const before = (await liveClicks(page)).length;
+    await expect.poll(async () => (await liveClicks(page)).length, { timeout: 10_000 }).toBeGreaterThanOrEqual(before + 9);
+    await page.getByRole("button", { name: "一時停止", exact: true }).click();
+
+    const all = await plays(page);
+    const first = all[0];
+    const last = all.at(-1);
+    if (!last) throw new Error("no playback");
+    /* 組み直しは 1 回（トラックの本数ぶんだけ鳴らし直す）。 */
+    expect(all.length).toBe(startedWith * 2);
+    const clicks = await liveClicks(page);
+    /* 変える前: 120BPM の格子。 */
+    const old = clicks.filter((c) => c.when < last.when - 0.5);
+    expect(old.length).toBeGreaterThanOrEqual(2);
+    for (const c of old) expectOnGrid(first.offset + (c.when - first.when), 0.5);
+    /* 変えた後: 240BPM の格子（0 秒から数える）。小節の頭（4 拍ごと）だけ高い。 */
+    const fresh = clicks.filter((c) => c.when >= last.when - 1e-6);
+    expect(fresh.length).toBeGreaterThanOrEqual(8);
+    const pos = fresh.map((c) => last.offset + (c.when - last.when));
+    for (const [i, x] of pos.entries()) {
+      expectOnGrid(x, 0.25);
+      expect(fresh[i].hz).toBe(Math.round(x / 0.25) % 4 === 0 ? HI : LO);
+      /* 抜けも重なりも無い: 隣とはちょうど 1 拍。 */
+      if (i > 0) expect(x - pos[i - 1]).toBeCloseTo(0.25, 6);
+    }
+    /* 全体を通しても、同じ拍が 2 回鳴っていない（120BPM の半拍より近いクリックは無い）。 */
+    for (let i = 1; i < clicks.length; i++) expect(clicks[i].when - clicks[i - 1].when).toBeGreaterThan(0.1);
+  });
+}

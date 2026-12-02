@@ -1,5 +1,5 @@
 import type { Locator } from "@playwright/test";
-import { expect, load, makeTone, menu, openMenu, peakMeter, setRange, setTempo, test, wavWindowPeak, type Page } from "./helpers";
+import { expect, load, makeTone, menu, openMenu, peakMeter, savedProject, setRange, setTempo, test, wavWindowPeak, type Page } from "./helpers";
 
 /**
  * #159: トラックの削除を取り消す。消した直後のログに「元に戻す」が出て、
@@ -124,6 +124,37 @@ test("再生中に消して戻すと、コンプの配線ごと戻ってその�
   expect(restored).toBeGreaterThan(0);
   expect(restored).toBeLessThan((plain + comped) / 2);
   expect(Math.abs(restored - comped)).toBeLessThan(comped * 0.35);
+});
+
+/* #215: テンポを変えるとクリップは拍に付いて動く。消してある間にテンポが変わった
+   トラックも、戻したときは消したときの小節に戻る（秒のまま戻ると、他のトラックとずれる）。 */
+test("消したトラックは、テンポを変えたあとに戻しても同じ小節に戻る（#215）", async ({ page }) => {
+  await load(page, [makeTone("beatA.wav", 440, 1), makeTone("beatB.wav", 550, 8)]);
+  const offsets = async () => (await savedProject(page))?.tracks.map((t) => t.offset) ?? [];
+  /* beatA を 280px = 4.0 秒（120BPM の 3 小節目の頭）へ。 */
+  const box = await page.getByTestId("clip").first().boundingBox();
+  if (!box) throw new Error("clip not found");
+  const y = box.y + box.height / 2;
+  await page.mouse.move(box.x + box.width / 2, y);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width / 2 + 280, y, { steps: 6 });
+  await page.mouse.up();
+  await expect.poll(offsets, { timeout: 15_000 }).toEqual([4, 0]);
+
+  await page.getByRole("button", { name: "beatA を削除", exact: true }).click();
+  await expect(heads(page)).toHaveCount(1);
+  /* テンポの変更はログに何も書かないので、取り消しは終わらない。 */
+  await setTempo(page, 100);
+  await expect(undoButton(page)).toBeVisible();
+  await page.keyboard.press("Control+z");
+  await expect(heads(page)).toHaveCount(2);
+  await expect(head(page, 0)).toContainText("beatA");
+  /* 100BPM の 3 小節目の頭＝4.8 秒。 */
+  await expect.poll(async () => (await offsets())[0], { timeout: 15_000 }).toBeCloseTo(4.8, 9);
+
+  /* 元のテンポへ戻せば、元の位置にちょうど戻る。 */
+  await setTempo(page, 120);
+  await expect.poll(offsets, { timeout: 15_000 }).toEqual([4, 0]);
 });
 
 /* レビュー指摘: パターン編集が前の処理（ストレッチ）の後ろで待っている間に消して

@@ -158,7 +158,9 @@ test("ストレッチを掛けたドラムも、テンポを変えると掛か�
 
   /* 120 → 60BPM。パターンが倍になり、そこへ同じストレッチが掛かる＝16 秒。 */
   await setTempo(page, 60);
-  await expect(page.locator(".clock i")).toHaveText("/ 00:16.00", { timeout: 30_000 });
+  /* 全長は作り直しが載る前から載った後の長さで出る（#215）ので、載ったことはログで待つ。 */
+  await expect(page.getByTestId("log")).toContainText("60BPM / 2小節", { timeout: 30_000 });
+  await expect(page.locator(".clock i")).toHaveText("/ 00:16.00");
   await expect(page.getByTestId("log")).not.toContainText("失敗");
   await expect(page.getByTestId("stretch-tempo-0.5")).toHaveAttribute("aria-pressed", "true");
 
@@ -301,13 +303,16 @@ test("テンポを変えた直後（作り直しの前）の保存も、新し�
   await menu(page, "追加", "ドラムを追加");
   await expect.poll(async () => (await savedProject(page))?.tracks[0]?.trimEnd, { timeout: 15_000 }).toBeCloseTo(4, 2);
 
-  /* 作り直しを止めておく。画面のクリップは 4 秒のまま、テンポだけ 90 になる。 */
+  /* 作り直しを止めておく。画面のクリップは 4 秒ぶんの幅のまま、テンポだけ 90 になる。 */
   await stallRenders(page, 8000);
   await setTempo(page, 90);
   await expect
     .poll(async () => (await savedProject(page))?.bpm, { timeout: 15_000 })
     .toBe(90);
-  await expect(page.locator(".clock i")).toHaveText("/ 00:04.00");
+  /* まだ載っていない。全長だけは、載った後の長さで先に出る（#215。ループ区間を古い
+     全長で切り詰めないため）。 */
+  expect(await clipWidths(page)).toEqual([280]);
+  await expect(page.locator(".clock i")).toHaveText("/ 00:05.33");
   /* 「90BPM なのに 4 秒で切る」保存になっていない。2小節＝5.33 秒。 */
   const saved = await savedProject(page);
   expect(saved?.tracks[0].trimStart).toBe(0);
@@ -336,7 +341,9 @@ test("トリムとフェードも、作り直しの前の保存で新しいテ�
   await stallRenders(page, 8000);
   await setTempo(page, 240);
   await expect.poll(async () => (await savedProject(page))?.bpm, { timeout: 15_000 }).toBe(240);
-  await expect(page.locator(".clock i")).toHaveText("/ 00:02.00");
+  /* まだ載っていない（幅は 2 秒ぶんのまま）。全長は載った後の長さで先に出る（#215）。 */
+  expect(await clipWidths(page)).toEqual([140]);
+  await expect(page.locator(".clock i")).toHaveText("/ 00:01.00");
   expect((await savedProject(page))?.tracks[0].trimEnd).toBeCloseTo(1, 3);
 
   await page.reload();
