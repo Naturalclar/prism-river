@@ -83,13 +83,32 @@ button{font:inherit; color:inherit; background:none; border:none; cursor:pointer
   @keyframes rec-blink{50%{opacity:.45}}
 }
 
+/* 時計は LCD: 左に現在位置、右の列にテンポ（上）と全長（下）を重ねる（#210）。
+   全長を位置の横から下段へ移した分でテンポを足しているので、箱の幅は増えない
+   （Deck は 1280px 幅で1段に収める・#160）。高さも元のまま（23px の行＋上下 3px）に
+   なるよう、右の列は 18px ＋ 12px＝30px に収める。 */
 .clock{
   font-family:"IBM Plex Mono",monospace; font-variant-numeric:tabular-nums;
   font-size:23px; letter-spacing:.01em; padding:3px 12px; border-radius:5px;
-  background:var(--lane); border:1px solid var(--line); min-width:132px; text-align:center;
+  background:var(--lane); border:1px solid var(--line);
+  display:flex; align-items:center; justify-content:center; gap:12px;
 }
 .clock b{font-weight:500}
-.clock i{font-style:normal; color:var(--text-faint); font-size:15px}
+.clock-side{display:flex; flex-direction:column; align-items:flex-start}
+.clock i{font-style:normal; color:var(--text-faint); font-size:11px; line-height:12px; white-space:nowrap}
+.tempo{display:flex; align-items:center; gap:4px; height:18px; cursor:ns-resize}
+/* 当たり判定は 24px（#158）。レイアウト上は 18px に留めて LCD の高さを変えないよう、
+   上下に 3px ずつはみ出させる（Deck のスライダーと同じやり方）。下の 3px は全長の
+   行に重なるので、欄を手前に出して判定を取られないようにする。 */
+.tempo input{
+  position:relative; z-index:1;
+  width:4.2ch; height:24px; margin:-3px 0; padding:0; border:0; border-radius:3px;
+  background:none; color:var(--text); font:inherit; font-size:14px; font-weight:500;
+  text-align:right; cursor:ns-resize; appearance:textfield; -moz-appearance:textfield;
+}
+.tempo input:focus{cursor:text}
+.tempo input::-webkit-inner-spin-button,.tempo input::-webkit-outer-spin-button{appearance:none; margin:0}
+.tempo span{color:var(--text-faint); font-size:11px; line-height:12px; letter-spacing:.08em}
 
 .pot{display:flex; align-items:center; gap:8px}
 .pot label{font-size:11px; line-height:15.75px; letter-spacing:.1em; text-transform:uppercase; color:var(--text-faint)}
@@ -169,8 +188,7 @@ input[type=range]::-moz-range-thumb{
 @media (max-width:1679px){
   .deck{gap:10px; padding:10px 12px}
   .key{width:34px}
-  .clock{font-size:20px; padding:3px 8px; min-width:0}
-  .clock i{font-size:13px}
+  .clock{font-size:20px; padding:3px 8px; gap:8px}
   .meter{width:40px}
   .acts .ghost{padding:7px 10px}
 }

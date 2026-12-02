@@ -41,6 +41,7 @@ export function projectMetaOf(
   pxPerSec: number,
   busVol: BusVols,
   loop: LoopRange | null,
+  bpm: number,
 ): ProjectMeta {
   return {
     version: PROJECT_VERSION,
@@ -49,6 +50,7 @@ export function projectMetaOf(
     pxPerSec,
     busVol: { ...busVol },
     loop: loop ? { ...loop } : null,
+    bpm,
     tracks: tracks.map((t) => ({
       id: t.id,
       name: t.name,

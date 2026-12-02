@@ -36,6 +36,7 @@ import {
   type RecPass,
   type RecTake,
 } from "../lib/rectake";
+import { DEFAULT_BPM, normalizeBpm } from "../lib/grid";
 import { clampLoop, loopEnd, loopStart, makeLoop, type LoopRange } from "../lib/loop";
 import { SNAP_PX, snapEdge, snapOffset } from "../lib/snap";
 import { isProjectFileName, packProject, PROJECT_FILE_NAME, unpackProject } from "../lib/projectfile";
@@ -241,6 +242,8 @@ export class Engine {
   private decodeTotal = 0;
   private nextHue = 0;
   private masterVol = DEFAULT_MASTER_VOL;
+  /** プロジェクトのテンポ（BPM・#210）。曲全体で 1 つ。拍子は 4/4 固定（変更は #219）。 */
+  private bpm = DEFAULT_BPM;
   private lastRender: AudioBuffer | null = null;
   private mixRevision = 0;
   private listeningPlan: string | null = null;
@@ -373,6 +376,7 @@ export class Engine {
       looping: this.looping,
       loop: this.loop ? { ...this.loop } : null,
       duration: this.total(),
+      bpm: this.bpm,
       masterVol: this.masterVol,
       busVol: { ...this.busVol },
       fxId: this.fxId,
@@ -1195,7 +1199,7 @@ export class Engine {
   exportProject(): { meta: ProjectMeta; blobs: Blob[] } | null {
     if (!this.tracks.length) return null;
     return {
-      meta: projectMetaOf(this.tracks, this.masterVol, this.pxPerSec, this.busVol, this.loop),
+      meta: projectMetaOf(this.tracks, this.masterVol, this.pxPerSec, this.busVol, this.loop, this.bpm),
       blobs: projectBlobsOf(this.tracks),
     };
   }
@@ -1284,6 +1288,7 @@ export class Engine {
     this.masterVol = DEFAULT_MASTER_VOL;
     if (this.master) this.master.gain.value = this.masterVol;
     this.pxPerSec = DEFAULT_PX_PER_SEC;
+    this.bpm = DEFAULT_BPM;
     this.balance();
     this.refreshTelemetry();
     this.touched();
@@ -1420,6 +1425,8 @@ export class Engine {
     this.masterVol = clamp(meta.masterVol, 0, 1.4);
     if (this.master) this.master.gain.value = this.masterVol;
     this.pxPerSec = clamp(meta.pxPerSec, 8, 400);
+    /* テンポ導入前の保存には無い。その場合は 120（#210）。 */
+    this.bpm = normalizeBpm(meta.bpm);
     /* 区間は復元したトラックの全長に合わせて読み直す（#88）。 */
     this.loop = clampLoop(meta.loop ?? null, this.total());
     this.balance();
@@ -2282,6 +2289,25 @@ export class Engine {
     this.masterVol = v;
     if (this.master) this.master.gain.value = v;
     this.touched();
+  }
+
+  /**
+   * プロジェクトのテンポを変える（#210）。範囲外は 40〜240 に丸め、数でない値は
+   * 無視する。変わったら自動保存の対象にする（#104 のループ区間と同じ扱い）。
+   *
+   * ここでは**タイムライン上の音を動かさない**: クリップの秒位置も、ドラム /
+   * 打ち込みの中身もそのまま。音が変わらないのでレンダー結果も捨てない
+   * （`touched()` ではなく `emit()` ＋保存の通知）。クリップを拍に付けて動かすのは
+   * #215、ドラム / 打ち込みをこのテンポで鳴らすのは #214 で、そのときに
+   * `touched()` へ替える。
+   */
+  setBpm(v: number): void {
+    if (!Number.isFinite(v)) return;
+    const next = normalizeBpm(v);
+    if (next === this.bpm) return;
+    this.bpm = next;
+    this.emit();
+    this.notifyProjectChanged();
   }
 
   setPxPerSec(v: number): void {

@@ -22,6 +22,7 @@ const TARGETS = [
   ".deck .pot > label", // Master / Bus / Zoom
   ".brand small",
   ".clock i", // 時計の全長
+  ".tempo span", // テンポの単位（BPM・#210）
   ".fxpanel:not(.stretchpanel) .head-pot span", // EQ / コンプ
   ".fxpanel:not(.stretchpanel) .head-pot em", // EQ の dB
   ".fxpanel .fx-top span", // パネルの見出し

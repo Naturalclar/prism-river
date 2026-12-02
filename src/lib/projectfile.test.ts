@@ -8,6 +8,7 @@ const meta: ProjectMeta = {
   savedAt: 1756200000000,
   masterVol: 0.9,
   pxPerSec: 70,
+  bpm: 96,
   busVol: { strings: 1, winds: 0.5, keys: 1 },
   tracks: [
     {
