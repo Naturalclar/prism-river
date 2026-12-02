@@ -1,5 +1,5 @@
 import { clampFades, rampSegment, type Ramp } from "../lib/fade";
-import type { TrackFx } from "./types";
+import { fxIsFlat, type FxItem } from "../lib/fx";
 
 /* EQ の固定周波数。まずは3バンドで十分（低棚 / ピーキング / 高棚）。 */
 export const EQ_LOW_HZ = 200;
@@ -63,30 +63,114 @@ export function connectRoom(ctx: BaseAudioContext, from: AudioNode, to: AudioNod
   };
 }
 
-/** fx のデータからノード列を組む（bounce のオフライン側用）。素通しなら null。 */
-export function buildFxChain(
+/**
+ * エフェクト 1 つぶんのノード。`input` から `output` までの中の配線は作ったときに
+ * 済ませてあり、繋ぎ替えで触るのは外側（前後の要素との間）だけ。
+ */
+export type FxUnit = {
+  input: AudioNode;
+  output: AudioNode;
+  /** データの値をノードへ写す。値を書くだけで、繋ぎ直さない（再生中でも途切れない）。 */
+  set(item: FxItem): void;
+};
+
+export function makeFxUnit(ctx: BaseAudioContext, item: FxItem): FxUnit {
+  if (item.type === "eq3") {
+    const low = makeBiquad(ctx, "lowshelf", EQ_LOW_HZ, item.params.low);
+    const mid = makeBiquad(ctx, "peaking", EQ_MID_HZ, item.params.mid);
+    const high = makeBiquad(ctx, "highshelf", EQ_HIGH_HZ, item.params.high);
+    low.connect(mid);
+    mid.connect(high);
+    return {
+      input: low,
+      output: high,
+      set(x) {
+        if (x.type !== "eq3") return;
+        low.gain.value = x.params.low;
+        mid.gain.value = x.params.mid;
+        high.gain.value = x.params.high;
+      },
+    };
+  }
+  const c = ctx.createDynamicsCompressor();
+  const unit: FxUnit = {
+    input: c,
+    output: c,
+    set(x) {
+      if (x.type !== "comp") return;
+      c.threshold.value = x.params.threshold;
+      c.ratio.value = x.params.ratio;
+      c.attack.value = x.params.attack;
+      c.release.value = x.params.release;
+    },
+  };
+  unit.set(item);
+  return unit;
+}
+
+/** `insertFxChain` が張った配線。`tail` は `output` の直前のノード（Room の取り出し口）。 */
+export type FxWiring = {
+  tail: AudioNode;
+  /** 自分が張った線だけを外す。`input` / `output` のほかの接続（メーターなど）には触らない。 */
+  disconnect(): void;
+};
+
+/**
+ * `input` と `output` の間に、エフェクトの配列を並び順に挿す（#260）。
+ * リアルタイムとオフライン（`bounce.ts`）の両方がこれで組む——別々に書くと、
+ * 片方だけ直して再生と書き出しの音がずれる。トラックに限らず、入力と出力の
+ * ノードさえあれば呼べる（バス #244・マスター #245・リターン #250）。
+ *
+ * OFF の要素は線ごと外す（素通しを保証する）。配列が空、または全部 OFF なら
+ * `input → output` を直に繋ぐ。
+ *
+ * - `units`: 「要素の id → ノード」の対応。渡すと、あるものは使い回し、無いものは
+ *   作って入れ、配列から消えた id は捨てる。リアルタイム側が持ち続けて、
+ *   パラメータは `units.get(id).set(item)` で直に動かす。繋ぎ直しが要るのは
+ *   ON / OFF・追加・削除・並べ替えのときだけ
+ * - `keepFlat`: 素通しの設定（EQ の全バンド 0dB）も挟んだままにする。リアルタイム側は
+ *   これを立てる——0dB から動かした瞬間に繋ぎ直すと、再生中にプチっと言う。
+ *   オフライン側は立てず、効かないノードを省く
+ */
+export function insertFxChain(
   ctx: BaseAudioContext,
-  fx: TrackFx,
-): { input: AudioNode; output: AudioNode } | null {
-  const nodes: AudioNode[] = [];
-  if (fx.eq.low !== 0 || fx.eq.mid !== 0 || fx.eq.high !== 0) {
-    nodes.push(
-      makeBiquad(ctx, "lowshelf", EQ_LOW_HZ, fx.eq.low),
-      makeBiquad(ctx, "peaking", EQ_MID_HZ, fx.eq.mid),
-      makeBiquad(ctx, "highshelf", EQ_HIGH_HZ, fx.eq.high),
-    );
+  input: AudioNode,
+  output: AudioNode,
+  chain: readonly FxItem[],
+  opts: { units?: Map<string, FxUnit>; keepFlat?: boolean } = {},
+): FxWiring {
+  const units = opts.units ?? new Map<string, FxUnit>();
+  for (const id of units.keys()) {
+    if (!chain.some((x) => x.id === id)) units.delete(id);
   }
-  if (fx.comp.on) {
-    const c = ctx.createDynamicsCompressor();
-    c.threshold.value = fx.comp.threshold;
-    c.ratio.value = fx.comp.ratio;
-    c.attack.value = fx.comp.attack;
-    c.release.value = fx.comp.release;
-    nodes.push(c);
+  const links: [AudioNode, AudioNode][] = [];
+  let tail = input;
+  for (const item of chain) {
+    if (!item.on || (!opts.keepFlat && fxIsFlat(item))) continue;
+    let unit = units.get(item.id);
+    if (unit) {
+      unit.set(item);
+    } else {
+      unit = makeFxUnit(ctx, item);
+      units.set(item.id, unit);
+    }
+    links.push([tail, unit.input]);
+    tail = unit.output;
   }
-  if (!nodes.length) return null;
-  for (let i = 1; i < nodes.length; i++) nodes[i - 1].connect(nodes[i]);
-  return { input: nodes[0], output: nodes[nodes.length - 1] };
+  links.push([tail, output]);
+  for (const [from, to] of links) from.connect(to);
+  return {
+    tail,
+    disconnect() {
+      for (const [from, to] of links) {
+        try {
+          from.disconnect(to);
+        } catch {
+          /* 既に切れているだけなので無視してよい */
+        }
+      }
+    },
+  };
 }
 
 /** 波形の実効値。メーターの振れ幅にそのまま使う。 */

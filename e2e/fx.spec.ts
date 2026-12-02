@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { encodeWavBytes } from "../src/lib/wav";
-import { captureSpeakers, capturedSamples, expect, load, makeTone, menu, savedProject, setRange, test, wavWindowPeak } from "./helpers";
+import { captureSpeakers, capturedSamples, expect, load, makeTone, menu, peakMeter, savedProject, setRange, test, wavWindowPeak } from "./helpers";
 
 /** トラックエフェクト（EQ / コンプ）。 */
 
@@ -149,4 +149,77 @@ test("FX パネルのボタンは無効・有効と、比較中の A / B を見�
   /* 同じ取りこぼしを防ぐため、パネル内に class の無いボタンが無いことも見る。 */
   expect(await panel.locator("button:not([class])").count()).toBe(0);
   await panel.getByRole("button", { name: "比較を停止" }).click();
+});
+
+/* #260: FX は「エフェクトの配列」から配線する。パラメータを動かすだけなら、ノードも
+   配線も作り直さない（再生中に繋ぎ直すとプチっと言う）。繋ぎ直すのは ON / OFF の
+   ときだけで、そのときもノードは使い回す。リアルタイム側の AudioContext で
+   ノードの生成と connect / disconnect の回数を数えて確かめる。 */
+test("再生中に EQ・コンプのパラメータを動かしても、ノードを作り直さず繋ぎ直さない（#260）", async ({ page }) => {
+  await page.addInitScript(() => {
+    const counts = { created: 0, wired: 0 };
+    Object.assign(window, { fxCounts: counts });
+    /* 書き出し・A/B 比較のオフライン側は毎回組み直すのが正しいので、数えない。 */
+    const count = (ctx: BaseAudioContext, key: keyof typeof counts) => {
+      if (!(ctx instanceof OfflineAudioContext)) counts[key]++;
+    };
+    const ctxProto = BaseAudioContext.prototype as unknown as Record<string, (...args: unknown[]) => unknown>;
+    for (const name of ["createBiquadFilter", "createDynamicsCompressor"]) {
+      ctxProto[name] = new Proxy(ctxProto[name], {
+        apply(target, ctx: BaseAudioContext, args) {
+          count(ctx, "created");
+          return Reflect.apply(target, ctx, args);
+        },
+      });
+    }
+    const nodeProto = AudioNode.prototype as unknown as Record<string, (...args: unknown[]) => unknown>;
+    for (const name of ["connect", "disconnect"]) {
+      nodeProto[name] = new Proxy(nodeProto[name], {
+        apply(target, from: AudioNode, args) {
+          count(from.context, "wired");
+          return Reflect.apply(target, from, args);
+        },
+      });
+    }
+  });
+  await page.reload();
+  const counts = () => page.evaluate(() => ({ ...(window as unknown as { fxCounts: { created: number; wired: number } }).fxCounts }));
+
+  await load(page, [makeTone("live.wav", 150, 20)]);
+  await page.getByRole("button", { name: /のエフェクト$/ }).click();
+  const comp = page.getByTestId("fx-comp");
+  await comp.click();
+  await expect(comp).toHaveAttribute("aria-pressed", "true");
+
+  await page.getByRole("button", { name: "再生", exact: true }).click();
+  const loud = await peakMeter(page, 400);
+  expect(loud).toBeGreaterThan(0.05);
+  const before = await counts();
+
+  /* EQ の3バンドとコンプの4つを全部動かす。数は1つも増えない。 */
+  await setRange(page, "[data-testid=fx-low]", -12);
+  await setRange(page, "[data-testid=fx-mid]", 3);
+  await setRange(page, "[data-testid=fx-high]", -4);
+  await setRange(page, "[data-testid=fx-threshold]", -6);
+  await setRange(page, "[data-testid=fx-ratio]", 2);
+  await setRange(page, "[data-testid=fx-attack]", 0.02);
+  await setRange(page, "[data-testid=fx-release]", 0.5);
+  await expect(page.getByTestId("fxpanel")).toContainText("-12 dB");
+  expect(await counts()).toEqual(before);
+
+  /* それでも値は鳴っている音に届いている: 200Hz の低棚を -12dB にしたので、
+     150Hz のトーンは止めずに小さくなる。 */
+  const cut = await peakMeter(page, 400);
+  expect(cut).toBeGreaterThan(0.01);
+  expect(cut).toBeLessThan(loud * 0.6);
+
+  /* ON / OFF は繋ぎ直す（数え方が効いていることの確認も兼ねる）。ただしノードは
+     取ってあるものを使い回すので、何度切り替えても新しくは作らない。 */
+  await comp.click();
+  await expect(comp).toHaveAttribute("aria-pressed", "false");
+  await comp.click();
+  await expect(comp).toHaveAttribute("aria-pressed", "true");
+  const after = await counts();
+  expect(after.wired).toBeGreaterThan(before.wired);
+  expect(after.created).toBe(before.created);
 });
