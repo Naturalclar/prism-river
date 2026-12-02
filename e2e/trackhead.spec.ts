@@ -104,11 +104,14 @@ test("トラック名に Tab で止まり、Enter で選び、Delete で消せ�
   const nameB = page.getByRole("button", { name: "kbB", exact: true });
   await expect(nameA).toHaveAttribute("aria-pressed", "false");
 
-  /* ヘッダ列の開閉ボタンの次の Tab で 1 本目の名前、1 本目のパンの次の Tab で 2 本目の名前に止まる。 */
+  /* ヘッダ列の開閉ボタンの次の Tab で 1 本目の名前、1 本目のパン（とメーターの数字）の次の Tab で 2 本目の名前に止まる。 */
   await page.getByTestId("rack-fold").focus();
   await page.keyboard.press("Tab");
   await expect(nameA).toBeFocused();
   await page.getByRole("slider", { name: "kbA のパン", exact: true }).focus();
+  /* パンの次はメーターの数字（押すとリセットするボタン・#242）、その次が次のトラックの名前。 */
+  await page.keyboard.press("Tab");
+  await expect(page.getByRole("button", { name: "kbA のピークとクリップ表示をリセット", exact: true })).toBeFocused();
   await page.keyboard.press("Tab");
   await expect(nameB).toBeFocused();
 

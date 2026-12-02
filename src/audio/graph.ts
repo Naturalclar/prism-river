@@ -189,17 +189,6 @@ export function insertFxChain(
   };
 }
 
-/** 波形の実効値。メーターの振れ幅にそのまま使う。 */
-export function rms(node: AnalyserNode, buf: Uint8Array<ArrayBuffer>): number {
-  node.getByteTimeDomainData(buf);
-  let s = 0;
-  for (let i = 0; i < buf.length; i++) {
-    const v = (buf[i] - 128) / 128;
-    s += v * v;
-  }
-  return Math.sqrt(s / buf.length);
-}
-
 /**
  * フェードのランプを AudioParam に張る。`clip0` はクリップ先頭のコンテキスト
  * 時刻で、途中から再生するときは負や過去になり得る（rampSegment が現在値を

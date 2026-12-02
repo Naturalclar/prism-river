@@ -202,8 +202,8 @@ for (const width of [1440, 390]) {
       // oxlint-disable-next-line no-await-in-loop
       sliders.push(...(await measureHits(head.locator('input[type="range"]'))));
     }
-    /* 3 本 ×（✕ S M FX 移調 ＋ バス 3）＋ D ＋ R。 */
-    expect(buttons).toHaveLength(3 * 8 + 2);
+    /* 3 本 ×（✕ S M FX 移調 ＋ バス 3 ＋ メーターの数字＝#242）＋ D ＋ R。 */
+    expect(buttons).toHaveLength(3 * 9 + 2);
     expectAtLeast(buttons, 24);
     expect(sliders).toHaveLength(6);
     expectAtLeast(sliders, 24);

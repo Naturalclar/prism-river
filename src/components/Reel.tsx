@@ -4,6 +4,7 @@ import type { Snapshot } from "../audio/engine";
 import { catchLeft, inCatchView } from "../lib/follow";
 import { Clip } from "./Clip";
 import { Needle } from "./Needle";
+import { RecMeter } from "./LevelMeter";
 import { RecClip } from "./RecClip";
 import { Ruler } from "./Ruler";
 
@@ -268,12 +269,17 @@ export function Reel({ snap, rack }: { snap: Snapshot; rack: RefObject<HTMLDivEl
             {/* 録り直し（#164）は、録音先のレーンに重ねて出す。新しいレーンが
                 増えて見えると、別のトラックに録っているように読めてしまう。 */}
             {recLane === t.id && <RecClip key={snap.recTakeId} pxPerSec={snap.pxPerSec} />}
+            {/* 録り直し中の入力レベルはヘッダのメーターに出る（#242）。ヘッダ列を畳んでいる間は
+                そのメーターが無いので、レーンに出す（開いている間は CSS で隠す）。 */}
+            {recLane === t.id && <RecMeter />}
           </div>
         ))}
         {/* 録音中の仮レーン（#63）。トラックになったら消えて、本物のレーンに変わる。 */}
         {snap.recTakeId !== null && recLane === null && (
           <div className="lane" data-testid="rec-lane">
             <RecClip key={snap.recTakeId} pxPerSec={snap.pxPerSec} />
+            {/* まだヘッダが無いので、入力レベルはここに出す（#242）。 */}
+            <RecMeter />
           </div>
         )}
       </div>
