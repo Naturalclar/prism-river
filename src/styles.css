@@ -49,11 +49,6 @@ body{
 #root{height:100%; display:flex; flex-direction:column; min-height:0}
 .mono{font-family:"IBM Plex Mono",ui-monospace,monospace; font-variant-numeric:tabular-nums}
 button{font:inherit; color:inherit; background:none; border:none; cursor:pointer}
-/* 見た目からは外し、読み上げには残す。 */
-.sr-only{
-  position:absolute; width:1px; height:1px; overflow:hidden;
-  clip:rect(0 0 0 0); clip-path:inset(50%); white-space:nowrap;
-}
 :focus-visible{outline:2px solid var(--accent); outline-offset:2px; border-radius:3px}
 @media (prefers-reduced-motion:reduce){*{animation:none!important; transition:none!important}}
 
@@ -326,25 +321,28 @@ input[type=range]::-moz-range-thumb{
 .bus-seg:hover{border-color:var(--bc); color:var(--text)}
 .bus-seg[aria-pressed="true"]{background:var(--bc); border-color:var(--bc); color:var(--hue-ink)}
 
-/* Deck のバスフェーダー */
-/* 名前（#209）のぶん、バスどうしの間隔は名前の前の丸で区切れる 4px まで詰める。 */
-.pot.buses{gap:4px}
-.buspot{position:relative; display:flex; align-items:center; gap:3px}
+/* Deck のバスフェーダー。名前（#209・ユーザーが付ける）はフェーダーの上の段に置く。
+   横に並べると名前の長さだけ Deck が伸び、既定名「バス 1」でも 1440 幅で2段に折り返す（#195）。
+   縦の寸法: 名前の箱（24px）とフェーダーの箱（24px）は、どちらも当たり判定の大きさ（#158 / #204）を
+   保ったまま負のマージン（上下 5px）で行を 14px に詰めている。名前の行 14px ＋ 間隔 10px ＋
+   フェーダー 14px ＝ 38px（Deck の他の部品の高さと同じ）で、名前の箱の下端（14＋5）とフェーダーの
+   箱の上端（24−5）がちょうど接する——どちらの判定も削られない。 */
+.pot.buses{gap:8px}
+.buspot{display:flex; flex-direction:column; align-items:flex-start; gap:10px}
 /* バス名の文字は --text、バス色は名前の前の小さな丸で示す（#156）。バス色（HUE）はダーク用の明るい色で、
    ライトテーマの地の上で文字色にすると 2.8〜3.0:1 しかない。 */
-.buspot::before{content:""; flex:none; width:6px; height:6px; border-radius:50%; background:var(--bc)}
-/* バス名はユーザーが付ける（#209）。押すと同じ場所が入力欄になる。
-   幅は既定名「バス 1」と「ドラム」くらいまでで頭打ちにして、長い名前は省略する
-   （全文は title）。名前で幅が伸びると Deck が2段に折り返す（#195）。
-   箱の高さはスライダーと同じ 24px（当たり判定・#158）で、負のマージンで行の高さは増やさない。 */
+.busname-row{position:relative; display:flex; align-items:center; gap:3px; height:14px}
+.busname-row::before{content:""; flex:none; width:6px; height:6px; border-radius:50%; background:var(--bc)}
+/* 長い名前は省略し、全文は title。幅は「ボーカル」くらいまでで頭打ちにして、3本とも長い名前でも
+   1260 幅以上で1段に収める（e2e/deck.spec.ts）。 */
 .busname{
-  flex:none; box-sizing:border-box; height:24px; margin-block:-5px; min-width:24px; max-width:3.2em; padding:0;
+  flex:none; box-sizing:border-box; height:24px; margin-block:-5px; min-width:24px; max-width:4.5em; padding:0;
   font:inherit; font-size:11px; line-height:24px; font-weight:600; color:var(--text);
   white-space:nowrap; overflow:hidden; text-overflow:ellipsis; text-align:left;
 }
 .busname:focus-visible{outline-offset:-2px}
-/* 入力欄は打てる幅が要るので、名前の位置（丸 6px ＋ 間隔 3px の右）から自分のフェーダーの
-   上へ重ねて広げる。流れの外に置くので、編集中も Deck の並びは動かない。 */
+/* 入力欄は打てる幅が要るので、名前の位置（丸 6px ＋ 間隔 3px の右）から右へ重ねて広げる。
+   流れの外に置くので、編集中も Deck の並びは動かない。 */
 .busname-edit{
   position:absolute; left:9px; top:50%; z-index:2; width:6em; max-width:none; margin:0; transform:translateY(-50%);
   padding:0 3px; border:1px solid var(--accent); border-radius:3px; background:var(--lane); line-height:22px; cursor:text;

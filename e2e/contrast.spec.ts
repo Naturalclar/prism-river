@@ -231,11 +231,11 @@ for (const scheme of ["dark", "light"] as const) {
       const cs = getComputedStyle(b);
       return {
         bar: { color: cs.borderLeftColor, width: parseFloat(cs.borderLeftWidth), trackColor },
-        /* 丸はバス名のボタンの前（.buspot の ::before）にある（#209）。 */
-        dots: Array.from(document.querySelectorAll(".buspot")).map((s) => ({
+        /* 丸はバス名の行の頭（.busname-row の ::before）にある（#209）。--bc は .buspot に載る。 */
+        dots: Array.from(document.querySelectorAll(".busname-row")).map((s) => ({
           bg: getComputedStyle(s, "::before").backgroundColor,
           w: parseFloat(getComputedStyle(s, "::before").width),
-          bc: (s as HTMLElement).style.getPropertyValue("--bc"),
+          bc: (s.closest(".buspot") as HTMLElement).style.getPropertyValue("--bc"),
         })),
       };
     });

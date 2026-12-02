@@ -141,16 +141,15 @@ export function Deck({
       </div>
 
       {/* バスのサブミックス音量。トラック側の割り当てはヘッダのバス名のボタン。
-          名前はユーザーが付け、ここで押して改名する（#209）。既定名が「バス 1」と
-          バスであることを名乗るので、見出しの「Bus」は見た目から外して幅を名前に回す
-          （Deck を1段に収める・#195）。グループの名前としては読み上げに残す。 */}
-      <div className="pot buses" role="group" aria-labelledby="bus-group">
-        <label id="bus-group" className="sr-only">
-          Bus
-        </label>
+          名前はユーザーが付け、ここで押して改名する（#209）。名前はフェーダーの上の段に
+          置く——横に並べると名前の長さだけ Deck が伸び、1段に収まらなくなる（#195）。 */}
+      <div className="pot buses">
+        <label>Bus</label>
         {BUS_IDS.map((b) => (
           <div className="buspot" key={b} style={{ "--bc": BUS_COLOR[b] } as CSSProperties}>
-            <BusName bus={b} name={snap.busNames[b]} />
+            <div className="busname-row">
+              <BusName bus={b} name={snap.busNames[b]} />
+            </div>
             <input
               type="range"
               id={`busvol-${b}`}
