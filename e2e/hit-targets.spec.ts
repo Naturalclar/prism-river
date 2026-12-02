@@ -148,6 +148,11 @@ for (const width of [1440, 390]) {
     expectAtLeast(await measureHits(page.getByTestId("bpm")), 24);
     /* タップテンポ（#217）。見た目は 16px の高さで、判定だけ上下に広げている。 */
     expectAtLeast(await measureHits(page.getByTestId("tap")), 24);
+    /* 時計の位置の数字＝小節 / 時間の切り替え（#211）。桁の少ない小節表示でも幅は同じ。 */
+    expectAtLeast(await measureHits(page.getByTestId("clock-pos")), 24);
+    await page.getByTestId("clock-pos").click();
+    expectAtLeast(await measureHits(page.getByTestId("clock-pos")), 24);
+    await page.getByTestId("clock-pos").click();
     /* ヘッダ: 削除 ✕ / S / M / FX / 移調 / D / R、バス、VOL / PAN のスライダー。
        狭い画面では下のヘッダが画面外なので、1 本ずつ縦に送ってから測る。 */
     const buttons: Hit[] = [];
