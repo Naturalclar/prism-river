@@ -225,6 +225,84 @@ test("録音中に再生が曲の終わりまで来ても、録音は続く", as
   await expect(page.getByRole("button", { name: "再生", exact: true })).toBeVisible();
 });
 
+/** 時計（00:01.23）を秒で読む。 */
+async function clockSec(page: Page): Promise<number> {
+  const t = (await page.getByTestId("clock-pos").textContent()) ?? "00:00.00";
+  const [m, s] = t.split(":");
+  return Number(m) * 60 + Number(s);
+}
+
+/** プレイヘッドの位置（コンテンツ座標の px。transform に直書きしている値）。 */
+const needleX = (page: Page) =>
+  page.getByTestId("needle").evaluate((e) => new DOMMatrix(getComputedStyle(e).transform).m41);
+
+/* #232: 鳴らすものが無いと play() が何もしないので、録音は進んでも時計と
+   プレイヘッドが 00:00.00 のまま止まっていた。録音だけのあいだは録音の時計で進む。 */
+test("トラックが 0 本でも、録音中は時計とプレイヘッドが進む", async ({ page }) => {
+  await expect(page.getByTestId("track-head")).toHaveCount(0);
+  await page.getByRole("button", { name: "マイクから録音", exact: true }).click();
+  await expect(page.getByTestId("log")).toContainText("録音中");
+  /* 再生は始まらない（鳴らすものが無い）。 */
+  await expect(page.getByRole("button", { name: "再生", exact: true })).toBeVisible();
+  await expect(page.getByTestId("needle")).toBeVisible();
+
+  await page.waitForTimeout(2000);
+  const sec = await clockSec(page);
+  /* 約 2 秒。CI の実行速度でぶれるので幅を見る。 */
+  expect(sec).toBeGreaterThan(1.5);
+  expect(sec).toBeLessThan(4);
+  /* プレイヘッドも同じ位置（既定ズーム 70px/秒）。仮クリップの右端に付いて行く。 */
+  const x = await needleX(page);
+  expect(x).toBeGreaterThan(1.5 * 70);
+  await expect.poll(() => clockSec(page)).toBeGreaterThan(sec);
+
+  /* 止めると、録り始めた位置（0 秒）へ戻る。テイクも 0 秒に置かれる。 */
+  await page.getByRole("button", { name: "録音を停止", exact: true }).click();
+  await expect(page.getByTestId("clock-pos")).toHaveText("00:00.00");
+  await expect(page.getByTestId("track-head")).toHaveCount(1, { timeout: 10_000 });
+  await expect(page.getByTestId("clip")).toHaveCSS("left", "0px");
+  expect(await needleX(page)).toBe(0);
+  await page.waitForTimeout(300);
+  await expect(page.getByTestId("clock-pos")).toHaveText("00:00.00");
+});
+
+/* #232: 末尾から録り始めたときも、録っている所（2 秒の先）を指して進む。 */
+test("再生位置が末尾から録音すると、時計は末尾から進む", async ({ page }) => {
+  await load(page, [makeTone("base.wav", 440, 2)]);
+  await page.getByTestId("ruler").click({ position: { x: 300, y: 8 } });
+  await expect(page.getByTestId("clock-pos")).toHaveText("00:02.00");
+  await page.getByRole("button", { name: "マイクから録音", exact: true }).click();
+  await expect(page.getByTestId("log")).toContainText("録音中");
+  await expect.poll(() => clockSec(page), { timeout: 5000 }).toBeGreaterThan(2.5);
+  /* プレイヘッドは仮クリップの頭（2 秒＝140px）より右。 */
+  expect(await needleX(page)).toBeGreaterThan(140 + 0.4 * 70);
+  await expect(page.getByRole("button", { name: "再生", exact: true })).toBeVisible();
+
+  await page.getByRole("button", { name: "録音を停止", exact: true }).click();
+  await expect(page.getByTestId("clock-pos")).toHaveText("00:02.00");
+  await expect(page.getByTestId("track-head")).toHaveCount(2, { timeout: 10_000 });
+  await expect(page.getByTestId("clip").last()).toHaveCSS("left", "140px");
+});
+
+/* #232: 伴奏が先に終わると、時計は頭へ戻って止まっていた（録音は続いているのに）。 */
+test("録音中に再生が曲の終わりを越えても、時計は飛ばずに進み続ける", async ({ page }) => {
+  await load(page, [makeTone("base.wav", 440, 2)]);
+  await page.getByRole("button", { name: "マイクから録音", exact: true }).click();
+  await expect(page.getByTestId("log")).toContainText("録音は続いています", { timeout: 10_000 });
+  await expect(page.getByRole("button", { name: "再生", exact: true })).toBeVisible();
+
+  /* 再生が止まった後も、2 秒の先を数え続ける（頭へ戻らない）。 */
+  const ends = await clockSec(page);
+  expect(ends).toBeGreaterThanOrEqual(2);
+  await expect.poll(() => clockSec(page), { timeout: 5000 }).toBeGreaterThan(ends + 0.5);
+  expect(await needleX(page)).toBeGreaterThan(2 * 70);
+
+  /* 止めると、今までどおり頭（再生が終わった所の行き先）に戻る（#147）。 */
+  await page.getByRole("button", { name: "録音を停止", exact: true }).click();
+  await expect(page.getByTestId("clock-pos")).toHaveText("00:00.00");
+  await expect(page.getByTestId("track-head")).toHaveCount(2, { timeout: 10_000 });
+});
+
 /* #147: 曲の途中で止めてから録り始めても、その位置から再生が始まり、
    クリップもその位置に置かれる。 */
 test("途中で止めた位置から録音を始めると、その位置から再生してそこに置かれる", async ({ page }) => {

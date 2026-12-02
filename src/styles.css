@@ -184,6 +184,10 @@ button{font:inherit; color:inherit; background:none; border:none; cursor:pointer
 .tap::before{content:""; position:absolute; inset:-5px -1px}
 .tap:hover{border-color:var(--accent)}
 .tap:active{background:var(--accent); border-color:var(--accent); color:var(--accent-ink)}
+/* 叩いている途中（#235）。1 回目から点く。ホバー（枠だけアクセント）と見分けられるよう
+   地を薄いアクセントで敷き、文字を本文の色にする。押した瞬間の塗り（:active）とも違う。
+   大きさは変えない。 */
+.tap[data-tapping]:not(:active){background:var(--accent-soft); border-color:var(--accent); color:var(--text)}
 
 .pot{display:flex; align-items:center; gap:8px}
 .pot label{font-size:11px; line-height:15.75px; letter-spacing:.1em; text-transform:uppercase; color:var(--text-faint)}

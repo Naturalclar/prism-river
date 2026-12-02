@@ -190,9 +190,10 @@ export function fastestBpm(map: TempoMap): number {
 
 /**
  * `from` と `to` が、曲の頭から `step` までずっと同じテンポか。区間の切り方（同じ
- * テンポの点が増えた・消えた）は違ってもよい。
+ * テンポの点が増えた・消えた）は違ってもよい。`step` ちょうどの点は見ない（その点の
+ * テンポが変わっても、点の位置の秒は手前の区間だけで決まる）。
  */
-function sameUpTo(from: TempoMap, to: TempoMap, step: number): boolean {
+export function sameUpTo(from: TempoMap, to: TempoMap, step: number): boolean {
   if (from === to) return true;
   for (const p of [...from, ...to]) {
     const at = p.beat * STEPS_PER_QUARTER;

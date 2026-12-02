@@ -173,6 +173,16 @@ for (const scheme of ["dark", "light"] as const) {
       }
       expect([...new Set(bad)], "コントラスト 4.5 未満または 11px 未満の文字").toEqual([]);
 
+      /* 叩いている途中の TAP（#235）。1 回叩くと点灯する（やり直しの間隔の 4 秒は消えない）。
+         点灯していない TAP は上で見たので、ここは点灯した方だけ。 */
+      await page.getByTestId("tap").dispatchEvent("pointerdown", { button: 0 });
+      const litRows = await collect(page, [".tap[data-tapping]"]);
+      expect(litRows, ".tap[data-tapping] が見つからない").toHaveLength(1);
+      for (const r of litRows) {
+        expect(contrast(r.color, r.layers), `${r.sel} ${r.color}`).toBeGreaterThanOrEqual(MIN_CONTRAST);
+        expect(r.fontPx).toBeGreaterThanOrEqual(MIN_FONT_PX);
+      }
+
       /* ルーラーの目盛り: 塗り色と --panel のコントラスト、フォントの大きさ。 */
       const calls = () => page.evaluate(() => (window as unknown as RulerLog).rulerText);
       await expect.poll(async () => (await calls()).length).toBeGreaterThan(0);

@@ -111,13 +111,23 @@ export function Reel({ snap, rack }: { snap: Snapshot; rack: RefObject<HTMLDivEl
        止まったときに位置が飛んでいた（再生中の ■ で頭へ・再生し終わって頭へ・
        一時停止中の ■）ら、そこを見せに行く。再生中の ■ は halt(true) が古い
        seekAt のままフレームを出し、seekAt = 0 の後にもう一度出すので、止まった
-       最初のフレームの値ではなく再生中の最後の位置と比べる（PR #180 のレビュー） */
+       最初のフレームの値ではなく再生中の最後の位置と比べる（PR #180 のレビュー）
+     「進んでいる」は再生中だけでなく、録音だけが進んでいるとき（トラックが 0 本・
+     曲の終わりを越えた・#232）も含む（`engine.isRolling()`）。 */
+  /* 録音だけが進んでいるあいだ（#232）にプレイヘッドが届いた所（秒）。録っている所は
+     全長（snap.duration）の外へ伸びていくので、レーンの幅をここから 2 画面先まで広げて
+     おかないと、追従がページ送りできない（scrollLeft が幅で止まる）。広げ直すのは
+     プレイヘッドが広げた幅の 1 画面手前まで来たときだけ（≒ページ送り 1 回に 1 度）で、
+     毎フレームの再レンダーにはしない。録音が終われば使わない。 */
+  const [recReach, setRecReach] = useState(0);
+  const roomRef = useRef(0);
   const follow = useRef({
     own: 0,
     manual: false,
     held: false,
     idle: true,
     queued: false,
+    reachQueued: false,
     playT: 0,
     stopT: null as number | null,
     pps: snap.pxPerSec,
@@ -134,7 +144,7 @@ export function Reel({ snap, rack }: { snap: Snapshot; rack: RefObject<HTMLDivEl
        全部見終えてから、最終的な位置で1回だけ判断する。 */
     const settle = () => {
       f.queued = false;
-      if (engine.isPlaying()) return;
+      if (engine.isRolling()) return;
       f.idle = true;
       const t = engine.now();
       const from = f.stopT ?? f.playT;
@@ -156,7 +166,7 @@ export function Reel({ snap, rack }: { snap: Snapshot; rack: RefObject<HTMLDivEl
       f.own = el.scrollLeft;
     };
     const onFrame = () => {
-      if (!engine.isPlaying()) {
+      if (!engine.isRolling()) {
         if (!f.queued) {
           f.queued = true;
           queueMicrotask(settle);
@@ -166,6 +176,20 @@ export function Reel({ snap, rack }: { snap: Snapshot; rack: RefObject<HTMLDivEl
       const t = engine.now();
       f.playT = t;
       f.stopT = null;
+      /* 広げるのは、録音だけが進んでいて、録っている所が曲の終わり（全長）を越えたとき。
+         サイクル録音の折り返しは halt → play を同期で続け、その間に「再生していない
+         録音中」のフレームを 1 つ出す（位置は区間の終わりをわずかに越えている）。それを
+         見ると、区間の終わりが曲の終わりなら周ごとに 1 画面ずつ広がる（PR #305 の
+         レビュー）。settle と同じく、マイクロタスクまで待って落ち着いた状態で判断する。 */
+      if (!engine.isPlaying() && !f.reachQueued && t * f.pps + el.clientWidth > roomRef.current) {
+        f.reachQueued = true;
+        queueMicrotask(() => {
+          f.reachQueued = false;
+          if (engine.isPlaying() || !engine.isRolling()) return;
+          const at = engine.now();
+          if (at > engine.total() && at * f.pps + el.clientWidth > roomRef.current) setRecReach(at);
+        });
+      }
       if (f.idle) {
         f.idle = false;
         f.manual = false;
@@ -216,7 +240,14 @@ export function Reel({ snap, rack }: { snap: Snapshot; rack: RefObject<HTMLDivEl
     follow.current.own = el.scrollLeft;
   }, [snap.pxPerSec]);
 
-  const width = Math.max(viewW, Math.ceil(snap.duration * snap.pxPerSec) + 240);
+  /* 録音を始めただけでは広げない（届いた所が無い＝0 のときは足さない）。 */
+  const reach = snap.recording && recReach > 0 ? Math.ceil(recReach * snap.pxPerSec) + viewW * 2 : 0;
+  const width = Math.max(viewW, Math.ceil(snap.duration * snap.pxPerSec) + 240, reach);
+  roomRef.current = width;
+  /* 次の録音は、また今の全長から数える。 */
+  useEffect(() => {
+    if (!snap.recording) setRecReach(0);
+  }, [snap.recording]);
   /* 録音先が録音中に消されたら、仮クリップは末尾の仮レーンへ戻す。 */
   const recLane = snap.tracks.some((t) => t.id === snap.recTrackId) ? snap.recTrackId : null;
 
@@ -262,7 +293,7 @@ export function Reel({ snap, rack }: { snap: Snapshot; rack: RefObject<HTMLDivEl
       {/* プレイヘッドは縦スクロールしても表示範囲に貼り付ける（#183）。sticky; top:0 は
           本来の位置が上へ流れたときにだけ留まるので、コンテンツの先頭（ルーラーより
           前）に置く。高さ0なのでルーラーやレーンの位置は動かない。 */}
-      <Needle pxPerSec={snap.pxPerSec} visible={snap.tracks.length > 0} height={viewH} />
+      <Needle pxPerSec={snap.pxPerSec} visible={snap.tracks.length > 0 || snap.recording} height={viewH} />
 
       <Ruler width={width} pxPerSec={snap.pxPerSec} loop={snap.loop} tempo={snap.tempoMap} sig={snap.timeSig} display={snap.timeDisplay} />
       {/* テンポのレーン（#216）。ルーラーの直下に貼り付く。普段はたたんである（開け閉めは
