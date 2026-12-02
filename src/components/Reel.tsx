@@ -241,13 +241,15 @@ export function Reel({ snap, rack }: { snap: Snapshot; rack: RefObject<HTMLDivEl
   }, [snap.pxPerSec]);
 
   /* 録音を始めただけでは広げない（届いた所が無い＝0 のときは足さない）。 */
-  const reach = snap.recording && recReach > 0 ? Math.ceil(recReach * snap.pxPerSec) + viewW * 2 : 0;
+  /* ♪ の録音（#233）も、録音だけが進んで曲の終わりを越えることがある。 */
+  const recording = snap.recording || snap.midiRecording;
+  const reach = recording && recReach > 0 ? Math.ceil(recReach * snap.pxPerSec) + viewW * 2 : 0;
   const width = Math.max(viewW, Math.ceil(snap.duration * snap.pxPerSec) + 240, reach);
   roomRef.current = width;
   /* 次の録音は、また今の全長から数える。 */
   useEffect(() => {
-    if (!snap.recording) setRecReach(0);
-  }, [snap.recording]);
+    if (!recording) setRecReach(0);
+  }, [recording]);
   /* 録音先が録音中に消されたら、仮クリップは末尾の仮レーンへ戻す。 */
   const recLane = snap.tracks.some((t) => t.id === snap.recTrackId) ? snap.recTrackId : null;
 
@@ -293,7 +295,7 @@ export function Reel({ snap, rack }: { snap: Snapshot; rack: RefObject<HTMLDivEl
       {/* プレイヘッドは縦スクロールしても表示範囲に貼り付ける（#183）。sticky; top:0 は
           本来の位置が上へ流れたときにだけ留まるので、コンテンツの先頭（ルーラーより
           前）に置く。高さ0なのでルーラーやレーンの位置は動かない。 */}
-      <Needle pxPerSec={snap.pxPerSec} visible={snap.tracks.length > 0 || snap.recording} height={viewH} />
+      <Needle pxPerSec={snap.pxPerSec} visible={snap.tracks.length > 0 || recording} height={viewH} />
 
       <Ruler width={width} pxPerSec={snap.pxPerSec} loop={snap.loop} tempo={snap.tempoMap} sig={snap.timeSig} display={snap.timeDisplay} />
       {/* テンポのレーン（#216）。ルーラーの直下に貼り付く。普段はたたんである（開け閉めは

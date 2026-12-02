@@ -1,4 +1,4 @@
-import { expect, fakeVisibility, hideTab, load, makeTone, menu, peakMeter, showTab, test, wavWindowPeak, type Page } from "./helpers";
+import { expect, fakeMidi, fakeVisibility, hideTab, load, makeTone, menu, peakMeter, showTab, test, wavWindowPeak, type Page } from "./helpers";
 
 /**
  * #213: メトロノーム（クリック）。再生中と録音中に拍を鳴らす（カウントインなし）。
@@ -439,6 +439,75 @@ test("トラックが 0 本でも、録音中はクリックが鳴る（最初�
   expect((await liveClicks(page)).length).toBe(clicks.length);
   const left = await page.getByTestId("clip").evaluate((e) => Number.parseFloat((e as HTMLElement).style.left) || 0);
   expect(left).toBe(0);
+});
+
+/* #233: ♪（MIDI キーボードの録音）だけのあいだは、再生も時計も無いのでクリックが
+   鳴らなかった。♪ も ● と同じく、鳴らすものが無ければ録音の時計で進む。 */
+test("トラックが 0 本でも、♪ の録音中はクリックが鳴り、止めると鳴りやむ", async ({ page }) => {
+  await tapClicks(page);
+  await fakeMidi(page);
+  await ready(page);
+  await key(page).click();
+  await expect(key(page)).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByTestId("track-head")).toHaveCount(0);
+
+  await page.getByRole("button", { name: "MIDI キーボードから録音", exact: true }).click();
+  await expect(page.getByTestId("log")).toContainText("MIDI 録音中");
+  await expect.poll(async () => (await liveClicks(page)).length, { timeout: 10_000 }).toBeGreaterThanOrEqual(5);
+  /* 時計も同じ時計で進む（#232 と同じ 1 つの時計）。 */
+  expect(await clockSec(page)).toBeGreaterThan(1.5);
+  await page.evaluate(() => window.midiFire?.([0x90, 60, 100]));
+  await page.getByRole("button", { name: "MIDI 録音を停止", exact: true }).click();
+
+  const clicks = await liveClicks(page);
+  /* 鳴らすものが無いので、再生の予約は 1 つも無い。それでも 0.5 秒おき（120BPM）に
+     拍が進み、小節の頭だけ高い。 */
+  expect(await plays(page)).toHaveLength(0);
+  for (const [i, c] of clicks.entries()) {
+    expect(c.when - clicks[0].when).toBeCloseTo(i * 0.5, 6);
+    expect(c.hz).toBe(i % 4 === 0 ? HI : LO);
+  }
+  expect(clicks[0].late).toBeLessThanOrEqual(0.05);
+  expectAhead(clicks.slice(1));
+
+  /* 止めたら鳴りやみ、時計は録り始めた位置（頭）へ戻る。録ったものは 0 秒に置かれる。 */
+  await expect(page.getByTestId("track-head")).toHaveCount(1, { timeout: 10_000 });
+  await expect(page.getByTestId("clock-pos")).toHaveText("00:00.00");
+  await page.waitForTimeout(700);
+  expect((await liveClicks(page)).length).toBe(clicks.length);
+  const left = await page.getByTestId("clip").evaluate((e) => Number.parseFloat((e as HTMLElement).style.left) || 0);
+  expect(left).toBe(0);
+});
+
+test("♪ で録り始めると再生も始まり、クリックは再生と同じ時計の小節線に載る。止めると両方止まる", async ({ page }) => {
+  await tapClicks(page);
+  await fakeMidi(page);
+  await ready(page);
+  await load(page, [makeTone("click-base.wav", 440, 8)]);
+  await key(page).click();
+  /* 1.25 秒（2 拍目と 3 拍目の間）から録る。 */
+  await page.getByTestId("ruler").click({ position: { x: 87.5, y: 8 } });
+  await expect(page.getByTestId("clock-pos")).toHaveText("00:01.25");
+
+  await page.getByRole("button", { name: "MIDI キーボードから録音", exact: true }).click();
+  await expect(page.getByTestId("log")).toContainText("MIDI 録音中");
+  await expect(page.getByRole("button", { name: "一時停止", exact: true })).toBeVisible();
+  await expect.poll(async () => (await liveClicks(page)).length, { timeout: 10_000 }).toBeGreaterThanOrEqual(4);
+  await page.getByRole("button", { name: "MIDI 録音を停止", exact: true }).click();
+  await expect(page.getByRole("button", { name: "再生", exact: true })).toBeVisible();
+
+  const [p] = await plays(page);
+  expect(p.offset).toBeCloseTo(1.25, 6);
+  const clicks = await liveClicks(page);
+  const pos = clicks.map((c) => p.offset + (c.when - p.when));
+  /* 最初のクリックは 1.5 秒（2 小節目に入る手前の 4 拍目）。以後 0.5 秒おき。 */
+  expect(pos[0]).toBeCloseTo(1.5, 6);
+  for (const x of pos) expectOnGrid(x, 0.5);
+  expect(clicks[1].hz).toBe(HI);
+
+  await page.waitForTimeout(700);
+  expect((await liveClicks(page)).length).toBe(clicks.length);
+  await expect(page.getByTestId("track-head")).toHaveCount(1);
 });
 
 /* #232: 録音だけのあいだも、時計はクリックと同じ時計で進む。クリックは鳴っているのに

@@ -74,7 +74,10 @@ export function notesFromEvents(events: MidiInEvent[], endSec: number): MidiNote
 /** イベント列を `renderMidi` が食える形にまとめる。ノートが無ければ null。 */
 export function songFromEvents(events: MidiInEvent[], endSec: number): MidiSong | null {
   const notes = notesFromEvents(events, endSec);
-  if (!notes.length) return null;
+  return notes.length ? songOf(notes) : null;
+}
+
+function songOf(notes: MidiNote[]): MidiSong {
   return {
     notes,
     durationSec: notes.reduce((m, n) => Math.max(m, n.startSec + n.durSec), 0),
@@ -83,6 +86,57 @@ export function songFromEvents(events: MidiInEvent[], endSec: number): MidiSong 
     // oxlint-disable-next-line no-array-sort
     channels: [...new Set(notes.map((n) => n.channel))].sort((x, y) => x - y),
   };
+}
+
+/* ── タイムラインへの置き方（#233） ───────────────────────────────────────
+   ♪ はマイクの ● と同じく再生と一緒に動く。録ったノートは「弾いたときに
+   トランスポートが指していた位置」に置く——クリックや伴奏に合わせて 3 小節目の
+   頭で弾いた音は、3 小節目の頭に載る。 */
+
+/**
+ * MIDI 録音中のトランスポートの時計の 1 区切り。時刻は全部同じ時計の秒。
+ * `from` 以降に弾いた音は、時刻 `at` にタイムラインの `pos` を通る直線の上に置く。
+ * `at` より手前（再生の予約ぶん、まだ鳴り出していない間）は `pos` に留める
+ * （`Engine.now()` と同じ扱い。聴こえる前に弾いた音を区切りの手前へ落とさない）。
+ * 再生を始め直すたび（ループの折り返し・シーク・組み直し）に 1 つ足す。
+ */
+export type ClockMark = { from: number; at: number; pos: number };
+
+/** 時刻 `t` にトランスポートが指していた位置。`marks` は `from` の昇順で 1 つ以上。 */
+export function positionAt(marks: ClockMark[], t: number): number {
+  let m = marks[0];
+  for (const x of marks) {
+    if (x.from > t) break;
+    m = x;
+  }
+  return m.pos + Math.max(0, t - m.at);
+}
+
+/**
+ * 録ったイベント列を、置く位置（`offset`・タイムラインの秒）とノート列にする。
+ * イベントの時刻・`endSec`・`marks` は同じ時計の秒。ノートが無ければ null。
+ *
+ * 置く位置は録り始めた位置（最初の区切りの `pos`）。ループで区間の頭へ戻って
+ * それより手前で弾いた音があれば、その音の位置まで前へ広げる。音の長さは弾いた
+ * とおりの秒（`notesFromEvents`）のままで、折り返しをまたいで押さえた音も切らない。
+ * 周を重ねて弾いた音は、同じ 1 本に重ねて置く（Logic Pro の MIDI のサイクル録音の
+ * 既定「結合」と同じ）。
+ */
+export function placeTake(
+  events: MidiInEvent[],
+  endSec: number,
+  marks: ClockMark[],
+): { offset: number; song: MidiSong } | null {
+  if (!marks.length) return null;
+  const notes = notesFromEvents(events, endSec);
+  if (!notes.length) return null;
+  const at = notes.map((n) => positionAt(marks, n.startSec));
+  const offset = at.reduce((m, x) => Math.min(m, x), marks[0].pos);
+  /* notesFromEvents が作った自前のノートなので、その場で書き換えて並べてよい。 */
+  for (const [i, n] of notes.entries()) n.startSec = Math.max(0, at[i] - offset);
+  // oxlint-disable-next-line no-array-sort
+  notes.sort((x, y) => x.startSec - y.startSec || x.midi - y.midi);
+  return { offset, song: songOf(notes) };
 }
 
 /* ── 保存形式（#18） ─────────────────────────────────────────────────────
