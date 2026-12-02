@@ -8,7 +8,8 @@ function fakeEngine() {
   const set: number[] = [];
   const target: TapTarget = {
     getSnapshot: () => state,
-    setBpm: (v) => void set.push(v),
+    tempoTarget: () => ({ index: 0, beat: 0 }),
+    setBpmAt: (_t, v) => void set.push(v),
     subscribe: (fn) => {
       listeners.add(fn);
       return () => listeners.delete(fn);

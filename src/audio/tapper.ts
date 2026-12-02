@@ -1,9 +1,13 @@
 import { TAP_RESET_MS, tapSeries, tapTempo } from "../lib/taptempo";
+import type { TempoTarget } from "../lib/tempomap";
 
 /** Tapper が Engine から使う分。単体テストでは代わりのものを渡す。 */
 export interface TapTarget {
   getSnapshot(): { projectGen: number; tempoLocked: boolean };
-  setBpm(v: number): void;
+  /** いま再生位置が入っているテンポの区間（#216）。叩き始めに控える。 */
+  tempoTarget(): TempoTarget;
+  /** 控えた区間のテンポを変える。その区間の点が無くなっていれば Engine が断る。 */
+  setBpmAt(target: TempoTarget, v: number): void;
   subscribe(fn: () => void): () => void;
 }
 
@@ -28,6 +32,12 @@ export class Tapper {
   private timer: ReturnType<typeof setTimeout> | null = null;
   /** 叩き始めたときのプロジェクト。途中でプロジェクトが入れ替わったら確定しない。 */
   private gen = 0;
+  /**
+   * 叩き始めたときに再生位置が入っていたテンポの区間（#216）。確定は最後のタップから
+   * 2 秒後なので、再生中はその間に変わり目を越える。確定の時点の区間ではなく、叩き始めた
+   * 区間のテンポにする。
+   */
+  private target: TempoTarget | null = null;
   private listeners = new Set<() => void>();
 
   constructor(private readonly engine: TapTarget) {
@@ -64,6 +74,7 @@ export class Tapper {
     const gen = this.engine.getSnapshot().projectGen;
     if (gen !== this.gen) this.taps = [];
     this.gen = gen;
+    if (!this.taps.length || this.target === null) this.target = this.engine.tempoTarget();
     this.taps = tapSeries([...this.taps, at]);
     this.setEstimate(tapTempo(this.taps));
     if (this.timer !== null) clearTimeout(this.timer);
@@ -74,14 +85,15 @@ export class Tapper {
    * 叩き終わりにする: 見込みが出ていればプロジェクトのテンポにする。2 秒たったとき
    * のほか、テンポの欄を触ったときにも呼ぶ（見えている値から操作を始められるように）。
    *
-   * #26（BPM の自動検出）が入ったら、検出した値もここと同じく `engine.setBpm()` へ
+   * #26（BPM の自動検出）が入ったら、検出した値も `engine.setBpm()` へ
    * 渡す。入口は TAP の隣に並べる。
    */
   flush(): void {
     const bpm = this.estimate;
+    const target = this.target;
     const sameProject = this.engine.getSnapshot().projectGen === this.gen;
     this.cancel();
-    if (bpm !== null && sameProject) this.engine.setBpm(bpm);
+    if (bpm !== null && sameProject && target) this.engine.setBpmAt(target, bpm);
   }
 
   /** 叩いた分を捨てる。テンポの欄をドラッグして別の値を入れたときなど。 */
@@ -89,6 +101,7 @@ export class Tapper {
     if (this.timer !== null) clearTimeout(this.timer);
     this.timer = null;
     this.taps = [];
+    this.target = null;
     this.setEstimate(null);
   }
 

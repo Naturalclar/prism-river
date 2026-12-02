@@ -2,7 +2,7 @@ import { Fragment, useEffect, useRef, type KeyboardEvent, type PointerEvent as R
 import { engine } from "../audio/instance";
 import { meterOf, posOfStep, barPosLabel } from "../lib/bars";
 import { clampBpm, type TimeSig } from "../lib/grid";
-import { BEAT_RES, beatAtSec, secAtBeat, type TempoMap } from "../lib/tempomap";
+import { BEAT_RES, beatAtSec, secAtBeat, withPointRemoved, type TempoMap } from "../lib/tempomap";
 
 /** レーンの高さ（px）。線はこの中の `TOP`〜`H - BOTTOM` に描き、上の余白に BPM の数字を置く。 */
 const H = 48;
@@ -16,6 +16,8 @@ const DRAG_PX = 3;
 const PX_PER_BPM = 2;
 /** 当たり判定の幅（px）。点の上下いっぱい（レーンの高さ）× この幅。 */
 const HIT_W = 24;
+/** 区間がこれより短い（px）と、BPM の数字は次の点の数字と重なるので出さない（点の読み上げ名には残る）。 */
+const LABEL_MIN_W = 36;
 
 const LOCKED_TITLE = "録音中はテンポを変えられません（録音を止めてから変えてください）";
 const fmt = (v: number) => String(Math.round(v * 100) / 100);
@@ -76,6 +78,8 @@ export function TempoLane({
     bpm: number;
     beat: number;
     pointerId: number;
+    /** 掴んだ点を抜いた並び。左右に動かす間の x ↔ 拍はこれで数える（下の `target`）。 */
+    without: TempoMap;
   } | null>(null);
   /** 描き直しの後でフォーカスを移す先（足した点の拍・消した点の手前の番号）。 */
   const focusNext = useRef<{ beat: number } | { index: number } | null>(null);
@@ -117,6 +121,7 @@ export function TempoLane({
       if (!g[i]) return;
       n.style.left = `${g[i].x + 8}px`;
       n.style.top = `${g[i].y - 15}px`;
+      n.style.visibility = g[i].next - g[i].x < LABEL_MIN_W ? "hidden" : "";
       n.textContent = fmt(g[i].bpm);
     });
     all("point").forEach((n, i) => {
@@ -152,8 +157,12 @@ export function TempoLane({
     const free = e.shiftKey;
     const unit = free ? 1 / BEAT_RES : beatUnit;
     const { lo, hi } = range(d.i, unit);
-    const x = secAtBeat(tempo, d.beat) * pxPerSec + (e.clientX - d.x0);
-    const beat = Math.min(hi, Math.max(lo, snapBeat(beatAtSec(tempo, x / pxPerSec), free)));
+    /* 点の秒は手前の点だけで決まり、点が動ける両隣の間は手前の区間のテンポが続く。掴んだ
+       点を抜いた並びで x ↔ 拍を数えると、描く並び（点を動かした並び）と同じ秒になり、点が
+       カーソルからずれない。今の並びで数えると、元の位置より後ろへ動かしたときに点自身の
+       テンポで数えてしまい、隣とテンポが大きく違うほどずれる。 */
+    const x = secAtBeat(d.without, d.beat) * pxPerSec + (e.clientX - d.x0);
+    const beat = Math.min(hi, Math.max(lo, snapBeat(beatAtSec(d.without, x / pxPerSec), free)));
     return { beat, bpm: d.bpm };
   };
 
@@ -165,7 +174,16 @@ export function TempoLane({
     e.stopPropagation();
     /* Safari はボタンを押してもフォーカスしない。選んだ点に Delete が届くよう自分で移す。 */
     e.currentTarget.focus();
-    drag.current = { i, x0: e.clientX, y0: e.clientY, axis: null, bpm: tempo[i].bpm, beat: tempo[i].beat, pointerId: e.pointerId };
+    drag.current = {
+      i,
+      x0: e.clientX,
+      y0: e.clientY,
+      axis: null,
+      bpm: tempo[i].bpm,
+      beat: tempo[i].beat,
+      pointerId: e.pointerId,
+      without: withPointRemoved(tempo, i),
+    };
     e.currentTarget.setPointerCapture(e.pointerId);
   };
 
@@ -252,7 +270,7 @@ export function TempoLane({
               style={{ left: g.x - 1, top: Math.min(geo[i - 1].y, g.y), height: Math.abs(geo[i - 1].y - g.y) + 2 }}
             />
           )}
-          <span className="tl-label mono" data-tl="label" data-i={i} aria-hidden="true" style={{ left: g.x + 8, top: g.y - 15 }}>
+          <span className="tl-label mono" data-tl="label" data-i={i} aria-hidden="true" style={{ left: g.x + 8, top: g.y - 15, visibility: g.next - g.x < LABEL_MIN_W ? "hidden" : undefined }}>
             {fmt(g.bpm)}
           </span>
           <button

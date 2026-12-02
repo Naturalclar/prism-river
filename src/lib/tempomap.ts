@@ -43,6 +43,13 @@ export const BEAT_MAX = 1_000_000;
 
 export const roundBeat = (beat: number) => Math.round(beat * BEAT_RES) / BEAT_RES;
 
+/**
+ * テンポの欄・TAP が変える区間（#216）。操作を**始めた**ときに再生位置が入っていた区間の
+ * 点の番号と位置。確定は叩き終わり・指を離したときなので、その間に再生位置が変わり目を
+ * 越えても、始めた区間のテンポを変える。確定の時点でその点が動いた・消えていれば変えない。
+ */
+export type TempoTarget = { index: number; beat: number };
+
 /** 点が 1 つだけのテンポトラック（＝今までの曲全体で 1 つのテンポ）。 */
 export function singleTempo(bpm: number): TempoMap {
   return [{ beat: 0, bpm: normalizeBpm(bpm) }];
@@ -193,6 +200,30 @@ function sameUpTo(from: TempoMap, to: TempoMap, step: number): boolean {
     if (from[segmentAtStep(from, at)].bpm !== to[segmentAtStep(to, at)].bpm) return false;
   }
   return true;
+}
+
+/** 曲全体で秒の数え方が同じ並びか（同じテンポの点が増えた・消えただけなら同じ）。 */
+export function sameTiming(a: TempoMap, b: TempoMap): boolean {
+  return sameUpTo(a, b, Number.POSITIVE_INFINITY);
+}
+
+/**
+ * `.mid` などから持ち込むテンポの並びを詰める（#216）。BPM を 40〜240・小数第 2 位に
+ * そろえたうえで、前の点と同じテンポになった点は捨てる（秒の数え方は変わらない）。
+ * 演奏をそのまま録った MIDI は細かいテンポの揺れを何百も持つことがあり、点の上限
+ * （`TEMPO_POINTS_MAX`）に収めるため。位置の順に並べて返す。
+ */
+export function compactTempos(points: readonly TempoPoint[]): TempoPoint[] {
+  // oxlint-disable-next-line no-array-sort
+  const sorted = points.filter((p) => Number.isFinite(p.beat) && Number.isFinite(p.bpm)).slice().sort((a, b) => a.beat - b.beat);
+  const out: TempoPoint[] = [];
+  for (const p of sorted) {
+    const bpm = normalizeBpm(p.bpm);
+    const last = out.at(-1);
+    if (last && roundBeat(p.beat) === last.beat) last.bpm = bpm;
+    else if (!last || last.bpm !== bpm) out.push({ beat: roundBeat(Math.max(0, p.beat)), bpm });
+  }
+  return out;
 }
 
 /**

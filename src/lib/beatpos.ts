@@ -14,7 +14,7 @@
  * DOM にも Engine にも依存しない。
  */
 
-import { moveSec, sameTempoMap, singleTempo, type TempoMap } from "./tempomap";
+import { moveSec, sameTempoMap, sameTiming, singleTempo, type TempoMap } from "./tempomap";
 
 const asMap = (t: number | TempoMap): TempoMap => (typeof t === "number" ? singleTempo(t) : t);
 
@@ -65,6 +65,13 @@ export function beatMover(memo: BeatMemo | null, from: number | TempoMap, to: nu
     move(sec) {
       if (!Number.isFinite(sec)) return sec;
       const origin = known?.get(sec) ?? { sec, tempo: fromMap };
+      /* 秒の数え方が同じ並び（同じテンポの点を足した・消しただけ）なら、どの位置も動かない。
+         控えの元の値から数え直すと、元の並びと区間の切り方が違うぶん 1ulp ずれることがある。
+         控えはそのまま持ち越す（元のテンポへ戻ったら元の値へちょうど戻るように）。 */
+      if (sameTiming(fromMap, toMap)) {
+        if (!origins.has(sec)) origins.set(sec, origin);
+        return sec;
+      }
       const at = sameTempoMap(origin.tempo, toMap) ? origin.sec : moveSec(origin.sec, origin.tempo, toMap);
       /* 丸めで 2 つの位置が同じ値に落ちたら、先のものを残す（どちらも同じ拍）。 */
       if (!origins.has(at)) origins.set(at, origin);

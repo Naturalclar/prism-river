@@ -237,6 +237,29 @@ test("点を左右にドラッグすると拍に吸着して動き、上下で�
   ]);
 });
 
+test("隣とテンポが大きく違う点を左右にドラッグしても、点はカーソルの位置に付いてくる", async ({ page }) => {
+  await load(page, [makeTone("tt-drag2.wav", 440, 12)]);
+  await openLane(page);
+  await addPointAt(page, 8);
+  /* 掴む点は 40BPM、手前の区間は 120BPM。 */
+  await pointTo(page, 1, 120, 40);
+  const b = await point(page, 1).boundingBox();
+  if (!b) throw new Error("point not found");
+  const x = b.x + b.width / 2;
+  const y = b.y + b.height / 2;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  /* 右へ 1 秒（70px）。点が動ける所は手前の区間（120BPM）が続くので 2 拍先。 */
+  await page.mouse.move(x + 70, y, { steps: 6 });
+  /* 描いている点もカーソルの下にある。 */
+  const during = await point(page, 1).boundingBox();
+  expect((during?.x ?? 0) + (during?.width ?? 0) / 2).toBeCloseTo(x + 70, 0);
+  await page.mouse.up();
+  await expect(point(page, 1)).toHaveAccessibleName("テンポの点 5.3.1: 40 BPM");
+  const after = await point(page, 1).boundingBox();
+  expect((after?.x ?? 0) + (after?.width ?? 0) / 2).toBeCloseTo(x + 70, 0);
+});
+
 /* ── 位置・メトロノーム・パターン ───────────────────────────────────── */
 
 test("変わり目より後ろのクリップは、点のテンポを変えても同じ小節の頭にある", async ({ page }) => {
@@ -439,6 +462,77 @@ test("LCD のテンポは再生位置のテンポを出し、↑ はその区間
     { beat: 16, bpm: 61 },
   ]);
   await expect(bpm(page)).toHaveValue("61");
+});
+
+/* ── 確定までに再生位置が変わり目を越えても、始めた区間を変える ───────── */
+
+/** 120 → 5 小節目（8 秒）から 60 の曲を作り、7.2 秒から再生する。 */
+async function playAcross(page: Page, from = 7.2) {
+  await load(page, [makeTone("tt-cross.wav", 440, 16)]);
+  await openLane(page);
+  await addPointAt(page, 8);
+  await pointTo(page, 1, 120, 60);
+  await expect.poll(savedMap(page), { timeout: 15_000 }).toEqual(MEDLEY);
+  const r = await page.getByTestId("ruler").boundingBox();
+  if (!r) throw new Error("ruler not found");
+  await page.mouse.click(r.x + from * PPS, r.y + r.height / 2);
+  await page.getByRole("button", { name: "再生", exact: true }).click();
+}
+
+/** 時計（00:01.23）を秒で読む。 */
+async function clockSec(page: Page): Promise<number> {
+  const t = (await page.getByTestId("clock-pos").textContent()) ?? "00:00.00";
+  const [m, sec] = t.split(":");
+  return Number(m) * 60 + Number(sec);
+}
+
+test("LCD のドラッグは押したときの区間を変える（離す前に変わり目を越えても）", async ({ page }) => {
+  await playAcross(page);
+  await expect(bpm(page)).toHaveValue("120");
+  const b = await bpm(page).boundingBox();
+  if (!b) throw new Error("bpm not found");
+  const x = b.x + b.width / 2;
+  const y = b.y + b.height / 2;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  /* 上へ 9px ＝ +3BPM。 */
+  await page.mouse.move(x, y - 9, { steps: 4 });
+  await expect.poll(() => clockSec(page), { timeout: 5000 }).toBeGreaterThan(8.2);
+  await page.mouse.up();
+  await expect.poll(savedMap(page), { timeout: 15_000 }).toEqual([
+    { beat: 0, bpm: 123 },
+    { beat: 16, bpm: 60 },
+  ]);
+});
+
+test("LCD に打った数字は、打ち始めたときの区間に入る（確定前に変わり目を越えても）", async ({ page }) => {
+  await playAcross(page);
+  await bpm(page).click();
+  await page.keyboard.press("ControlOrMeta+A");
+  await page.keyboard.type("100");
+  await expect.poll(() => clockSec(page), { timeout: 5000 }).toBeGreaterThan(8.2);
+  await page.keyboard.press("Enter");
+  await expect.poll(savedMap(page), { timeout: 15_000 }).toEqual([
+    { beat: 0, bpm: 100 },
+    { beat: 16, bpm: 60 },
+  ]);
+});
+
+test("TAP は叩き始めたときの区間を変える（2 秒後の確定が変わり目を越えても）", async ({ page }) => {
+  await playAcross(page, 6);
+  /* 0.6 秒おき＝100BPM。叩き終わりの確定（2 秒後）は変わり目（8 秒）より後。 */
+  for (let i = 0; i < 4; i++) {
+    // oxlint-disable-next-line no-await-in-loop
+    await page.keyboard.press("t");
+    // oxlint-disable-next-line no-await-in-loop
+    if (i < 3) await page.waitForTimeout(600);
+  }
+  await expect.poll(async () => (await savedMap(page)())?.[0]?.bpm, { timeout: 15_000 }).not.toBe(120);
+  expect(await clockSec(page)).toBeGreaterThan(8);
+  const map = await savedMap(page)();
+  expect(map?.[0]?.bpm).toBeGreaterThan(95);
+  expect(map?.[0]?.bpm).toBeLessThan(105);
+  expect(map?.[1]).toEqual({ beat: 16, bpm: 60 });
 });
 
 test("録音中はレーンの点も足す操作も使えない", async ({ page }) => {

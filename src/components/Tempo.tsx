@@ -8,7 +8,7 @@ import {
 } from "react";
 import { engine, tapper } from "../audio/instance";
 import { BPM_MAX, BPM_MIN, clampBpm } from "../lib/grid";
-import { isSingle, type TempoMap } from "../lib/tempomap";
+import { isSingle, type TempoMap, type TempoTarget } from "../lib/tempomap";
 
 /** これ以下の移動はクリック（＝入力欄へのフォーカス）と見なす。 */
 const DRAG_PX = 3;
@@ -38,7 +38,9 @@ const PX_PER_BPM = 3;
  *
  * テンポトラック（#216）に点が 2 つ以上あるときは、欄は**再生位置のテンポ**を出し
  * （位置の数字と同じく毎フレーム DOM に直に書く）、ドラッグ・↑↓・打ち込み・TAP は
- * 再生位置が入っている区間のテンポを変える（Logic Pro と同じ。`Engine.setBpm`）。
+ * 再生位置が入っている区間のテンポを変える（Logic Pro と同じ）。区間は操作を**始めた**
+ * ときのもの（押したとき・打ち始めたとき・叩き始めたとき。`Engine.tempoTarget`）で、
+ * 確定までに再生位置が変わり目を越えても、触っていない区間は変えない。
  * 点が 1 つなら今までと同じ。
  */
 /** 録音中に欄と TAP へ出す説明。 */
@@ -57,11 +59,16 @@ export function Tempo({ bpm, tempo, locked }: { bpm: number; tempo: TempoMap; lo
   /* ポインタのハンドラは同じ描画の中で続けて呼ばれるので、打ちかけの有無は ref でも持つ。 */
   const draftRef = useRef<string | null>(null);
   const setDraft = (v: string | null) => {
+    if (v === null) typed.current = null;
+    else if (draftRef.current === null) typed.current = engine.tempoTarget();
     draftRef.current = v;
     setDraftState(v);
   };
   const input = useRef<HTMLInputElement>(null);
-  const drag = useRef<{ y0: number; from: number; to: number; moved: boolean } | null>(null);
+  const drag = useRef<{ y0: number; from: number; to: number; moved: boolean; target: TempoTarget } | null>(null);
+  /* 打ち始めたときの区間（#216）。確定（Enter・欄の外）までに再生位置が変わり目を越えても、
+     打ち始めた区間のテンポを変える。 */
+  const typed = useRef<TempoTarget | null>(null);
   /* Escape で欄を出るときの blur では確定しない。 */
   const cancelled = useRef(false);
 
@@ -106,11 +113,12 @@ export function Tempo({ bpm, tempo, locked }: { bpm: number; tempo: TempoMap; lo
   }, [locked]);
 
   const commit = (text: string) => {
+    const target = typed.current ?? engine.tempoTarget();
     setDraft(null);
     const v = Number(text);
     /* 空欄や数でない入力は捨てて、今の値へ戻す。 */
     if (text.trim() === "" || !Number.isFinite(v)) return;
-    engine.setBpm(v);
+    engine.setBpmAt(target, v);
   };
 
   const onPointerDown = (e: ReactPointerEvent<HTMLInputElement>) => {
@@ -122,7 +130,8 @@ export function Tempo({ bpm, tempo, locked }: { bpm: number; tempo: TempoMap; lo
        `bpm` は確定前の値なので、Engine から読み直す。 */
     tapper.flush();
     const from = current();
-    drag.current = { y0: e.clientY, from, to: from, moved: false };
+    /* 押したときの区間を控える。離すまでに再生位置が変わり目を越えても、この区間を変える（#216）。 */
+    drag.current = { y0: e.clientY, from, to: from, moved: false, target: engine.tempoTarget() };
     e.currentTarget.setPointerCapture(e.pointerId);
   };
 
@@ -154,7 +163,7 @@ export function Tempo({ bpm, tempo, locked }: { bpm: number; tempo: TempoMap; lo
        取り消し（pointercancel）でも、ドラッグを始めた時点の値に戻すのでそろえて捨てる。 */
     tapper.cancel();
     e.currentTarget.value = fmt(current());
-    if (apply) engine.setBpm(d.to);
+    if (apply) engine.setBpmAt(d.target, d.to);
   };
 
   return (

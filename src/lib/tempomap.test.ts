@@ -4,6 +4,7 @@ import {
   beatAtSec,
   bpmAtBeat,
   bpmAtSec,
+  compactTempos,
   constantBpm,
   fastestBpm,
   localSec,
@@ -14,6 +15,7 @@ import {
   patternAnchor,
   sameLocalTempo,
   sameTempoMap,
+  sameTiming,
   secAtBeat,
   secAtStep,
   segmentAtSec,
@@ -321,5 +323,62 @@ describe("patternAnchor（パターンの頭の位置）", () => {
         expect(patternAnchor(MEDLEY, offset, localSec(lt, trimSteps), null)).toBeCloseTo(anchor, 9);
       }
     }
+  });
+});
+
+describe("moveSec: 変えた点より手前の位置は、2 つ目より後ろの区間でも 1ulp も動かない", () => {
+  it("3 つ目以降の点のテンポを変える・同じテンポの点を足す（でたらめな並び）", () => {
+    const r = rng(2160);
+    let checked = 0;
+    for (let n = 0; n < 2000; n++) {
+      const map = randomMap(r);
+      if (map.length < 3) continue;
+      /* 2 つ目より後ろの点を選び、そのテンポを変える。 */
+      const k = 2 + Math.floor(r() * (map.length - 2));
+      const edited = withPointBpm(map, k, 40 + r() * 200);
+      const lo = secAtBeat(map, map[1].beat);
+      const hi = secAtBeat(map, map[k].beat);
+      for (let j = 0; j < 4; j++) {
+        /* 区間 1〜k-1 の中（変えた点より手前）。 */
+        const sec = lo + r() * (hi - lo) * 0.999;
+        expect(moveSec(sec, map, edited)).toBe(sec);
+        checked++;
+      }
+      /* 同じテンポの点を足しても、どの位置も動かない。 */
+      const added = withPointAdded(map, map[k].beat + 0.5 + Math.floor(r() * 8));
+      const sec = r() * secAtBeat(map, map[map.length - 1].beat + 8);
+      expect(moveSec(sec, map, added)).toBe(sec);
+      expect(moveSec(sec, added, map)).toBe(sec);
+    }
+    expect(checked).toBeGreaterThan(1000);
+  });
+
+  it("秒の数え方が同じ並び", () => {
+    expect(sameTiming(MEDLEY, withPointAdded(MEDLEY, 24))).toBe(true);
+    expect(sameTiming(MEDLEY, withPointBpm(MEDLEY, 1, 61))).toBe(false);
+  });
+});
+
+describe("compactTempos（.mid のテンポの並びを詰める）", () => {
+  it("同じテンポが続く点（小数第 2 位で同じ）は捨て、並べ直す", () => {
+    expect(
+      compactTempos([
+        { beat: 8, bpm: 90.001 },
+        { beat: 0, bpm: 120 },
+        { beat: 4, bpm: 90 },
+        { beat: 12, bpm: 89.998 },
+        { beat: 16, bpm: 300 },
+        { beat: 20, bpm: 240 },
+      ]),
+    ).toEqual([
+      { beat: 0, bpm: 120 },
+      { beat: 4, bpm: 90 },
+      { beat: 16, bpm: 240 },
+    ]);
+  });
+
+  it("揺れの小さい演奏の MIDI も、同じテンポが続けば上限に収まる", () => {
+    const many = Array.from({ length: 2000 }, (_, i) => ({ beat: i / 4, bpm: 100 + (i % 2) * 0.004 }));
+    expect(compactTempos(many)).toEqual([{ beat: 0, bpm: 100 }]);
   });
 });

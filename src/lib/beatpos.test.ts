@@ -124,3 +124,25 @@ describe("テンポトラック（#216）", () => {
     expect(p2.map(c.move)).toEqual(start);
   });
 });
+
+describe("同じテンポの点の足し引きは、控えがあっても位置を動かさない（#216）", () => {
+  it("テンポを変えて控えができた後に同じテンポの点を足し引きしても、秒はそのまま", () => {
+    const r = (() => {
+      let x = 7;
+      return () => ((x = (x * 16807) % 2147483647) / 2147483647);
+    })();
+    for (let n = 0; n < 300; n++) {
+      const base = [{ beat: 0, bpm: 60 + Math.round(r() * 15000) / 100 }];
+      const next = [{ beat: 0, bpm: 60 + Math.round(r() * 15000) / 100 }];
+      const start = [r() * 30, r() * 60];
+      const a = beatMover(null, base, next);
+      const moved = start.map(a.move);
+      const withPoint = [next[0], { beat: 4 + Math.floor(r() * 40), bpm: next[0].bpm }];
+      const b = beatMover(a.memo, next, withPoint);
+      expect(moved.map(b.move)).toEqual(moved);
+      /* 控えは持ち越すので、元の並びへ戻すと元の位置へちょうど戻る。 */
+      const c = beatMover(b.memo, withPoint, base);
+      expect(moved.map(c.move)).toEqual(start);
+    }
+  });
+});

@@ -70,8 +70,11 @@ import {
   withPointBpm,
   withPointMoved,
   withPointRemoved,
+  compactTempos,
+  TEMPO_POINTS_MAX,
   constantBpm,
   type LocalTempo,
+  type TempoTarget,
   type TempoMap,
 } from "../lib/tempomap";
 import { normalizeMetronomeVol } from "../lib/metronome";
@@ -826,12 +829,20 @@ export class Engine {
    * （そのときは伝える）。録音中は変えない（`setTempoMap` が断る）。
    */
   private adoptMidiTempo(tempos: { beat: number; bpm: number }[]): string {
-    const map = normalizeTempoMap(tempos, tempos[0]?.beat === 0 ? tempos[0].bpm : DEFAULT_BPM);
+    /* 同じテンポが続く点は先に詰める（演奏を録った MIDI の細かい揺れを上限に収めるため）。 */
+    const compact = compactTempos(tempos);
+    const map = normalizeTempoMap(compact, compact[0]?.beat === 0 ? compact[0].bpm : DEFAULT_BPM);
     if (this.tempoLocked()) return "";
     this.setTempoMap(map);
     const clipped = tempos.some((p) => p.bpm < BPM_MIN || p.bpm > BPM_MAX);
+    /* 0 拍に補った点のぶんを数えない。上限で後ろを捨てたなら黙らない。 */
+    const cut = compact.length > TEMPO_POINTS_MAX;
     const head = isSingle(map) ? `テンポを ${map[0].bpm}BPM` : `テンポトラックをファイルのテンポの並び（${map.length} 点）`;
-    return `。${head}にしました${clipped ? `（${BPM_MIN}〜${BPM_MAX}BPM の外のテンポは丸めたので、その区間の小節線は音とずれます）` : ""}`;
+    return (
+      `。${head}にしました` +
+      (clipped ? `（${BPM_MIN}〜${BPM_MAX}BPM の外のテンポは丸めたので、その区間の小節線は音とずれます）` : "") +
+      (cut ? `。テンポの変化が ${compact.length} 個あり、先頭の ${TEMPO_POINTS_MAX} 個だけを取り込みました` : "")
+    );
   }
 
   /** 保存された MIDI から、指定チャンネルぶんだけ鳴らし直す（復元用）。 */
@@ -2836,9 +2847,33 @@ export class Engine {
    * 位置が拍に付いて動く（`setTempoMap`）。
    */
   setBpm(v: number): void {
+    this.setBpmAt(this.tempoTarget(), v);
+  }
+
+  /**
+   * いま再生位置が入っている区間（#216）。テンポの欄のドラッグ・打ち込み・TAP は、操作を
+   * 始めたときにこれを控えておき、確定のときに `setBpmAt` へ渡す。確定は指を離したとき・
+   * 叩き終わり（最後のタップから 2 秒後）なので、再生中はその間に変わり目を越えうる。
+   * 確定の時点の区間を変えると、触っていない区間のテンポが変わり、後ろのクリップが動く。
+   */
+  tempoTarget(): TempoTarget {
+    const index = isSingle(this.tempo) ? 0 : segmentAtSec(this.tempo, this.now());
+    return { index, beat: this.tempo[index].beat };
+  }
+
+  /**
+   * `target` の区間のテンポを変える（`tempoTarget` で控えたもの）。操作の間にその点が
+   * 動いた・消えた（レーンで編集した）ときは、どの区間か分からないので変えずに伝える。
+   */
+  setBpmAt(target: TempoTarget, v: number): void {
     if (!Number.isFinite(v)) return;
-    const i = isSingle(this.tempo) ? 0 : segmentAtSec(this.tempo, this.now());
-    this.setTempoMap(withPointBpm(this.tempo, i, v));
+    const p = this.tempo[target.index];
+    if (!p || p.beat !== target.beat) {
+      /* 何も変えていないので、直前の削除の取り消しは終えない。 */
+      this.report("操作の途中でテンポの点が動いたか消えたため、テンポは変えていません。");
+      return;
+    }
+    this.setTempoMap(withPointBpm(this.tempo, target.index, v));
   }
 
   /** 再生位置のテンポ（#216）。時計のテンポの欄が毎フレーム読む。点が 1 つならそのテンポ。 */
@@ -2924,6 +2959,11 @@ export class Engine {
 
   /** `beat`（4 分音符の数）に点を足す。テンポはその位置の今のテンポ（足しただけでは何も動かない）。 */
   addTempoPoint(beat: number): void {
+    if (this.tempo.length >= TEMPO_POINTS_MAX) {
+      /* 足せないことを黙らない（ダブルクリックしても何も起きないように見える）。 */
+      this.say(`テンポの点は ${TEMPO_POINTS_MAX} 個までです。足すには、どれかを消してください。`);
+      return;
+    }
     this.setTempoMap(withPointAdded(this.tempo, beat));
   }
 
