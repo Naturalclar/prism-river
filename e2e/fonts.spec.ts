@@ -50,24 +50,32 @@ test("IBM Plex / Noto Sans JP / Noto Sans Symbols 2 を手元のファイルか�
   expect(clock.map((f) => f.name).some((n) => n.startsWith("IBMPlexMono"))).toBe(true);
   expect(await renderedFonts(page, ".brand h1")).toEqual([{ name: "IBMPlexSansCond-Bold", custom: true }]);
 
-  /* 字幅も Plex のもの。「W」は Plex Sans だけ幅が離れている字で、1000px の「W」10 字は
-     Plex Sans で 8955px、代替になりうる書体は 8260px（Fira Sans）〜 9888px（DejaVu Sans）、
-     Liberation Sans / Arial / Helvetica は 9438px と 5% 以上離れている。CI の Chromium は字の
-     送りを整数 px に丸め（10 字で数 px）、Chromium の更新でも字幅が少し動きうるので、±2% を許す。
-     代替フォントの幅がこの窓に入らないことも確かめ、検査が効いていることを保つ。 */
-  const PLEX_W = 8955;
-  const near = (w: number) => Math.abs(w - PLEX_W) <= PLEX_W * 0.02;
-  const [plex, fallback] = await page.evaluate(() => {
-    const s = document.createElement("span");
-    s.style.cssText = 'position:absolute; white-space:nowrap; font:400 1000px "IBM Plex Sans"';
-    s.textContent = "WWWWWWWWWW";
-    document.body.append(s);
-    const a = s.getBoundingClientRect().width;
-    s.style.fontFamily = "sans-serif";
-    const b = s.getBoundingClientRect().width;
-    s.remove();
-    return [a, b];
-  });
-  expect(near(plex), `Plex Sans の「W」10 字の幅 ${plex}px（期待 ${PLEX_W}px ±2%）`).toBe(true);
-  expect(near(fallback), `代替フォント（sans-serif）の幅 ${fallback}px が Plex の窓に入っている`).toBe(false);
+  /* 字幅も Plex のもの。1000px で4種類の文字列を測り、どれも Plex Sans の幅の ±2% に入ること。
+     1つの文字列だと似た幅の書体がありうる（「W」10 字は Plex 8955px、ja の総称 sans-serif の
+     Noto Sans CJK JP は 8780px で 2% しか違わない）が、4つともそろう書体は無い。手元の書体で
+     測ると、Plex 以外はどれもどこかで 8% 以上ずれる（DejaVu / Liberation / FreeSans / Noto Sans /
+     Inter / Fira / IPA P ゴシック / 文泉驛正黒 / Noto Sans CJK JP）。±2% は、CI の Chromium が
+     字の送りを整数 px に丸める差（10 字で数 px）と、Chromium の更新で字幅が少し動く分の逃げ。
+     総称 sans-serif がこの窓に入らないことも確かめ、検査が効いていることを保つ。 */
+  const PLEX: Record<string, number> = { WWWWWWWWWW: 8955, "0123456789": 6000, iiiiiiiiii: 2500, mmmmmmmmmm: 8730 };
+  const widths = (family: string) =>
+    page.evaluate(
+      ([fam, texts]) =>
+        texts.map((t) => {
+          const s = document.createElement("span");
+          s.style.cssText = `position:absolute; white-space:nowrap; font:400 1000px ${fam}`;
+          s.textContent = t;
+          document.body.append(s);
+          const w = s.getBoundingClientRect().width;
+          s.remove();
+          return w;
+        }),
+      [family, Object.keys(PLEX)] as const,
+    );
+  /** Plex Sans の幅からのずれ（いちばん大きいもの、割合）。 */
+  const deviation = (ws: number[]) => Math.max(...Object.values(PLEX).map((w, i) => Math.abs(ws[i] - w) / w));
+  const plex = await widths('"IBM Plex Sans"');
+  expect(deviation(plex), `Plex Sans の幅 ${plex.join(" / ")}px`).toBeLessThanOrEqual(0.02);
+  const fallback = await widths("sans-serif");
+  expect(deviation(fallback), `代替フォント（sans-serif）の幅 ${fallback.join(" / ")}px`).toBeGreaterThan(0.04);
 });
