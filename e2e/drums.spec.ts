@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { expect, menu, savedProject, setRange, setTempo, stallRenders, test, wavWindowPeak } from "./helpers";
+import { expect, menu, savedProject, setRange, setTempo, setTimeSig, stallRenders, test, wavWindowPeak } from "./helpers";
 
 /**
  * アプリ内で作るドラムループ（#54）。読み込むファイルが1つも無くても
@@ -472,4 +472,80 @@ test("続けて押してから複製し、その後で元を編集すると、�
   expect(wavWindowPeak(src, 1.125, 1.225)).toBeGreaterThan(3000);
   expect(wavWindowPeak(copy, 0.625, 0.725)).toBeGreaterThan(3000);
   expect(wavWindowPeak(copy, 1.0, 1.4)).toBeLessThan(wavWindowPeak(copy, 0.625, 0.725) / 10);
+});
+
+/** 開いている格子で、点いているマス（全ボイス）。 */
+const cellsOn = (page: import("@playwright/test").Page) =>
+  page.locator('[data-testid^="drum-"][aria-pressed="true"]').evaluateAll((els) => els.map((el) => el.getAttribute("data-testid")));
+
+/** 120BPM の 16 分ごとに、頭で鳴っているか。 */
+const onsets = (file: string, steps: number) =>
+  Array.from({ length: steps }, (_, i) => wavWindowPeak(file, i * 0.125, i * 0.125 + 0.03) > 3000);
+
+/** 元と複製の格子を、それぞれ選んで読む。 */
+async function bothKicks(page: import("@playwright/test").Page) {
+  const title = page.getByTestId("drumpanel").locator(".fx-top b");
+  await page.getByTestId("track-head").nth(0).locator(".head-name").click();
+  await expect(title).toHaveText("ドラム 1");
+  const src = await cellsOn(page);
+  await page.getByTestId("track-head").nth(1).locator(".head-name").click();
+  await expect(title).toHaveText("ドラム 1 のコピー");
+  return { src, copy: await cellsOn(page) };
+}
+
+/* プリセットは順番が来た時点の拍子で選ぶ（3/4 に「四つ打ち」は無い）。複製側で当て直すと
+   元と違う格子になりうるので、どちらの順でも元に載った格子がそのまま複製に入ることを見る。 */
+for (const order of ["拍子を変えてから複製しても", "複製してから拍子を変えても"] as const) {
+  test(`プリセットを押した直後に${order}、元と複製は同じ格子と音になる（#238）`, async ({ page }) => {
+    await menu(page, "追加", "ドラムを追加");
+    await page.getByTestId("drum-preset-empty").click();
+    await expect(page.getByTestId("drum-kick-0")).toHaveAttribute("aria-pressed", "false");
+
+    await stallRenders(page, 1500);
+    await page.getByTestId("drum-preset-four").click();
+    if (order === "拍子を変えてから複製しても") {
+      await setTimeSig(page, 3, 4);
+      await page.keyboard.press("Control+d");
+    } else {
+      await page.keyboard.press("Control+d");
+      await expect(page.getByTestId("track-head")).toHaveCount(2);
+      await setTimeSig(page, 3, 4);
+    }
+    await expect(page.getByTestId("track-head")).toHaveCount(2);
+    await stallRenders(page, 0);
+
+    /* 元の結果は「4/4 の四つ打ちが載ってから 3/4 の格子へ組み直す」。複製も同じになる。 */
+    const kicks = [0, 4, 8, 12, 16, 20, 24, 28].map((i) => `drum-kick-${i}`);
+    await expect.poll(async () => (await bothKicks(page)).src.filter((id) => id?.startsWith("drum-kick-")), { timeout: 15_000 }).toEqual(kicks);
+    await page.waitForTimeout(800);
+    const { src, copy } = await bothKicks(page);
+    expect(copy).toEqual(src);
+    const widths = await clipWidths(page);
+    expect(widths[1]).toBe(widths[0]);
+    /* ハイハット等はノイズ（乱数）なので WAV はバイトでは揃わない。ステップごとに鳴って
+       いるかどうかの並びで比べる。3/4 に組み直した 3 小節 = 36 ステップ。 */
+    const wav = await exportEach(page, "ドラム 1");
+    expect(onsets(wav.src, 36).filter(Boolean).length).toBeGreaterThanOrEqual(8);
+    expect(onsets(wav.copy, 36)).toEqual(onsets(wav.src, 36));
+  });
+}
+
+test("格子の編集が載った後で複製しても、複製にその編集が入る（#238）", async ({ page }) => {
+  /* 既定の四つ打ちから 1 マス足す。空の格子から始めると、編集の前後どちらを写しても
+     キックが無いところは同じなので、ここは既定の格子で見る。 */
+  await menu(page, "追加", "ドラムを追加");
+  await page.getByTestId("drum-kick-5").click();
+  /* 格子は載った音の格子を出すので、点いた時点でレンダーは載っている。 */
+  await expect(page.getByTestId("drum-kick-5")).toHaveAttribute("aria-pressed", "true");
+
+  await page.keyboard.press("Control+d");
+  await expect(page.getByTestId("track-head")).toHaveCount(2);
+  await page.waitForTimeout(800);
+  const { src, copy } = await bothKicks(page);
+  expect(src).toContain("drum-kick-5");
+  expect(copy).toEqual(src);
+  /* 既定の格子はハイハット（ノイズ）を含むので、6 ステップ目のキックで見る。 */
+  const wav = await exportEach(page, "ドラム 1");
+  expect(wavWindowPeak(wav.copy, 0.625, 0.655)).toBeGreaterThan(3000);
+  expect(wavWindowPeak(wav.src, 0.625, 0.655)).toBeGreaterThan(3000);
 });

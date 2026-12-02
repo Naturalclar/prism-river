@@ -491,13 +491,10 @@ export class Engine {
   private pendingRollChanges = new WeakMap<Track, Array<(roll: RollPattern) => RollPattern>>();
   private pendingDrumChanges = new WeakMap<Track, Array<(pattern: DrumPattern) => DrumPattern>>();
   /**
-   * まだ音に載っていない変更のまとまり（順番待ちとレンダー中）を、積んだ順に持つ（#238）。
-   * `pending*` は順番が来た時点で外れ、TS（`setStretch`）でも外れるので、複製の時点で
-   * 「元のトラックが最後に受け取った格子」を組み立てるにはこちらを読む。まとまりの
-   * レンダーが終わる（失敗・トラックが消えていた、も含む）と外す。
+   * 格子の編集のレンダーが載った回数（#238）。複製が「元の、複製の時点までの編集が
+   * 音に載ったか」を見分けるのに使う。テンポ・拍子だけの作り直しでは増えない。
    */
-  private unsettledRolls = new WeakMap<Track, Array<Array<(roll: RollPattern) => RollPattern>>>();
-  private unsettledDrums = new WeakMap<Track, Array<Array<(pattern: DrumPattern) => DrumPattern>>>();
+  private patternGen = new WeakMap<Track, number>();
   /**
    * 「中身は変えず、今のテンポでレンダーし直すだけ」の変更（#214）。格子の編集と
    * 同じ列（`schedulePatternChanges`）に積む。同じ関数かどうかで見分けて、これだけの
@@ -1316,11 +1313,7 @@ export class Engine {
        なら複製も古いテンポの音なので、同じく作り直す（#214）。 */
     t.patternTempo = src.patternTempo;
     /* 元がまだ音に載せていない格子の編集も写し、複製側もレンダーし直す（#238）。 */
-    if (t.drums) {
-      this.copyUnsettled(src, t, this.pendingDrumChanges, this.unsettledDrums, () => t.drums, this.reshapeDrumsQuiet, (p, edited) => this.renderDrumsInto(t, p, edited));
-    } else if (t.roll) {
-      this.copyUnsettled(src, t, this.pendingRollChanges, this.unsettledRolls, () => t.roll, this.reshapeRollQuiet, (p, edited) => this.renderRollInto(t, p, edited));
-    }
+    this.followPendingPattern(src, t);
     this.retimePatterns();
     this.selectedId = t.id;
     /* 開いているパネルも複製側へ向ける（#76 / #79 の規則）。 */
@@ -2303,7 +2296,7 @@ export class Engine {
     /* レンダー完了の文（renderDrumsInto）は report() なので、格子を押した時点で
        取り消しを終える。先に始めた別トラックのレンダーの完了では終えない（#192）。 */
     this.endUndo();
-    this.schedulePatternChanges(t, this.pendingDrumChanges, this.unsettledDrums, () => t.drums, this.fitDrums, update, (p, edited) => this.renderDrumsInto(t, p, edited));
+    this.schedulePatternChanges(t, this.pendingDrumChanges, () => t.drums, this.fitDrums, update, (p, edited) => this.renderDrumsInto(t, p, edited));
   }
 
   /**
@@ -2327,8 +2320,7 @@ export class Engine {
   }
 
   private schedulePatternChanges<P>(
-    t: Track, batches: WeakMap<Track, Array<(p: P) => P>>, unsettled: WeakMap<Track, Array<Array<(p: P) => P>>>,
-    current: () => P | null,
+    t: Track, batches: WeakMap<Track, Array<(p: P) => P>>, current: () => P | null,
     /** 格子を今の拍子の形にそろえる（#219）。そろっていれば同じオブジェクトを返す。 */
     fit: (p: P) => P,
     update: (p: P) => P, render: (p: P, edited: boolean) => Promise<void>,
@@ -2341,7 +2333,6 @@ export class Engine {
     // スライダー操作や連打は次のレンダー1回にまとめる。
     const changes = [update];
     batches.set(t, changes);
-    unsettled.set(t, [...(unsettled.get(t) ?? []), changes]);
     void this.queuePatternEdit(
       t,
       async () => {
@@ -2357,36 +2348,39 @@ export class Engine {
       () => {
         if (batches.get(t) === changes) batches.delete(t);
       },
-    ).finally(() => {
-      /* 番が終わったら、音に載った（または載らずに終わった）ので外す。 */
-      const rest = (unsettled.get(t) ?? []).filter(b => b !== changes);
-      if (rest.length > 0) unsettled.set(t, rest);
-      else unsettled.delete(t);
-    });
+    );
   }
 
   /**
-   * 複製した側へ、元のトラックのまだ音に載っていない変更を同じ順で積む（#238）。
+   * 複製した側を、元のトラックのまだ音に載っていない格子の編集に追い付かせる（#238）。
    *
    * 複製は「いま載っている音と格子」を写すので、格子を押した直後（レンダーが終わる前）に
-   * 複製すると、その編集は元にしか届かない。元が受け取った編集を、複製の時点までの分だけ
-   * 写して、複製側も同じ列でレンダーする。複製の後で元に積んだ編集は写らない（積んだ
-   * まとまりの配列を、ここで写し取ってから使う）。
+   * 複製すると、その編集は元にしか届かない。編集を複製側で当て直すと、プリセット
+   * （`applyPreset`）のように順番が来た時点の拍子を読む編集が、元と複製で違う結果に
+   * なりうる。そこで当て直さず、元の列で複製の時点までの番が終わるのを複製側の列で
+   * 待ち、元に載った格子をそのまま写してレンダーする。元のレンダーが失敗した・元が
+   * 消された、で載らなかったときは複製も載せない。どの場合も両方が同じ格子になる。
    *
-   * レンダー中のまとまりも、元の格子（`t.drums` / `t.roll`）は載るまで変わらないので、
-   * 同じ格子から当て直せば同じ結果になる。まとまりの境目では元と同じく今の拍子の形へ
-   * そろえ直す（`fit`）。テンポ・拍子の作り直し（`retime`）だけのときは何も積まない——
-   * それは複製の `patternTempo` を見た `retimePatterns` が積む（#214）。
+   * 複製の後で元に積む編集は写さない。そのために元のまとめ待ちをここで締める（次の編集は
+   * 新しいまとまりになる。TS の `setStretch` と同じ）。待っている間に複製側へ積まれた
+   * 編集・テンポや拍子の作り直し（`retimePatterns`）は、この後ろに並ぶ。
    */
-  private copyUnsettled<P>(
-    src: Track, t: Track, batches: WeakMap<Track, Array<(p: P) => P>>, unsettled: WeakMap<Track, Array<Array<(p: P) => P>>>,
-    current: () => P | null, fit: (p: P) => P, render: (p: P, edited: boolean) => Promise<void>,
-  ): void {
-    const later = (unsettled.get(src) ?? []).map(b => b.slice());
-    if (!later.flat().some(change => change !== this.retime)) return;
-    /* 最初のまとまりの形そろえは `schedulePatternChanges` が行う。 */
-    const replay = (p: P): P => later.reduce((q, b, i) => b.reduce((r, change) => change(r), i === 0 ? q : fit(q)), p);
-    this.schedulePatternChanges(t, batches, unsettled, current, fit, replay, render);
+  private followPendingPattern(src: Track, t: Track): void {
+    const tail = this.patternEdits.get(src);
+    if (!tail || (!t.drums && !t.roll)) return;
+    this.pendingDrumChanges.delete(src);
+    this.pendingRollChanges.delete(src);
+    const gen = this.patternGen.get(src) ?? 0;
+    void this.queuePatternEdit(t, async () => {
+      await tail;
+      /* 格子の編集が 1 回も載っていなければ（テンポ・拍子の作り直しだけ・失敗した）、
+         複製は今のままでよい。作り直しは複製側にも別に積まれている。 */
+      if ((this.patternGen.get(src) ?? 0) === gen) return;
+      /* `tail` の直後に同期で読む。元の次の番のレンダーは音の計算（マクロタスク）を
+         挟むので、ここまでに元の格子が先へ進むことはない。 */
+      if (src.drums && t.drums) await this.renderDrumsInto(t, structuredClone(src.drums), true);
+      else if (src.roll && t.roll) await this.renderRollInto(t, structuredClone(src.roll), true);
+    });
   }
 
   private readonly fitDrums = (p: DrumPattern): DrumPattern => {
@@ -2397,9 +2391,6 @@ export class Engine {
     this.warnIfCut(p);
     return reshapeRoll(p, stepsPerBarOf(this.timeSig));
   };
-  /* 複製で当て直すときのまとまりの境目（#238）。尻が切れる知らせは元のトラックで出ているので、2 度出さない。 */
-  private readonly reshapeDrumsQuiet = (p: DrumPattern): DrumPattern => reshapeDrums(p, stepsPerBarOf(this.timeSig));
-  private readonly reshapeRollQuiet = (p: RollPattern): RollPattern => reshapeRoll(p, stepsPerBarOf(this.timeSig));
 
   /**
    * パターンが持てる長さの上限（`PATTERN_STEPS_MAX`）に掛かって尻が切れるときに伝える。
@@ -2470,6 +2461,7 @@ export class Engine {
       if (resized) Object.assign(t, keepTrimOnResize(before, before.duration, buf.duration, was / bpm));
     }
     if (!edited) return;
+    this.patternGen.set(t, (this.patternGen.get(t) ?? 0) + 1);
     // パターンの編集後は新しい尺全体を使う。
     t.trimStart = 0;
     t.trimEnd = buf.duration;
@@ -2497,10 +2489,10 @@ export class Engine {
          本当に合っていれば、レンダーは何もせずに終わる（`renderDrumsInto` の頭）。 */
       if (this.patternFresh(t) && !this.patternEdits.has(t)) continue;
       if (t.drums) {
-        this.schedulePatternChanges(t, this.pendingDrumChanges, this.unsettledDrums, () => t.drums, this.fitDrums, this.retime<DrumPattern>, (p, edited) => settle(t, this.renderDrumsInto(t, p, edited)));
+        this.schedulePatternChanges(t, this.pendingDrumChanges, () => t.drums, this.fitDrums, this.retime<DrumPattern>, (p, edited) => settle(t, this.renderDrumsInto(t, p, edited)));
         n++;
       } else if (t.roll) {
-        this.schedulePatternChanges(t, this.pendingRollChanges, this.unsettledRolls, () => t.roll, this.fitRoll, this.retime<RollPattern>, (p, edited) => settle(t, this.renderRollInto(t, p, edited)));
+        this.schedulePatternChanges(t, this.pendingRollChanges, () => t.roll, this.fitRoll, this.retime<RollPattern>, (p, edited) => settle(t, this.renderRollInto(t, p, edited)));
         n++;
       }
     }
@@ -2542,7 +2534,7 @@ export class Engine {
     if (!t?.roll) return;
     /* editDrums と同じ（#192）。 */
     this.endUndo();
-    this.schedulePatternChanges(t, this.pendingRollChanges, this.unsettledRolls, () => t.roll, this.fitRoll, update, (p, edited) => this.renderRollInto(t, p, edited));
+    this.schedulePatternChanges(t, this.pendingRollChanges, () => t.roll, this.fitRoll, update, (p, edited) => this.renderRollInto(t, p, edited));
   }
 
   /**
