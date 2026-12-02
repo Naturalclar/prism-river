@@ -127,6 +127,7 @@ export function Reel({ snap, rack }: { snap: Snapshot; rack: RefObject<HTMLDivEl
     held: false,
     idle: true,
     queued: false,
+    reachQueued: false,
     playT: 0,
     stopT: null as number | null,
     pps: snap.pxPerSec,
@@ -175,7 +176,20 @@ export function Reel({ snap, rack }: { snap: Snapshot; rack: RefObject<HTMLDivEl
       const t = engine.now();
       f.playT = t;
       f.stopT = null;
-      if (!engine.isPlaying() && t * f.pps + el.clientWidth > roomRef.current) setRecReach(t);
+      /* 広げるのは、録音だけが進んでいて、録っている所が曲の終わり（全長）を越えたとき。
+         サイクル録音の折り返しは halt → play を同期で続け、その間に「再生していない
+         録音中」のフレームを 1 つ出す（位置は区間の終わりをわずかに越えている）。それを
+         見ると、区間の終わりが曲の終わりなら周ごとに 1 画面ずつ広がる（PR #305 の
+         レビュー）。settle と同じく、マイクロタスクまで待って落ち着いた状態で判断する。 */
+      if (!engine.isPlaying() && !f.reachQueued && t * f.pps + el.clientWidth > roomRef.current) {
+        f.reachQueued = true;
+        queueMicrotask(() => {
+          f.reachQueued = false;
+          if (engine.isPlaying() || !engine.isRolling()) return;
+          const at = engine.now();
+          if (at > engine.total() && at * f.pps + el.clientWidth > roomRef.current) setRecReach(at);
+        });
+      }
       if (f.idle) {
         f.idle = false;
         f.manual = false;
@@ -226,7 +240,8 @@ export function Reel({ snap, rack }: { snap: Snapshot; rack: RefObject<HTMLDivEl
     follow.current.own = el.scrollLeft;
   }, [snap.pxPerSec]);
 
-  const reach = snap.recording ? Math.ceil(recReach * snap.pxPerSec) + viewW * 2 : 0;
+  /* 録音を始めただけでは広げない（届いた所が無い＝0 のときは足さない）。 */
+  const reach = snap.recording && recReach > 0 ? Math.ceil(recReach * snap.pxPerSec) + viewW * 2 : 0;
   const width = Math.max(viewW, Math.ceil(snap.duration * snap.pxPerSec) + 240, reach);
   roomRef.current = width;
   /* 次の録音は、また今の全長から数える。 */

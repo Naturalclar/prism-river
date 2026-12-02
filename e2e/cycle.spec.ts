@@ -163,3 +163,19 @@ test("ループなしの録音は分かれない", async ({ page }) => {
   expect(saved?.tracks[1].srcName).toBe("録音 1.webm");
   expect(saved?.tracks[1].takes).toBeUndefined();
 });
+
+/* PR #305 のレビュー: 折り返しの halt → play の間に出る「再生していない録音中」の
+   フレームを見て、レーン（ルーラー）が周ごとに 1 画面ずつ広がっていた。曲の終わりを
+   越えない録音では、幅は録る前のまま。 */
+test("曲の終わり近くの区間でサイクル録音しても、ルーラーの幅は変わらない", async ({ page }) => {
+  await load(page, [makeTone("backing-short.wav", 440, 3)]);
+  await loop1to3(page);
+  const width = () => page.getByTestId("ruler").evaluate((el) => el.getBoundingClientRect().width);
+  const before = await width();
+  await mic(page).click();
+  await expect(page.getByTestId("log")).toContainText("3 周目", { timeout: 15_000 });
+  expect(await width()).toBe(before);
+  await stop(page).click();
+  await expect(page.getByTestId("rec-clip")).toHaveCount(0, { timeout: 10_000 });
+  expect(await width()).toBe(before);
+});
