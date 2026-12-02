@@ -533,8 +533,8 @@ test("スライダーを掴んでいる間の Ctrl+Z も無視し、引いて元
 
   /* FX のスライダーも同じ: 動かして元の値に戻した 1 件は残らない。 */
   await page.getByRole("button", { name: "backA のエフェクト" }).click();
-  await setRange(page, '[data-testid="fx-low"]', 3);
-  await setRange(page, '[data-testid="fx-low"]', 0);
+  await setRange(page, '[data-testid="fx-gain"]', 3);
+  await setRange(page, '[data-testid="fx-gain"]', 0);
   await page.getByRole("button", { name: "backA をミュート" }).click();
   await openMenu(page, "プロジェクト");
   await expect(page.getByTestId("undo")).toHaveText("元に戻す: ミュート（backA）");
@@ -568,7 +568,7 @@ test("ミュート・ソロ・パン・バス・FX・マスター・テンポ・
   await expect.poll(async () => (await savedProject(page))?.loop?.end).toBe(2);
   /* FX: EQ とコンプの ON。 */
   await page.getByRole("button", { name: "mixA のエフェクト" }).click();
-  await setRange(page, '[data-testid="fx-low"]', 6);
+  await setRange(page, '[data-testid="fx-gain"]', 6);
   await page.getByTestId("fx-comp").click();
   await expect(page.getByTestId("fx-threshold")).toBeEnabled();
 
@@ -576,7 +576,7 @@ test("ミュート・ソロ・パン・バス・FX・マスター・テンポ・
   await expect(log(page)).toContainText("元に戻しました: コンプの ON / OFF（mixA）");
   await expect(page.getByTestId("fx-threshold")).toBeDisabled();
   await undo(page);
-  await expect(page.getByTestId("fx-low")).toHaveValue("0");
+  await expect(page.getByTestId("fx-gain")).toHaveValue("0");
   await undo(page);
   await expect(log(page)).toContainText("元に戻しました: ループ範囲");
   await expect.poll(async () => (await savedProject(page))?.loop ?? null).toBeNull();
@@ -602,13 +602,13 @@ test("ミュート・ソロ・パン・バス・FX・マスター・テンポ・
   await expect(bus).toHaveAttribute("aria-pressed", "true");
   await expect(page.locator("#mVol")).toHaveValue("0.42");
   await expect(page.getByTestId("bpm")).toHaveValue("90");
-  await expect(page.getByTestId("fx-low")).toHaveValue("6");
+  await expect(page.getByTestId("fx-gain")).toHaveValue("6");
   await expect(page.getByTestId("fx-threshold")).toBeEnabled();
   await expect.poll(async () => (await savedProject(page))?.loop).toEqual({ start: 0.5, end: 2 });
   const t = await saved(page);
-  const eq = t?.fx.chain.find((x) => x.type === "eq3");
+  const eq = t?.fx.chain.find((x) => x.type === "eq");
   const comp = t?.fx.chain.find((x) => x.type === "comp");
-  expect(eq?.type === "eq3" && eq.params.low).toBe(6);
+  expect(eq?.type === "eq" && eq.params.lowGain).toBe(6);
   expect(comp?.on).toBe(true);
 });
 

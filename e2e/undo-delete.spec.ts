@@ -31,7 +31,7 @@ test("✕ で消したトラックを「元に戻す」と Ctrl+Z で同じ位�
   await expect(page.locator(".clock i")).toHaveText("/ 00:03.00");
   const trimmedWidth = (await clip.boundingBox())?.width ?? 0;
   await page.getByRole("button", { name: "undoB のエフェクト" }).click();
-  await setRange(page, '[data-testid="fx-low"]', 6);
+  await setRange(page, '[data-testid="fx-gain"]', 6);
   await page.getByRole("button", { name: "undoB のエフェクト" }).click();
 
   const expectRestored = async () => {
@@ -46,7 +46,7 @@ test("✕ で消したトラックを「元に戻す」と Ctrl+Z で同じ位�
     await expect(page.locator(".clock i")).toHaveText("/ 00:03.00");
     expect(Math.abs(((await clip.boundingBox())?.width ?? 0) - trimmedWidth)).toBeLessThan(1);
     await page.getByRole("button", { name: "undoB のエフェクト" }).click();
-    await expect(page.getByTestId("fx-low")).toHaveValue("6");
+    await expect(page.getByTestId("fx-gain")).toHaveValue("6");
     await page.getByRole("button", { name: "undoB のエフェクト" }).click();
   };
 

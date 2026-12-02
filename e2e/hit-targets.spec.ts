@@ -230,6 +230,18 @@ for (const width of [1440, 390]) {
     await expect(page.getByTestId("fxpanel")).toBeVisible();
     await page.getByTestId("fx-comp").click();
     expectAtLeast(await measurePanelSliders(page, "fxpanel"), 24);
+    /* EQ のバンドのタブと、選んだバンドの ON（#246）。 */
+    const eqButtons = page.getByTestId("fxpanel").locator('.eq-tab, [data-testid="fx-band-on"]');
+    const eqHits: Hit[] = [];
+    const eqCount = await eqButtons.count();
+    for (let i = 0; i < eqCount; i++) {
+      // oxlint-disable-next-line no-await-in-loop
+      await eqButtons.nth(i).evaluate((el) => el.scrollIntoView({ block: "center", inline: "nearest" }));
+      // oxlint-disable-next-line no-await-in-loop
+      eqHits.push(...(await measureHits(eqButtons.nth(i))));
+    }
+    expect(eqHits).toHaveLength(7);
+    expectAtLeast(eqHits, 24);
     await page.getByRole("button", { name: "エフェクトを閉じる" }).click();
 
     /* ピアノロールの格子とスライダー。 */
