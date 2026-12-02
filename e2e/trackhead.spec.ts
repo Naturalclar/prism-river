@@ -111,7 +111,7 @@ test("トラック名に Tab で止まり、Enter で選び、Delete で消せ�
   await page.getByRole("slider", { name: "kbA のパン", exact: true }).focus();
   /* パンの次はメーターの数字（押すとリセットするボタン・#242）、その次が次のトラックの名前。 */
   await page.keyboard.press("Tab");
-  await expect(page.getByRole("button", { name: "kbA のピークとクリップ表示をリセット", exact: true })).toBeFocused();
+  await expect(page.getByRole("button", { name: /^kbA のピーク / })).toBeFocused();
   await page.keyboard.press("Tab");
   await expect(nameB).toBeFocused();
 

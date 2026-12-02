@@ -1,3 +1,5 @@
+import { encodeWavBytes } from "../src/lib/wav";
+import { putBytes } from "./fixture";
 import { expect, load, makeTone, meterSwing, setRange, test, type Page } from "./helpers";
 
 /**
@@ -52,8 +54,12 @@ test("ソロにした 1 本のメーターだけが振れ、そのバスとマ�
   expect(await meterSwing(page, track(0), 200)).toBe(0);
   expect(await meterSwing(page, MASTER, 200)).toBe(0);
   /* 押すとリセット。ヘッダの中のボタンなので、押してもトラックの選択は変わらない。 */
+  /* 読み上げの名前には、見えている数字がそのまま入る（帯は aria-hidden なので、ここが唯一の口）。 */
+  const shown = (await reads.nth(0).textContent()) ?? "";
+  await expect(reads.nth(0)).toHaveAttribute("aria-label", `m-a のピーク ${shown} dBFS。押すとリセット`);
   await reads.nth(0).click();
   await expect(reads.nth(0)).toHaveText("-∞");
+  await expect(reads.nth(0)).toHaveAttribute("aria-label", "m-a のピーク -∞ dBFS。押すとリセット");
   await expect(page.getByTestId("track-head").first()).not.toHaveClass(/selected/);
 });
 
@@ -91,6 +97,7 @@ test("マスターが 0dBFS を超えるとクリップの印が点き、止め�
   await expect(read).toHaveAttribute("data-clip", "", { timeout: 5000 });
   await expect(bars).toHaveAttribute("data-clip", "");
   await expect(read).toHaveText(/^\+\d\.\d$/);
+  await expect(read).toHaveAttribute("aria-label", /^マスター のピーク \+\d\.\d dBFS、クリップあり。押すとリセット/);
   /* トラックの出口（pan の後ろ）はマスター音量の手前なので、0.7 × 1.4 ≈ −0.2dBFS で超えない。 */
   await expect(page.getByTestId("meter-read")).not.toHaveAttribute("data-clip");
 
@@ -149,4 +156,114 @@ test("録り直し中は、入力レベルが録音先のトラックのメー�
 
   await stopRec(page).click();
   await expect(page.getByTestId("rec-clip")).toHaveCount(0, { timeout: 10_000 });
+});
+
+/* 配線側の変更は routeTrack() の 1 行（pan.disconnect() で外れた枝の付け直し）だけ。
+   そこが抜けると、バスを付け替えたトラック・消して戻したトラックのメーターだけが止まる。 */
+test("再生中にバスを付け替えても、消して元に戻しても、トラックのメーターは振れ続ける", async ({ page }) => {
+  await load(page, [makeTone("tap-a.wav", 440, 30), makeTone("tap-b.wav", 330, 30)]);
+  await play(page).click();
+  await expect(pause(page)).toBeVisible();
+  await page.waitForTimeout(300);
+  /* 枝は最初に読まれたときに付く。付いたあとで繋ぎ直させる。 */
+  expect(await meterSwing(page, track(0), 600)).toBeGreaterThan(0.3);
+
+  const head = page.getByTestId("track-head").first();
+  await head.getByTestId("bus-strings").click();
+  await page.waitForTimeout(300);
+  const [onBus, strings] = await Promise.all([meterSwing(page, track(0), 600), meterSwing(page, bus("strings"), 600)]);
+  expect(onBus).toBeGreaterThan(0.3);
+  expect(strings).toBeGreaterThan(0.3);
+
+  /* 外して Master 直結へ戻す。バスのメーターは止まり、トラックは振れたまま。 */
+  await head.getByTestId("bus-strings").click();
+  await page.waitForTimeout(300);
+  const [direct, emptyBus] = await Promise.all([meterSwing(page, track(0), 600), meterSwing(page, bus("strings"), 600)]);
+  expect(direct).toBeGreaterThan(0.3);
+  expect(emptyBus).toBe(0);
+
+  /* 消して元に戻す（detach で外した配線を routeTrack で組み直す）。 */
+  await page.getByRole("button", { name: "tap-a を削除", exact: true }).click();
+  await expect(page.getByTestId("track-head")).toHaveCount(1);
+  await page.keyboard.press("Control+z");
+  await expect(page.getByTestId("track-head")).toHaveCount(2);
+  await expect(page.getByTestId("track-head").first()).toContainText("tap-a");
+  await page.waitForTimeout(500);
+  expect(await meterSwing(page, track(0), 800)).toBeGreaterThan(0.3);
+});
+
+test("トラックが画面に入りきらない本数でも、録音を始めると入力のメーターが画面内に来る", async ({ page }) => {
+  /* 1280×720 で見えるレーンは 4 本強。8 本あると、末尾の仮のレーンは画面の下の外。 */
+  await load(
+    page,
+    Array.from({ length: 8 }, (_, i) => makeTone(`many-${i + 1}.wav`, 220 + i * 40, 4)),
+  );
+  /* 読み込んだ直後は最後の 1 本が選ばれていないこと（選ばれていても読み込みトラックは録り直しにならない）。 */
+  await mic(page).click();
+  const meter = page.getByTestId("rec-lane").getByTestId("meter-rec");
+  await expect(meter).toBeInViewport({ ratio: 1 });
+  expect(await page.getByTestId("reel").evaluate((e) => e.scrollTop)).toBeGreaterThan(0);
+  /* ヘッダ列も同じだけ送られている（#149）。 */
+  const tops = await page.evaluate(() => [
+    document.querySelector("[data-testid=reel]")?.scrollTop,
+    document.querySelector("#rack-list")?.scrollTop,
+  ]);
+  expect(tops[1]).toBe(tops[0]);
+  expect(await meterSwing(page, "[data-testid=rec-lane] [data-testid=meter-rec]", 2500)).toBeGreaterThan(0.2);
+
+  await stopRec(page).click();
+  await expect(page.getByTestId("track-head")).toHaveCount(9, { timeout: 10_000 });
+});
+
+/* 96kHz のオーディオインターフェースを想定。窓をサンプル数で固定（1024）していたときは、
+   96kHz で窓が約 10.7ms になり、フレームの間（約 16.7ms）の 1/3 を見ていなかった——
+   1 サンプルだけのクリップを 36 個中 22 個しか拾えなかった（PR #267 のレビュー）。 */
+test("コンテキストが 96kHz でも、1 サンプルだけ 0dBFS を超えるピークを取りこぼさない", async ({ page }) => {
+  await page.addInitScript(() => {
+    const Base = window.AudioContext;
+    window.AudioContext = class extends Base {
+      constructor(options?: AudioContextOptions) {
+        super({ ...options, sampleRate: 96000 });
+      }
+    };
+  });
+  await page.reload();
+
+  /* 0.371 秒おきに 1 サンプルだけフルスケール。フレーム（16.7ms）と噛み合わない間隔にする。 */
+  const SR = 96000;
+  const SPIKES = 12;
+  const GAP = 0.371;
+  const data = new Float32Array(Math.ceil((SPIKES * GAP + 1) * SR));
+  for (let i = 0; i < SPIKES; i++) data[Math.round((0.5 + i * GAP) * SR)] = 1;
+  const wav = putBytes(
+    "spikes96k.wav",
+    new Uint8Array(encodeWavBytes({ numberOfChannels: 1, length: data.length, sampleRate: SR, getChannelData: () => data })),
+  );
+  await load(page, [wav]);
+  await expect(page.getByTestId("probe-sr")).toContainText("96,000");
+  /* モノラルの中央はパン則で −3dB。1.4 × 1.4 × 0.707 ≈ 1.39 で 0dBFS を超える。 */
+  await setRange(page, 'input[aria-label="spikes96k の音量"]', 1.4);
+  await setRange(page, "#mVol", 1.4);
+
+  /* マスターの L の帯に「いま超えている」（.over）が付いた回数を数える。 */
+  await page.evaluate(() => {
+    const ch = document.querySelector("[data-testid=meter-master] .lm-ch");
+    if (!ch) throw new Error("マスターのメーターが無い");
+    const w = window as unknown as { overs: number };
+    w.overs = 0;
+    let was = false;
+    new MutationObserver(() => {
+      const now = ch.classList.contains("over");
+      if (now && !was) w.overs++;
+      was = now;
+    }).observe(ch, { attributes: true, attributeFilter: ["class"] });
+  });
+  await play(page).click();
+  await expect(play(page)).toBeVisible({ timeout: 15_000 });
+
+  const overs = await page.evaluate(() => (window as unknown as { overs: number }).overs);
+  /* 窓（約 85ms）より長くフレームが止まれば 1 つは落ち得るので、1 つぶんだけ余裕を見る。
+     窓が 1024 サンプルのままなら、期待値は 12 × 0.64 ≈ 7.7 個。 */
+  expect(overs).toBeGreaterThanOrEqual(SPIKES - 1);
+  expect(overs).toBeLessThanOrEqual(SPIKES);
 });

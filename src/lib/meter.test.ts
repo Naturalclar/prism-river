@@ -9,6 +9,8 @@ import {
   isClip,
   measure,
   meterPos,
+  meterWindow,
+  rmsTail,
   toDb,
 } from "./meter";
 
@@ -54,6 +56,55 @@ describe("measure → dBFS", () => {
     expect(toDb(-1)).toBe(-Infinity);
     expect(toDb(Number.NaN)).toBe(-Infinity);
     expect(toDb(2)).toBeCloseTo(6.0206, 3);
+  });
+});
+
+describe("窓の長さ", () => {
+  it("どのサンプルレートでも 50ms 以上になる最小の 2 の冪", () => {
+    expect(meterWindow(44100)).toBe(4096);
+    expect(meterWindow(48000)).toBe(4096);
+    expect(meterWindow(96000)).toBe(8192);
+    expect(meterWindow(192000)).toBe(16384);
+    for (const sr of [8000, 22050, 44100, 48000, 88200, 96000, 192000]) {
+      const n = meterWindow(sr);
+      expect(n / sr).toBeGreaterThanOrEqual(0.05);
+      expect(n / 2 / sr).toBeLessThan(0.05);
+      expect(Math.log2(n) % 1).toBe(0);
+    }
+  });
+
+  it("fftSize に入れられる上限で止まる", () => {
+    expect(meterWindow(768000)).toBe(32768);
+    expect(meterWindow(10_000_000)).toBe(32768);
+  });
+
+  it("RMS は末尾の約 20ms。窓が短ければ窓ぜんぶ", () => {
+    expect(rmsTail(44100, 4096)).toBe(882);
+    expect(rmsTail(96000, 8192)).toBe(1920);
+    expect(rmsTail(44100, 256)).toBe(256);
+  });
+});
+
+describe("measure の tail", () => {
+  it("ピークは窓全体、RMS は末尾だけから取る", () => {
+    /* 頭に 1 サンプルだけ 2.0（クリップ）、末尾 100 サンプルは 0.5 の直流。 */
+    const s = new Float32Array(1000);
+    s[0] = -2;
+    s.fill(0.5, 900);
+    const lv = measure(s, 100);
+    expect(lv.peak).toBe(2);
+    expect(lv.rms).toBeCloseTo(0.5, 6);
+    /* 末尾が無音なら、窓の前のほうで鳴っていても RMS は 0（ピークは残る）。 */
+    const quiet = new Float32Array(1000);
+    quiet.fill(0.5, 0, 500);
+    expect(measure(quiet, 100)).toEqual({ peak: 0.5, rms: 0 });
+  });
+
+  it("tail を省くか、窓より長ければ全体", () => {
+    const s = [1, -1, 0, 0];
+    expect(measure(s).rms).toBeCloseTo(Math.SQRT1_2, 6);
+    expect(measure(s, 99).rms).toBeCloseTo(Math.SQRT1_2, 6);
+    expect(measure(s, 2).rms).toBe(0);
   });
 });
 
