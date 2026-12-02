@@ -301,9 +301,10 @@ export type Snapshot = {
   loudBusy: boolean;
   /**
    * 再生中のラウドネス（#261）の AudioWorklet の状態。`idle` はまだ音を出していない
-   * （AudioContext を作っていない）、`failed` はこのブラウザで使えない。
+   * （AudioContext を作っていない）、`unsupported` はブラウザが AudioWorklet に対応して
+   * いない、`failed` は読み込み（ファイルの 404 など）やノードの生成に失敗した。
    */
-  liveLoudness: "idle" | "loading" | "ready" | "failed";
+  liveLoudness: "idle" | "loading" | "ready" | "unsupported" | "failed";
   /**
    * 最後に測った書き出しのラウドネス（#243）。ログは次の通知で流れるので、マスターの
    * ラウドネスの脇に残して出す。`source` は何を測った値か（「WAV の書き出し（16bit に

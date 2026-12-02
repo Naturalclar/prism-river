@@ -65,8 +65,8 @@ export function LoudnessKey({
       const r: LiveReading | null = engine.loudnessLive();
       const m = formatLufs(r?.momentary ?? null);
       const s = formatLufs(r?.shortTerm ?? null);
-      const changedM = text("m", m);
-      const changedS = text("s", s);
+      text("m", m);
+      text("s", s);
       text("i", r && r.seconds > 0 ? formatLufs(r.integrated) : "—");
       /* 丸める前の値も持たせる（e2e が書き出しの値と 0.1 LU 以内で比べる。表示は小数 1 桁）。 */
       const iv = r && r.seconds > 0 ? String(r.integrated) : "";
@@ -77,12 +77,6 @@ export function LoudnessKey({
       text("sec", r ? r.seconds.toFixed(1) : "0.0");
       bar("mAt", ".lufs-bar.m i", r?.momentary ?? null);
       bar("sAt", ".lufs-bar.s i", r?.shortTerm ?? null);
-      if (changedM || changedS) {
-        button.current?.setAttribute(
-          "aria-label",
-          `ラウドネス Momentary ${m} LUFS、Short-term ${s} LUFS。押すと Integrated と最後の書き出しの値`,
-        );
-      }
     };
     paint();
     return engine.onFrame(paint);
@@ -133,7 +127,9 @@ export function LoudnessKey({
         data-testid="lufs"
         data-state={state}
         title={LUFS_TITLE}
-        aria-label="ラウドネス Momentary — LUFS、Short-term — LUFS。押すと Integrated と最後の書き出しの値"
+        /* 名前は固定。再生中は数字が 100ms ごとに変わるので、名前に入れるとフォーカスしたまま
+           再生したとき、名前の変化を読み上げるスクリーンリーダーが鳴り続ける。値は箱の表で読む。 */
+        aria-label="ラウドネス（押すと Momentary・Short-term・Integrated と最後の書き出しの値）"
         aria-haspopup="dialog"
         aria-expanded={open}
         aria-controls={open ? `${id}-pop` : undefined}
@@ -209,8 +205,15 @@ export function LoudnessKey({
           <button type="button" data-testid="lufs-reset" onClick={() => engine.resetLoudness()}>
             Integrated をリセット
           </button>
+          {state === "unsupported" && (
+            <p className="lufs-note" data-testid="lufs-why">
+              このブラウザは AudioWorklet に対応していないため、再生中のラウドネスを測れません。
+            </p>
+          )}
           {state === "failed" && (
-            <p className="lufs-note">このブラウザでは再生中のラウドネスを測れません（AudioWorklet が使えない）。</p>
+            <p className="lufs-note" data-testid="lufs-why">
+              再生中のラウドネスの計測を読み込めませんでした。ページを再読み込みすると直ることがあります。
+            </p>
           )}
           <div className="ctx-sep" />
           <p className="lufs-note" data-testid="lufs-last">

@@ -72,10 +72,11 @@ export function kWeighting(sampleRate: number): [Biquad, Biquad] {
 
 /**
  * K 特性の 2 段を `IIRFilterNode` に渡す形（分子 / 分母の係数列）にしたもの（#261）。
- * 再生中の計測はこれでノードを組む。`BiquadFilterNode` では組まない: Web Audio の
- * highshelf は Q を取らず中点のゲインも固定（√A）で、highpass は通過域を 1 に
- * 正規化するので、どちらもこの係数と一致しない（48kHz で 1.5kHz 付近が 0.49dB、
- * 1kHz でも 0.26dB ずれる。PR #261 の説明）。
+ * 再生中の計測はこれでノードを組む。`BiquadFilterNode` だと近似になる: Web Audio の
+ * highshelf は Q を取らず中点のゲインも固定（√A）で、highpass は通過域を 1 に正規化する
+ * ので、規格の値をそのまま渡すと 48kHz で 1.5kHz 付近が 0.49dB、1kHz でも 0.26dB ずれる
+ * （パラメータを当てはめ直せば 0.04dB まで寄るが、一致はしない）。`IIRFilterNode` なら
+ * この係数がそのまま通って一致する（PR #293 の説明）。
  */
 export function kWeightingIir(sampleRate: number): { feedforward: number[]; feedback: number[] }[] {
   return kWeighting(sampleRate).map((q) => ({ feedforward: [q.b0, q.b1, q.b2], feedback: [1, q.a1, q.a2] }));

@@ -1,6 +1,6 @@
 import { encodeWavBytes } from "../src/lib/wav";
 import { putBytes } from "./fixture";
-import { expect, load, menu, setRange, test, type Page } from "./helpers";
+import { expect, load, makeTone, menu, menuItem, setRange, test, type Page } from "./helpers";
 
 /**
  * #261: 再生中のラウドネス（Momentary / Short-term / Integrated）をマスターに出す。
@@ -51,8 +51,9 @@ test("1kHz・-23dBFS の正弦波で Momentary と Short-term が約 -23 LUFS �
   await page.waitForTimeout(3200);
   expect(Math.abs((await shown(page, "lufs-m")) + 23)).toBeLessThan(0.3);
   expect(Math.abs((await shown(page, "lufs-s")) + 23)).toBeLessThan(0.3);
-  /* 読み上げの名前にも今の値が入る。 */
-  await expect(key).toHaveAttribute("aria-label", /^ラウドネス Momentary -2\d\.\d LUFS、Short-term -2\d\.\d LUFS/);
+  /* 読み上げの名前は固定（再生中に 100ms ごとに書き換えると、フォーカスしたまま再生したとき
+     スクリーンリーダーが鳴り続ける）。値は箱の表で読む。 */
+  await expect(key).toHaveAttribute("aria-label", "ラウドネス（押すと Momentary・Short-term・Integrated と最後の書き出しの値）");
 
   /* マスター音量を半分（-6dB）にすると、Momentary も約 6 下がる（マスター音量の後ろで測っている）。 */
   await setRange(page, "#mVol", 0.5);
@@ -110,4 +111,70 @@ test("頭から終わりまで再生した Integrated が、書き出しのオ�
   /* 最後に測った値は、どこで測ったものかと一緒に残る（#243 の申し送り）。 */
   await expect(page.getByTestId("lufs-last")).toContainText("ラウドネスを測る");
   await expect(page.getByTestId("lufs-last")).toContainText(/TP -?\d+\.\d dBTP/);
+});
+
+test("計測の途中で新規プロジェクトにすると、前の曲の値を「最後に測った書き出し」に残さない", async ({ page }) => {
+  /* ラウドネスの Worker の返事を、合図があるまで止めておく（計測中に置き換える状態を決定的に作る）。 */
+  await page.addInitScript(() => {
+    const Real = window.Worker;
+    const held: (() => void)[] = [];
+    Object.assign(window, { releaseLoudness: () => held.splice(0).forEach((fn) => fn()), loudnessHeld: () => held.length });
+    window.Worker = class extends Real {
+      constructor(url: string | URL, options?: WorkerOptions) {
+        super(url, options);
+        if (!String(url).includes("loudnessworker")) return;
+        const add = this.addEventListener.bind(this);
+        this.addEventListener = ((type: string, fn: EventListener, opts?: AddEventListenerOptions) => {
+          if (type !== "message") return add(type, fn, opts);
+          return add(type, (e: Event) => held.push(() => fn(e)), opts);
+        }) as typeof this.addEventListener;
+      }
+    };
+  });
+  await page.goto("/");
+  await load(page, [makeTone("before.wav", 440, 2)]);
+  await menu(page, "書き出し", "ラウドネスを測る");
+  /* レンダーが済んで Worker に渡り、返事が止まっている間に置き換える。 */
+  await page.waitForFunction(() => (window as Window & { loudnessHeld?: () => number }).loudnessHeld?.() === 1);
+  page.once("dialog", (d) => void d.accept());
+  await (await menuItem(page, "プロジェクト", "新規プロジェクト")).click();
+  await expect(page.getByTestId("track-head")).toHaveCount(0);
+  await page.evaluate(() => (window as Window & { releaseLoudness?: () => void }).releaseLoudness?.());
+  /* 計測の結果は届く（ログには出る）が、値は新しいプロジェクトには残らない。 */
+  await expect(page.getByTestId("log")).toContainText("ミックスのラウドネス");
+  await page.getByTestId("lufs").click();
+  await expect(page.getByTestId("lufs-last")).toContainText("まだ測っていません");
+});
+
+test("AudioWorklet が無いブラウザと、読み込みに失敗したときで理由を分けて出す", async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(BaseAudioContext.prototype, "audioWorklet", { get: () => undefined });
+  });
+  await page.goto("/");
+  await load(page, [makeTone("nowk.wav", 440, 1)]);
+  await expect(page.getByTestId("lufs")).toHaveAttribute("data-state", "unsupported");
+  await page.getByTestId("lufs").click();
+  await expect(page.getByTestId("lufs-why")).toContainText("AudioWorklet に対応していない");
+});
+
+test("プロセッサを読み込めなければ「読み込めませんでした」と出し、理由をコンソールに残す", async ({ page }) => {
+  const warnings: string[] = [];
+  page.on("console", (m) => {
+    if (m.type() === "warning") warnings.push(m.text());
+  });
+  /* 新しい版を出した後に、古いタブが旧ハッシュのファイルを取りに行ったときと同じ失敗を、
+     addModule の拒否で作る（Worklet のモジュールの取得は page.route では差し替えられない）。 */
+  await page.addInitScript(() => {
+    AudioWorklet.prototype.addModule = () => Promise.reject(new DOMException("404", "AbortError"));
+  });
+  await page.goto("/");
+  await load(page, [makeTone("gone.wav", 440, 1)]);
+  await expect(page.getByTestId("lufs")).toHaveAttribute("data-state", "failed");
+  await page.getByTestId("lufs").click();
+  await expect(page.getByTestId("lufs-why")).toContainText("読み込めませんでした");
+  expect(warnings.some((w) => w.includes("prism-loudness-meter"))).toBe(true);
+  /* 再生は止まらない。 */
+  await page.keyboard.press("Escape");
+  await play(page).click();
+  await expect(pause(page)).toBeVisible();
 });

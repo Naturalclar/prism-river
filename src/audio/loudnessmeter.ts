@@ -1,6 +1,6 @@
 import { LiveLoudness, type LiveReading } from "../lib/liveloudness";
 import { kWeightingIir } from "../lib/loudness";
-import { loadWorklets } from "./worklets";
+import { loadWorklet } from "./worklets";
 import { LOUDNESS_METER, type LoudnessMeterCommand, type LoudnessMeterOptions, type LoudnessMeterStep } from "./worklets/protocol";
 
 /**
@@ -25,14 +25,19 @@ export class LoudnessTap {
   private from = Infinity;
   private until = Infinity;
   private running = false;
-  state: "loading" | "ready" | "failed" = "loading";
+  /** `unsupported` はブラウザに AudioWorklet が無い、`failed` は読み込みやノードの生成に失敗した。 */
+  state: "loading" | "ready" | "unsupported" | "failed" = "loading";
 
   /** `onState` は読み込みが済んだ / 失敗したときに 1 回呼ばれる（表示を出し直すため）。 */
   constructor(ctx: BaseAudioContext, src: AudioNode, onState: () => void) {
     this.sampleRate = ctx.sampleRate;
     this.live = new LiveLoudness(ctx.sampleRate);
-    loadWorklets(ctx)
-      .then(() => {
+    loadWorklet(ctx, LOUDNESS_METER)
+      .then((status) => {
+        if (status !== "ready") {
+          this.state = status;
+          return;
+        }
         const options: LoudnessMeterOptions = { step: this.live.step };
         const node = new AudioWorkletNode(ctx, LOUDNESS_METER, {
           numberOfInputs: 1,
@@ -63,7 +68,9 @@ export class LoudnessTap {
         /* 読み込みの間に再生が始まっていたら、その続きから数える。 */
         if (this.running) this.post({ type: "run", from: this.from });
       })
-      .catch(() => {
+      .catch((err: unknown) => {
+        /* IIRFilterNode が無いブラウザなど、ノードを組む所で落ちたとき。 */
+        console.warn("再生中のラウドネスの枝を組めませんでした", err);
         this.state = "failed";
       })
       .finally(onState);
