@@ -464,3 +464,35 @@ test("作り直しを待っているトラックを消しても、再生中の�
     .poll(async () => (await liveStarts()).at(-1)?.duration.toFixed(2), { timeout: 10_000 })
     .toBe("12.00");
 });
+
+test("ロールを押してすぐ複製すると、複製にもそのノートが入る（#238）", async ({ page }) => {
+  await menu(page, "追加", "打ち込みを追加");
+  await expect(page.getByTestId("roll-60-0")).toHaveAttribute("aria-pressed", "false");
+
+  /* 5 ステップ目（0.5s）に C4。レンダーが終わる前に複製する。 */
+  await stallRenders(page, 1500);
+  await page.getByTestId("roll-60-4").click();
+  await page.keyboard.press("Control+d");
+  await expect(page.getByTestId("track-head")).toHaveCount(2);
+  await stallRenders(page, 0);
+
+  const title = page.getByTestId("rollpanel").locator(".fx-top b");
+  await expect(title).toHaveText("打ち込み 1 のコピー");
+  await expect(page.getByTestId("roll-60-4")).toHaveAttribute("aria-pressed", "true", { timeout: 10_000 });
+  await page.getByTestId("track-head").nth(0).locator(".head-name").click();
+  await expect(title).toHaveText("打ち込み 1");
+  await expect(page.getByTestId("roll-60-4")).toHaveAttribute("aria-pressed", "true", { timeout: 10_000 });
+
+  const mute = (n: string) => page.getByRole("button", { name: `${n} をミュート`, exact: true });
+  await mute("打ち込み 1 のコピー").click();
+  const src = await exportMix(page);
+  await mute("打ち込み 1 のコピー").click();
+  await mute("打ち込み 1").click();
+  const copy = await exportMix(page);
+  for (const file of [src, copy]) {
+    const hit = wavWindowPeak(file, 0.53, 0.7);
+    expect(hit).toBeGreaterThan(3000);
+    expect(wavWindowPeak(file, 0, 0.45)).toBeLessThan(hit / 10);
+  }
+  expect(readFileSync(copy).equals(readFileSync(src))).toBe(true);
+});
