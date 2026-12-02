@@ -1,5 +1,6 @@
-import type { CSSProperties } from "react";
+import { useEffect, useRef, type CSSProperties } from "react";
 import { engine } from "../audio/instance";
+import { grReading, nextCompActive } from "../lib/fx";
 import { BUS_COLOR, BUS_IDS, type Snapshot, type TrackView } from "../audio/engine";
 import { panLabel } from "../lib/time";
 import { semitoneLabel } from "../lib/stretch";
@@ -30,6 +31,38 @@ export function TrackHead({
   projectGen: number;
 }) {
   const semitones = t.stretch?.semitones ?? 0;
+  const fxButton = useRef<HTMLButtonElement>(null);
+  const id = t.id;
+
+  /* コンプが効いている間だけ FX ボタンに印を点ける（#247）。ヘッダの行は詰まっている
+     （#241 / #242 が VOL / PAN の行に手を入れる）ので、要素は足さずにボタンの見た目で表す。
+     ゲインリダクションは毎フレーム変わるので、メーターと同じく onFrame で DOM を直に書く。
+     点ける / 消すのしきい値は分けてある（nextCompActive。-0.5dB 前後での点滅を防ぐ）。
+     支援技術には aria-description で伝えるが、こちらは状態が ANNOUNCE_MS 続いてから
+     書き換える（GR が揺れるたびに読み上げが割り込まないように）。タイマーで書くのは、
+     停止すると onFrame が来なくなり、フレームを数える作りだと「効いています」が残るため。 */
+  useEffect(() => {
+    const ANNOUNCE_MS = 400;
+    let active = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const off = engine.onFrame(() => {
+      const next = nextCompActive(active, grReading(engine.compReduction({ kind: "track", id })).db);
+      if (next === active) return;
+      active = next;
+      const el = fxButton.current;
+      el?.toggleAttribute("data-comp-active", active);
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        if (active) el?.setAttribute("aria-description", "コンプが効いています");
+        else el?.removeAttribute("aria-description");
+      }, ANNOUNCE_MS);
+    });
+    return () => {
+      off();
+      clearTimeout(timer);
+    };
+  }, [id]);
+
   return (
     <div
       className={`head${t.selected ? " selected" : ""}`}
@@ -98,9 +131,10 @@ export function TrackHead({
           M
         </button>
         <button
-          className="tog"
+          ref={fxButton}
+          className="tog fx-toggle"
           aria-pressed={fxOpen}
-          title="エフェクト (EQ / コンプ)"
+          title="エフェクト (EQ / コンプ)。コンプが効いている間は枠が点く"
           aria-label={`${t.name} のエフェクト`}
           onClick={() => engine.toggleFxPanel(t.id)}
         >

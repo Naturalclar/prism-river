@@ -20,7 +20,19 @@
  */
 
 export type Eq3Params = { low: number; mid: number; high: number };
-export type CompParams = { threshold: number; ratio: number; attack: number; release: number };
+/**
+ * コンプのパラメータ。`knee`（dB）と `makeup`（dB）は #247 で足した。どちらも無い保存は
+ * `FX_DEFAULTS` の値（30 / 0）で補われ、足す前と同じ音で読める（30 は
+ * `DynamicsCompressorNode.knee` の既定値で、足す前はノードの既定のまま鳴っていた）。
+ */
+export type CompParams = {
+  threshold: number;
+  ratio: number;
+  attack: number;
+  release: number;
+  knee: number;
+  makeup: number;
+};
 
 /** エフェクト 1 つ。`type` でパラメータの型が決まる（判別共用体）。 */
 export type FxItem =
@@ -33,7 +45,8 @@ export type FxOf<T extends FxType> = Extract<FxItem, { type: T }>;
 /** 古い保存の形（配列になる前）。`room` は配列に入らないので、ここには無い。 */
 export type LegacyFx = {
   eq: Eq3Params;
-  comp: CompParams & { on: boolean };
+  /* knee / makeup（#247）より前の形なので、その 2 つは無い。 */
+  comp: Omit<CompParams, "knee" | "makeup"> & { on: boolean };
 };
 
 /**
@@ -42,13 +55,15 @@ export type LegacyFx = {
  */
 export const FX_DEFAULTS = {
   eq3: { low: 0, mid: 0, high: 0 },
-  comp: { threshold: -24, ratio: 4, attack: 0.003, release: 0.25 },
+  comp: { threshold: -24, ratio: 4, attack: 0.003, release: 0.25, knee: 30, makeup: 0 },
 } as const satisfies { [T in FxType]: FxOf<T>["params"] };
 
 /** 今の実装が受け付ける範囲。保存を読むときのクランプと、画面のスライダーの両方が使う。 */
 export const FX_RANGES = {
   eq3: { low: [-12, 12], mid: [-12, 12], high: [-12, 12] },
-  comp: { threshold: [-60, 0], ratio: [1, 20], attack: [0.001, 0.1], release: [0.05, 1] },
+  /* knee は DynamicsCompressorNode が受ける範囲（0〜40dB）そのまま。makeup は 0〜+24dB（#247）:
+     下げる向きはフェーダーの仕事なので持たない。 */
+  comp: { threshold: [-60, 0], ratio: [1, 20], attack: [0.001, 0.1], release: [0.05, 1], knee: [0, 40], makeup: [0, 24] },
 } as const satisfies { [T in FxType]: Record<keyof FxOf<T>["params"], readonly [number, number]> };
 
 /* 既定の 2 つの id。配列の中で一意であればよく、種類を表す必要はない
@@ -78,7 +93,7 @@ export function fxIsFlat(x: FxItem): boolean {
   return x.type === "eq3" && x.params.low === 0 && x.params.mid === 0 && x.params.high === 0;
 }
 
-/** 古い `{ eq, comp }` を、既定の並びの 2 要素として読む。 */
+/** 古い `{ eq, comp }` を、既定の並びの 2 要素として読む。knee / makeup はその頃に無かったので既定値。 */
 export function fxChainFromLegacy(old: LegacyFx): FxItem[] {
   const { on, ...comp } = old.comp;
   return [
@@ -87,7 +102,14 @@ export function fxChainFromLegacy(old: LegacyFx): FxItem[] {
       id: COMP_ID,
       type: "comp",
       on,
-      params: { threshold: comp.threshold, ratio: comp.ratio, attack: comp.attack, release: comp.release },
+      params: {
+        threshold: comp.threshold,
+        ratio: comp.ratio,
+        attack: comp.attack,
+        release: comp.release,
+        knee: FX_DEFAULTS.comp.knee,
+        makeup: FX_DEFAULTS.comp.makeup,
+      },
     },
   ];
 }
@@ -169,4 +191,43 @@ export function normalizeFxChain(chain: readonly FxItem[]): FxItem[] {
     for (const [key, range] of Object.entries(ranges)) params[key] = clamp(src[key], range);
     return { id: x.id, type: x.type, on: x.on, params } as unknown as FxItem;
   });
+}
+
+/** dB を GainNode に書く倍率にする。メイクアップ（#247）に使う。 */
+export const dbToGain = (db: number): number => 10 ** (db / 20);
+
+/** ゲインリダクションのメーターの下端（#247）。これより深い分は振り切りで表す。 */
+export const GR_FLOOR_DB = -20;
+/**
+ * 「コンプが効いている」とみなすゲインリダクションの深さ（トラックヘッダの印・#247）。
+ * 点けるのと消すのでしきい値を分ける（ヒステリシス）。1 つのしきい値だと、GR がその前後を
+ * 行き来するあいだ印がフレームごとに点滅する。0 ちょうどで点けないのは、ニーの裾で
+ * わずかに触れているだけでも点きっぱなしになるため。
+ */
+export const GR_ACTIVE_ON_DB = -0.5;
+export const GR_ACTIVE_OFF_DB = -0.2;
+
+/**
+ * `DynamicsCompressorNode.reduction` の読みを、表示用の値にする（#247）。
+ * - `db`: 0 以下に揃えた dB（実装によって符号が違っても、壊れた値でも 0 以下の数にする）
+ * - `fill`: メーターの振れ（0〜1。`GR_FLOOR_DB` で 1）
+ * - `label`: `-4.2 dB` の形。掛かっていなければ `0.0 dB`（`-0.0` は出さない）
+ */
+export function grReading(reduction: number): { db: number; fill: number; label: string } {
+  const db = Number.isFinite(reduction) ? -Math.abs(reduction) : 0;
+  const shown = Math.round(db * 10) / 10;
+  return {
+    db,
+    fill: Math.min(1, db / GR_FLOOR_DB),
+    label: `${shown === 0 ? "0.0" : shown.toFixed(1)} dB`,
+  };
+}
+
+/**
+ * トラックヘッダの「コンプが効いている」印の次の状態（#247）。消えているときは
+ * `GR_ACTIVE_ON_DB` より深くなったら点け、点いているときは `GR_ACTIVE_OFF_DB` より
+ * 浅くなるまで点けたままにする。`db` は `grReading` の `db`（0 以下）。
+ */
+export function nextCompActive(prev: boolean, db: number): boolean {
+  return prev ? db <= GR_ACTIVE_OFF_DB : db <= GR_ACTIVE_ON_DB;
 }

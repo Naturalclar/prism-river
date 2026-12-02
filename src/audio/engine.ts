@@ -126,7 +126,7 @@ import { encodeWav } from "../lib/wav";
 import { deliverBlob, deliverWav, recordToWebm, renderMix, webmSupported } from "./bounce";
 import { connectRoom, insertFxChain, scheduleFades } from "./graph";
 import { MeterTaps, meterAnalyser, readAnalyser } from "./meters";
-import { cloneFxChain, normalizeFxChain, type FxItem } from "../lib/fx";
+import { cloneFxChain, findFx, normalizeFxChain, type FxItem } from "../lib/fx";
 import { renderDrums } from "./drums";
 import { renderMidi } from "./midi";
 import { slicePhrase, stretchInWorker } from "./stretch";
@@ -3996,6 +3996,20 @@ export class Engine {
     (item.params as Record<string, number>)[key] = v;
     host.units.get(fxId)?.set(item);
     this.touched();
+  }
+
+  /**
+   * 対象のコンプのいまのゲインリダクション（dB・0 以下にするのは表示側の `grReading`）。
+   * 停止中・コンプが OFF・コンプが無いときは 0（#247）。毎フレーム読む値なので
+   * スナップショットには入れず、`onFrame` の中で呼ぶ。OFF のノードは線から外れて
+   * いても最後の値を持ったままなので、ノードの値ではなく on を見て 0 にする。
+   */
+  compReduction(target: FxTarget): number {
+    if (!this.playing) return 0;
+    const host = this.fxHost(target);
+    const comp = host && findFx(host.chain, "comp");
+    if (!host || !comp?.on) return 0;
+    return host.units.get(comp.id)?.reduction?.() ?? 0;
   }
 
   /** エフェクトの ON/OFF。素通しを保証するため、OFF は配線ごと外す。 */
