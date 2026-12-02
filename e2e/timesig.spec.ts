@@ -85,6 +85,10 @@ async function captureRuler(page: Page) {
 
 /** 描き直しを待って、ラベル（文字 → x）と線を返す。 */
 async function drawnAfter(page: Page, action: () => Promise<void>) {
+  /* 前の操作の描き直しが遅れて届くと混ざるので、2 フレーム待ってから空にする。 */
+  await page.evaluate(
+    () => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))),
+  );
   await page.evaluate(() => {
     (window as unknown as RulerDraw).rulerDraw = { text: [], lines: [] };
   });
@@ -267,7 +271,7 @@ test("3/4 に変えると、ルーラーの小節線の間隔が 4/4 の 3/4 倍
 
   /* 6/8 も 1 小節 105px。拍は 8 分（17.5px）で、補助線は 1 小節に 5 本。 */
   /* 分子 → 分母の順に選ぶので、途中の 6/4 の描画を拾わないよう、分母の変更だけを見る。 */
-  await setTimeSig(page, 6, 4);
+  await drawnAfter(page, () => setTimeSig(page, 6, 4));
   const six = await drawnAfter(page, () => setTimeSig(page, 6, 8));
   expect(barLines(six.lines).slice(0, 3)).toEqual([0.5, 105.5, 210.5]);
   expect(minorLines(six.lines).slice(0, 6)).toEqual([18.5, 35.5, 53.5, 70.5, 88.5, 123.5]);
@@ -759,6 +763,8 @@ test("録音中は拍子のボタンも押せない（テンポと同じ）", as
   await expect(pop(page)).toHaveCount(0);
   await expect(sig(page)).toHaveText("4/4");
 
+  /* 実時間でしか録れないので、内容が入るぶんだけ待ってから止める（短すぎるとテイクが載らない）。 */
+  await page.waitForTimeout(900);
   await page.getByRole("button", { name: "録音を停止", exact: true }).click();
   await expect(page.getByTestId("track-head")).toHaveCount(2, { timeout: 15_000 });
   await expect(sig(page)).toBeEnabled();

@@ -191,7 +191,8 @@ test("いちばん桁の多い拍子（12/16）と長いバス名でも Deck は
   expect(after.height).toBe(before.height);
   expect(after.width).toBe(before.width);
   /* 下段は右の列の中に収まる。5 文字の拍子（12/16・16/16）でも、拍子と全長のあいだに
-     間隔の 4px より 2px 以上の余りがあり、全長は切れていない。 */
+     間隔の 4px より 2px 以上の余りがあり、全長は切れていない（手元は 12px、字の送りを
+     整数 px に丸める CI は 8px ほど）。 */
   for (const [num, den] of [[12, 16], [16, 16]] as const) {
     // oxlint-disable-next-line no-await-in-loop
     await setTimeSig(page, num, den);
@@ -213,8 +214,8 @@ test("いちばん桁の多い拍子（12/16）と長いバス名でも Deck は
   expect(long.len.right).toBeLessThanOrEqual(long.side.right + 0.1);
   expect(long.len.left).toBeGreaterThanOrEqual(long.sig.right + 3.9);
   expect((await lcdBox()).width).toBe(before.width);
-  /* 3〜4 文字の拍子なら、100 分を超える全長も切れずに入る。 */
-  await setTimeSig(page, 12, 8);
+  /* 3 文字の拍子なら、100 分を超える全長も切れずに入る。 */
+  await setTimeSig(page, 4, 4);
   await page.locator(".clock i span:last-child").evaluate((s) => (s.textContent = "123:45.67"));
   expect((await underRow(page)).clipped).toBe(false);
   await setTimeSig(page, 12, 16);

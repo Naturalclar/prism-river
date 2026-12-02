@@ -110,13 +110,19 @@ button{font:inherit; color:inherit; background:none; border:none; cursor:pointer
    **幅も LCD に足さない**: 列の幅は上段（テンポ・BPM・TAP）だけで決め、この行はその幅に
    合わせる（`width:0` で列の幅の計算から外し、`min-width:100%` で列いっぱいに広げる）。
    上段と同じフォントで伸び縮みするので、字幅が違う環境でも余りの割合は変わらない:
-   いちばん長い 5 文字の拍子（12/16）＋ 8 文字の全長でも、上段より 6px ほど短い。
+   いちばん長い 5 文字の拍子（12/16）＋ 8 文字の全長でも、上段より 8px 以上短い。
    100 分を超える全長（9 文字）と 5 文字の拍子が重なったときだけ足りなくなるので、
    全長の側を列の中で切る（拍子は切らない。全長は時計を時間表示にすれば読める）。 */
 .clock-under{
   display:flex; align-items:center; justify-content:space-between; gap:4px;
   height:12px; width:0; min-width:100%; white-space:nowrap;
+  /* LCD の字間（.01em）はこの行では足さない。13 文字で 1px 強の余りになる。 */
+  letter-spacing:0;
 }
+/* 5 文字の拍子（10/16〜16/16）は字間を詰める。字の送りを整数 px に丸める環境（CI の
+   Chromium。6.6px が 7px になる）では、詰めないと拍子と全長がちょうど列の幅になり、
+   余りが無くなる。 */
+.timesig[data-long]{letter-spacing:-.5px}
 .clock-under > i{min-width:0; overflow:hidden}
 .timesig-wrap{display:flex; flex:none}
 /* 拍子のボタン。見た目は 12px の行に収まる文字だけで、当たり判定は透明な ::before で
