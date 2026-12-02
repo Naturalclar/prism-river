@@ -9,7 +9,11 @@ import { putCopy } from "./fixture";
  */
 
 const heads = (page: Page) => page.getByTestId("track-head");
-const names = (page: Page) => page.locator(".head-name").allTextContents();
+/* 改名中（#253）は名前が入力欄（同じ .head-name）になるので、そのときは欄の値を読む。 */
+const names = (page: Page) =>
+  page.locator(".head-name").evaluateAll((els) =>
+    els.map((el) => (el instanceof HTMLInputElement ? el.value : (el.textContent ?? ""))),
+  );
 /** レーンの並び（クリップの名札）。ヘッダと同じ順になっているかを見る。 */
 const laneNames = (page: Page) => page.getByTestId("lane").getByTestId("clip-tag").allTextContents();
 const grip = (page: Page, name: string) => heads(page).filter({ hasText: name }).getByTestId("track-grip");
@@ -240,6 +244,22 @@ test("Alt+↑ / Alt+↓ で選択中のトラックが 1 つずつ動き、端�
   await page.keyboard.press("Alt+ArrowDown");
   await expect.poll(() => names(page)).toEqual(["ordA", "ordB", "ordC"]);
   await page.getByTestId("metronome").click();
+
+  /* 改名の入力欄（#253）では、Alt+矢印は文字の欄のもの。並べ替えない。 */
+  await heads(page).nth(1).click({ button: "right", position: { x: 60, y: 6 } });
+  await page.getByTestId("ctxmenu").getByRole("menuitem", { name: "名前を変更" }).click();
+  const input = page.getByTestId("trackname-input");
+  await expect(input).toBeFocused();
+  await page.keyboard.press("Alt+ArrowUp");
+  await page.keyboard.press("Alt+ArrowDown");
+  expect(await names(page)).toEqual(["ordA", "ordB", "ordC"]);
+  await expect(input).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(input).toHaveCount(0);
+  expect(await names(page)).toEqual(["ordA", "ordB", "ordC"]);
+  /* 右クリックで ordB が選ばれたので、ordC を選び直す。 */
+  await heads(page).nth(2).locator(".head-name").click();
+  await expect(heads(page).nth(2)).toHaveClass(/selected/);
 
   /* スライダーにフォーカスがあっても並べ替えになり、スライダーの値は動かない。 */
   const vol = await page.getByLabel("ordC の音量").inputValue();
