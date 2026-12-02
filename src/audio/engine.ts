@@ -35,7 +35,7 @@ import {
 } from "../lib/pianoroll";
 import { MP3_KBPS } from "../lib/mp3";
 import { formatLoudness, overshootNote } from "../lib/loudness";
-import { nextNumber } from "../lib/naming";
+import { nextNumber, normalizeTrackName } from "../lib/naming";
 import { computePeaks, type Peaks } from "../lib/peaks";
 import {
   chosenPass,
@@ -2602,6 +2602,27 @@ export class Engine {
     /* 画面の更新は say() の中の emit() に任せている（notifyProjectChanged は emit しない）。
        ログを出さない形に変えるなら、ここで emit() を呼ぶこと。 */
     this.say(`バス名を「${before}」から「${after}」に変えました`);
+  }
+
+  /**
+   * トラックの改名（#253）。名前は `normalizeTrackName` で整え、見える文字が無ければ
+   * 元の名前のままにする。バスの改名と同じく音には効かないので `touched()` ではなく
+   * （レンダー結果は古くならない）、保存の購読者にだけ知らせる。取り消しは持たない。
+   * 変えるのは表示名だけで、元ファイル名（`srcName`）は触らない——`.prism` の中の
+   * 音声ファイル名、録り直せるかの判定、連番の数え方（`nextNumbered` はテイクの
+   * `srcName` も見る）は改名で動かない。
+   */
+  renameTrack(id: string, name: string): void {
+    const t = this.find(id);
+    /* 打ち直さずに確定したときは、上限より長い名前（長いファイル名）でも切らない。 */
+    if (!t || name === t.name) return;
+    const before = t.name;
+    const after = normalizeTrackName(name, before);
+    if (after === before) return;
+    t.name = after;
+    this.notifyProjectChanged();
+    /* 画面の更新は say() の中の emit() に任せている（setBusName と同じ）。 */
+    this.say(`トラック名を「${before}」から「${after}」に変えました`);
   }
 
   setBusVol(bus: BusId, v: number): void {

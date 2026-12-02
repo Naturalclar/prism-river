@@ -3,6 +3,7 @@ import { engine } from "../audio/instance";
 import { BUS_COLOR, BUS_IDS, type Snapshot, type TrackView } from "../audio/engine";
 import { panLabel } from "../lib/time";
 import { semitoneLabel } from "../lib/stretch";
+import { TrackName } from "./TrackName";
 
 export function TrackHead({
   t,
@@ -11,6 +12,9 @@ export function TrackHead({
   rollOpen,
   stretchOpen,
   busNames,
+  renaming,
+  onRename,
+  projectGen,
 }: {
   t: TrackView;
   fxOpen: boolean;
@@ -18,6 +22,10 @@ export function TrackHead({
   rollOpen: boolean;
   stretchOpen: boolean;
   busNames: Snapshot["busNames"];
+  /** このトラックを改名中か（#253）。どのトラックかは App が持つ。 */
+  renaming: boolean;
+  onRename: (on: boolean) => void;
+  projectGen: number;
 }) {
   const semitones = t.stretch?.semitones ?? 0;
   return (
@@ -36,20 +44,16 @@ export function TrackHead({
           移調ラベルが伸びるたびに名前が削られ「ドラム 1」でも切れていた。
           削除の ✕ だけはこの行の右端に残す——トグル群から離すと押し間違いも減る。 */}
       <div className="head-row head-title">
-        {/* 名前はボタンにし、キーボードでもトラックを選べるようにする（#236）。Tab で止まり、
-            Enter で選択を切り替える。Space は #151 / #168 の決まりで再生のまま（App.tsx の
-            ownsKeys はボタンを Space の持ち主にしない）。畳んだ帯（Rack.tsx の .strip）と同じく
-            名前を aria-label、選択を aria-pressed で伝える。見た目は枠のない名前のまま。 */}
-        <button
-          type="button"
-          className="head-name"
-          title={t.name}
-          aria-label={t.name}
-          aria-pressed={t.selected}
-          onClick={() => engine.select(t.selected ? null : t.id)}
-        >
-          {t.name}
-        </button>
+        {/* 名前はトラックを選ぶボタン（#236）で、ダブルクリック / 選択中の Enter で
+            その場の入力欄になる（#253）。中身は TrackName.tsx。 */}
+        <TrackName
+          id={t.id}
+          name={t.name}
+          selected={t.selected}
+          editing={renaming}
+          onEdit={onRename}
+          projectGen={projectGen}
+        />
         <button
           className="tog"
           title="削除"

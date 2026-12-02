@@ -67,8 +67,9 @@ export const defaultBusNames = (): BusNames => ({ strings: "バス 1", winds: "�
 
 /* 書記素で数える。UTF-16 の単位（maxLength）だと絵文字が半分しか入らず、コードポイントだと
    ZWJ でつないだ絵文字（👨‍👩‍👧‍👦 は 7 コードポイント）の途中で切れる。Intl.Segmenter の無い
-   環境ではコードポイントに倒す（サロゲートペアは割らない）。 */
-const graphemes: ((s: string) => string[]) | null =
+   環境ではコードポイントに倒す（サロゲートペアは割らない）。トラック名（lib/naming.ts・#253）も
+   同じ数え方をするので外へ出している。 */
+export const graphemes: ((s: string) => string[]) | null =
   typeof Intl !== "undefined" && "Segmenter" in Intl
     ? (() => {
         const seg = new Intl.Segmenter(undefined, { granularity: "grapheme" });
