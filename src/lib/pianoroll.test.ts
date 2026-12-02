@@ -15,13 +15,13 @@ import {
 
 describe("格子の寸法", () => {
   it("小節ぶん横に伸びる（ドラムのような繰り返しではない）", () => {
-    expect(rollSteps(emptyRoll(120, 1))).toBe(16);
-    expect(rollSteps(emptyRoll(120, 4))).toBe(64);
+    expect(rollSteps(emptyRoll(1))).toBe(16);
+    expect(rollSteps(emptyRoll(4))).toBe(64);
   });
 
   it("尺は bars 小節 × 4拍", () => {
-    expect(rollDuration(emptyRoll(120, 1))).toBeCloseTo(2, 6);
-    expect(rollDuration(emptyRoll(60, 2))).toBeCloseTo(8, 6);
+    expect(rollDuration(emptyRoll(1), 120)).toBeCloseTo(2, 6);
+    expect(rollDuration(emptyRoll(2), 60)).toBeCloseTo(8, 6);
   });
 });
 
@@ -73,32 +73,52 @@ describe("toggleNote", () => {
 
 describe("toMidiSong", () => {
   it("ステップが秒になり、長さも刻みぶん伸びる", () => {
-    const p = { ...emptyRoll(120, 1), notes: [{ step: 4, midi: 60, len: 2 }] };
-    const song = toMidiSong(p);
+    const p = { ...emptyRoll(1), notes: [{ step: 4, midi: 60, len: 2 }] };
+    const song = toMidiSong(p, 120);
     expect(song.notes).toHaveLength(1);
     expect(song.notes[0].startSec).toBeCloseTo(0.5, 6);
     expect(song.notes[0].durSec).toBeCloseTo(0.25, 6);
     expect(song.notes[0].midi).toBe(60);
   });
 
+  it("同じロールを 120 と 60 で開くと、尺も音の位置も長さも 2 倍になる（#214）", () => {
+    const p = {
+      ...emptyRoll(2),
+      notes: [
+        { step: 0, midi: 60, len: 1 },
+        { step: 6, midi: 64, len: 4 },
+        { step: 20, midi: 67, len: 8 },
+      ],
+    };
+    const fast = toMidiSong(p, 120);
+    const slow = toMidiSong(p, 60);
+    expect(slow.durationSec).toBeCloseTo(fast.durationSec * 2, 6);
+    expect(slow.notes).toHaveLength(fast.notes.length);
+    for (let i = 0; i < fast.notes.length; i++) {
+      expect(slow.notes[i].midi).toBe(fast.notes[i].midi);
+      expect(slow.notes[i].startSec).toBeCloseTo(fast.notes[i].startSec * 2, 6);
+      expect(slow.notes[i].durSec).toBeCloseTo(fast.notes[i].durSec * 2, 6);
+    }
+  });
+
   it("音が途中で終わってもクリップの尺は格子の全長", () => {
-    const p = { ...emptyRoll(120, 2), notes: [{ step: 0, midi: 60, len: 1 }] };
-    expect(toMidiSong(p).durationSec).toBeCloseTo(4, 6);
+    const p = { ...emptyRoll(2), notes: [{ step: 0, midi: 60, len: 1 }] };
+    expect(toMidiSong(p, 120).durationSec).toBeCloseTo(4, 6);
   });
 
   it("右端をはみ出す音は端で切る", () => {
-    const p = { ...emptyRoll(120, 1), notes: [{ step: 14, midi: 60, len: 8 }] };
+    const p = { ...emptyRoll(1), notes: [{ step: 14, midi: 60, len: 8 }] };
     /* 残り 2 ステップぶんだけ鳴る。 */
-    expect(toMidiSong(p).notes[0].durSec).toBeCloseTo(0.25, 6);
+    expect(toMidiSong(p, 120).notes[0].durSec).toBeCloseTo(0.25, 6);
   });
 
   it("音色は program として全ノートに乗る", () => {
     const p = { ...emptyRoll(), program: 33, notes: [{ step: 0, midi: 60, len: 1 }] };
-    expect(toMidiSong(p).notes[0].program).toBe(33);
+    expect(toMidiSong(p, 120).notes[0].program).toBe(33);
   });
 
   it("空でも尺のある無音になる", () => {
-    const song = toMidiSong(emptyRoll(120, 1));
+    const song = toMidiSong(emptyRoll(1), 120);
     expect(song.notes).toEqual([]);
     expect(song.durationSec).toBeCloseTo(2, 6);
   });
@@ -106,20 +126,34 @@ describe("toMidiSong", () => {
 
 describe("decodeRoll", () => {
   it("書いたものを読み戻せる", () => {
-    const p = { ...emptyRoll(90, 2), program: 16, notes: [{ step: 3, midi: 62, len: 2 }] };
+    const p = { ...emptyRoll(2), program: 16, notes: [{ step: 3, midi: 62, len: 2 }] };
     expect(decodeRoll(encodeRoll(p))).toEqual(p);
+  });
+
+  it("古い保存に残っている bpm は読み捨てる。エラーにはしない（#214）", () => {
+    const p = { ...emptyRoll(2), program: 16, notes: [{ step: 3, midi: 62, len: 2 }] };
+    for (const bpm of [96, 9999, "96", null]) {
+      const got = decodeRoll(JSON.stringify({ ...p, bpm }));
+      expect(got).toEqual(p);
+      expect(got).not.toHaveProperty("bpm");
+    }
+  });
+
+  it("余分な項目を持ったオブジェクトを渡しても、bpm は書かない（#214）", () => {
+    const p = { ...emptyRoll(2), notes: [{ step: 3, midi: 62, len: 2 }] };
+    expect(JSON.parse(encodeRoll({ ...p, bpm: 96 } as typeof p))).toEqual(p);
   });
 
   it("壊れた JSON・型違いは null", () => {
     expect(decodeRoll("{")).toBeNull();
     expect(decodeRoll("null")).toBeNull();
-    expect(decodeRoll(JSON.stringify({ bpm: 120 }))).toBeNull();
+    expect(decodeRoll(JSON.stringify({ bars: 1 }))).toBeNull();
     expect(decodeRoll(JSON.stringify({ ...emptyRoll(), notes: [{ step: 0 }] }))).toBeNull();
   });
 
   it("範囲外の値はクランプ、格子の外のノートは捨てる", () => {
     const wild = {
-      ...emptyRoll(9999, 42),
+      ...emptyRoll(42),
       octave: 9,
       program: 999,
       notes: [
@@ -129,7 +163,6 @@ describe("decodeRoll", () => {
       ],
     };
     const got = decodeRoll(JSON.stringify(wild));
-    expect(got?.bpm).toBe(240);
     expect(got?.bars).toBe(4);
     expect(got?.octave).toBe(2);
     expect(got?.program).toBe(127);

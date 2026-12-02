@@ -4,7 +4,8 @@ import { putCopy } from "./fixture";
 
 /**
  * #210: プロジェクト全体のテンポ（BPM）。Deck の LCD で表示・変更でき、保存と
- * プロジェクトファイルで往復する。この時点ではタイムライン上の音は動かさない。
+ * プロジェクトファイルで往復する。読み込んだ音声は、テンポを変えても動かない
+ * （ドラム / 打ち込みがテンポに付いてくるのは #214 で、`drums.spec.ts` / `pianoroll.spec.ts`）。
  */
 
 const bpm = (page: Page) => page.getByTestId("bpm");

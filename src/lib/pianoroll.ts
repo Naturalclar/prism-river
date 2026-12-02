@@ -1,4 +1,4 @@
-import { BARS_MAX, BARS_MIN, STEPS, barsDuration, clampBpm, clampNum, stepSec } from "./grid";
+import { BARS_MAX, BARS_MIN, STEPS, barsDuration, clampNum, stepSec } from "./grid";
 import type { MidiSong } from "./midi";
 
 /**
@@ -9,7 +9,10 @@ import type { MidiSong } from "./midi";
  *
  * ドラムの格子（#54）とは**小節の扱いが違う**。ドラムは同じ1小節を bars 回
  * 繰り返すが、メロディは小節ごとに中身が変わるので、格子は `bars × STEPS` の
- * 全長ぶん並ぶ（繰り返さない）。刻みと BPM の範囲は `lib/grid.ts` で共通。
+ * 全長ぶん並ぶ（繰り返さない）。刻みは `lib/grid.ts` で共通。
+ *
+ * ロールは自分のテンポを持たない（#214）。秒に開くときにプロジェクトのテンポを
+ * 引数で受け取る（ドラムと同じ。理由は `lib/drums.ts` の冒頭）。
  *
  * DOM に依存しないので vitest からそのまま叩ける（`lib/` の他と同じ方針）。
  */
@@ -39,7 +42,6 @@ export const TONES = [
 export type RollNote = { step: number; midi: number; len: number };
 
 export type RollPattern = {
-  bpm: number;
   bars: number;
   /** 格子の表示位置。音そのものは `notes[].midi` が正本。 */
   octave: number;
@@ -47,8 +49,8 @@ export type RollPattern = {
   notes: RollNote[];
 };
 
-export function emptyRoll(bpm = 120, bars = 1): RollPattern {
-  return { bpm, bars, octave: 0, program: 0, notes: [] };
+export function emptyRoll(bars = 1): RollPattern {
+  return { bars, octave: 0, program: 0, notes: [] };
 }
 
 /** 格子の総ステップ数。ドラムと違い、小節ぶんが横に伸びる。 */
@@ -57,8 +59,8 @@ export function rollSteps(p: RollPattern): number {
 }
 
 /** クリップの尺。ノートが途中で終わってもここまでは伸ばす（拍を保つため）。 */
-export function rollDuration(p: RollPattern): number {
-  return barsDuration(p.bpm, p.bars);
+export function rollDuration(p: RollPattern, bpm: number): number {
+  return barsDuration(bpm, p.bars);
 }
 
 /** 格子の行（0 が一番下）を MIDI ノート番号に直す。 */
@@ -103,10 +105,10 @@ export function toggleNote(
 
 /**
  * 内蔵シンセに渡せる形に開く。`durationSec` を格子の全長にしておくと、
- * ノートが途中で終わってもクリップの尺が縮まない。
+ * ノートが途中で終わってもクリップの尺が縮まない。`bpm` はプロジェクトのテンポ（#214）。
  */
-export function toMidiSong(p: RollPattern): MidiSong {
-  const sec = stepSec(p.bpm);
+export function toMidiSong(p: RollPattern, bpm: number): MidiSong {
+  const sec = stepSec(bpm);
   const total = rollSteps(p);
   /* 内蔵シンセの同時発音数の見積もり（audio/midi.ts）はノートが開始順に
      並んでいることを前提にしているので、ここで必ず揃えてから渡す。
@@ -125,7 +127,7 @@ export function toMidiSong(p: RollPattern): MidiSong {
         channel: 0,
         program: p.program,
       })),
-    durationSec: rollDuration(p),
+    durationSec: rollDuration(p, bpm),
     format: 0,
     channels: [0],
   };
@@ -133,8 +135,9 @@ export function toMidiSong(p: RollPattern): MidiSong {
 
 /* ── 保存・復元（#18）用の符号化 ─────────────────────────────────────── */
 
+/* 書く項目を並べて書く（`encodeDrumPattern` と同じ理由）。 */
 export function encodeRoll(p: RollPattern): string {
-  return JSON.stringify(p);
+  return JSON.stringify({ bars: p.bars, octave: p.octave, program: p.program, notes: p.notes });
 }
 
 function isNote(v: unknown): v is RollNote {
@@ -153,6 +156,7 @@ function isNote(v: unknown): v is RollNote {
 /**
  * 保存されたロールを検証して返す。壊れていれば null（呼び出し側で伝える）。
  * 生成トラックには元ファイルが無いので、**このデータが音の正本**になる。
+ * #214 より前の保存に入っている `bpm` は読み捨てる（`decodeDrumPattern` と同じ）。
  */
 export function decodeRoll(json: string): RollPattern | null {
   let v: unknown;
@@ -163,7 +167,6 @@ export function decodeRoll(json: string): RollPattern | null {
   }
   if (typeof v !== "object" || v === null) return null;
   const p = v as Record<string, unknown>;
-  if (typeof p.bpm !== "number" || !Number.isFinite(p.bpm)) return null;
   if (typeof p.bars !== "number" || !Number.isFinite(p.bars)) return null;
   if (typeof p.octave !== "number" || !Number.isFinite(p.octave)) return null;
   if (typeof p.program !== "number" || !Number.isFinite(p.program)) return null;
@@ -171,7 +174,6 @@ export function decodeRoll(json: string): RollPattern | null {
   const bars = clampNum(Math.round(p.bars), BARS_MIN, BARS_MAX);
   const total = STEPS * bars;
   return {
-    bpm: clampBpm(p.bpm),
     bars,
     octave: clampNum(Math.round(p.octave), OCTAVE_MIN, OCTAVE_MAX),
     program: clampNum(Math.round(p.program), 0, 127),

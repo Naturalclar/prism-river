@@ -63,6 +63,15 @@ export async function closeMenu(page: Page) {
   await expect(page.getByRole("menu")).toHaveCount(0);
 }
 
+/** プロジェクトのテンポ（#210）を Deck の欄から変える。数字を打って Enter で確定。 */
+export async function setTempo(page: Page, bpm: number) {
+  await page.getByTestId("bpm").click();
+  await page.keyboard.press("ControlOrMeta+A");
+  await page.keyboard.type(String(bpm));
+  await page.keyboard.press("Enter");
+  await expect(page.getByTestId("bpm")).toHaveValue(String(bpm));
+}
+
 /* range 入力は fill が効かないので、ネイティブの setter で値を入れて input を飛ばす。 */
 export async function setRange(page: Page, selector: string, value: number) {
   await page.locator(selector).evaluate((el, v) => {

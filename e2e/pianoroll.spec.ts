@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { expect, menu, test, wavWindowHz, wavWindowPeak } from "./helpers";
+import { expect, menu, setTempo, test, wavWindowHz, wavWindowPeak } from "./helpers";
 
 /**
  * ピアノロールでの打ち込み（#55）。ドラム（#54）と同じく手ぶらで始められるので、
@@ -243,3 +243,90 @@ for (const width of [1450, 390]) {
     await expect(page.getByTestId("roll-60-4")).toHaveAttribute("aria-pressed", "true");
   });
 }
+
+/* ── #214: 打ち込みも自分の BPM を持たず、プロジェクトのテンポで鳴る ──────── */
+
+test("打ち込みはプロジェクトのテンポで作られ、パネルにはそのテンポが出る（#214）", async ({ page }) => {
+  await setTempo(page, 90);
+  await menu(page, "追加", "打ち込みを追加");
+  await expect(page.getByTestId("log")).toContainText("90BPM / 1小節");
+  /* 1小節＝4拍 × (60/90)s＝2.67 秒。120BPM のまま作られていれば 2.00 秒。 */
+  await expect(page.locator(".clock i")).toHaveText("/ 00:02.67");
+  await expect(page.getByTestId("roll-bpm")).toHaveCount(0);
+  await expect(page.getByTestId("roll-tempo")).toHaveText("90 BPM（プロジェクトのテンポ）");
+
+  /* 3拍目（ステップ 8）の音は 2 × (60/90)＝1.33s から鳴る。120BPM なら 1.0s。 */
+  await putC4(page, 8);
+  const file = await exportMix(page);
+  const hit = wavWindowPeak(file, 1.36, 1.6);
+  expect(hit).toBeGreaterThan(3000);
+  expect(wavWindowPeak(file, 0.9, 1.3)).toBeLessThan(hit / 10);
+});
+
+test("ドラムと打ち込みは、テンポを変えるとどちらも付いてきて、拍が合ったまま（#214）", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 1100 });
+  /* どちらも 3拍目（ステップ 8）に 1 発だけ。120BPM では 1.0s。 */
+  await menu(page, "追加", "ドラムを追加");
+  await page.getByTestId("drum-preset-empty").click();
+  await page.getByTestId("drum-kick-8").click();
+  await expect(page.getByTestId("log")).toContainText("2発", { timeout: 10_000 });
+  await menu(page, "追加", "打ち込みを追加");
+  await putC4(page, 8);
+  await expect(page.getByTestId("log")).toContainText("1音", { timeout: 10_000 });
+
+  const mute = (name: string) => page.getByRole("button", { name: `${name} をミュート`, exact: true });
+  /** 片方ずつ書き出して、それぞれの音がどこにあるかを見る。 */
+  const each = async () => {
+    await mute("打ち込み 1").click();
+    const drums = await exportMix(page);
+    await mute("打ち込み 1").click();
+    await mute("ドラム 1").click();
+    const roll = await exportMix(page);
+    await mute("ドラム 1").click();
+    return { drums, roll };
+  };
+
+  const at120 = await each();
+  expect(wavWindowPeak(at120.drums, 1.0, 1.1)).toBeGreaterThan(3000);
+  expect(wavWindowPeak(at120.roll, 1.03, 1.2)).toBeGreaterThan(3000);
+
+  /* 60BPM では 3拍目は 2.0s。ドラム（2小節）は 8 秒、打ち込み（1小節）は 4 秒になる。 */
+  await setTempo(page, 60);
+  await expect(page.locator(".clock i")).toHaveText("/ 00:08.00", { timeout: 15_000 });
+  await expect(page.getByTestId("log")).toContainText("60BPM", { timeout: 15_000 });
+  await expect
+    .poll(async () => page.getByTestId("clip").evaluateAll((els) => els.map((el) => Math.round(el.getBoundingClientRect().width))))
+    .toEqual([560, 280]);
+
+  const at60 = await each();
+  for (const file of [at60.drums, at60.roll]) {
+    /* 同じ拍（2.0s）で鳴り、元の位置（1.0s 付近）にはもう居ない。 */
+    const hit = wavWindowPeak(file, 2.03, 2.2);
+    expect(hit).toBeGreaterThan(3000);
+    expect(wavWindowPeak(file, 0.9, 1.9)).toBeLessThan(hit / 10);
+  }
+  /* 打ち込みの音の長さも拍で伸びる（2ステップ＝0.25s → 0.5s）。 */
+  expect(wavWindowPeak(at60.roll, 2.3, 2.45)).toBeGreaterThan(1000);
+});
+
+test("ストレッチを掛けた打ち込みも、テンポを変えると掛かったまま作り直される（#214）", async ({ page }) => {
+  await menu(page, "追加", "打ち込みを追加");
+  await putC4(page, 8);
+  await page.getByRole("button", { name: "打ち込み 1 の移調・テンポ" }).click();
+  await page.getByTestId("stretch-tempo-0.5").click();
+  await expect(page.locator(".clock i")).toHaveText("/ 00:04.00", { timeout: 20_000 });
+
+  await setTempo(page, 60);
+  /* 1小節 4 秒（60BPM）× ストレッチ 2 倍＝8 秒。 */
+  await expect(page.locator(".clock i")).toHaveText("/ 00:08.00", { timeout: 30_000 });
+  await expect(page.getByTestId("log")).not.toContainText("失敗");
+  await expect(page.getByTestId("stretch-tempo-val")).toHaveText("0.50x");
+  /* 格子の中身は変わらない。 */
+  await expect(page.getByTestId("roll-60-8")).toHaveAttribute("aria-pressed", "true");
+
+  /* 音は 60BPM の 3拍目（2.0s）× 2＝4.0s から。 */
+  const file = await exportMix(page);
+  const hit = wavWindowPeak(file, 4.1, 4.6);
+  expect(hit).toBeGreaterThan(2000);
+  expect(wavWindowPeak(file, 1.0, 3.5)).toBeLessThan(hit / 5);
+});

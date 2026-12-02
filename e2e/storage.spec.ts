@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { closeMenu, expect, load, makeTone, menu, openMenu, savedProject, setRange, test, type Page } from "./helpers";
+import { closeMenu, expect, load, makeTone, menu, openMenu, savedProject, setRange, setTempo, test, type Page } from "./helpers";
 
 /** プロジェクトのローカル保存・復元・削除（#18）と、自動保存・自動復元（#80）。 */
 
@@ -122,6 +122,29 @@ test("打ち込んだドラムも、保存を押さずにリロードして戻�
   await page.getByRole("button", { name: /のドラム$/ }).click();
   await expect(page.getByTestId("drum-kick-5")).toHaveAttribute("aria-pressed", "true");
   await expect(page.getByTestId("drum-kick-0")).toHaveAttribute("aria-pressed", "false");
+});
+
+/* #214: パターンは自分のテンポを持たない。戻すときはプロジェクトのテンポで鳴らす。 */
+test("テンポを変えたドラムと打ち込みは、リロードしても同じテンポ・同じ長さで戻る", async ({ page }) => {
+  await menu(page, "追加", "ドラムを追加");
+  await menu(page, "追加", "打ち込みを追加");
+  await setTempo(page, 90);
+  /* ドラム 2小節＝5.33 秒、打ち込み 1小節＝2.67 秒。 */
+  await expect(page.locator(".clock i")).toHaveText("/ 00:05.33", { timeout: 15_000 });
+  await expect
+    .poll(async () => {
+      const saved = await savedProject(page);
+      return [saved?.bpm, ...(saved?.tracks.map((t) => t.trimEnd.toFixed(2)) ?? [])];
+    }, { timeout: 15_000 })
+    .toEqual([90, "5.33", "2.67"]);
+
+  await page.reload();
+  await expect(page.getByTestId("track-head")).toHaveCount(2, { timeout: 15_000 });
+  await expect(page.getByTestId("bpm")).toHaveValue("90");
+  await expect(page.locator(".clock i")).toHaveText("/ 00:05.33");
+  await expect(page.getByTestId("log")).not.toContainText("失敗");
+  const saved = await savedProject(page);
+  expect(saved?.tracks.map((t) => t.trimEnd.toFixed(2))).toEqual(["5.33", "2.67"]);
 });
 
 test("自動保存を切ると、編集はリロード後に残らない", async ({ page }) => {

@@ -1,7 +1,7 @@
 import { useState, type CSSProperties } from "react";
 import { engine } from "../audio/instance";
 import type { Snapshot } from "../audio/engine";
-import { BARS_MAX, BARS_MIN, BPM_MAX, BPM_MIN } from "../lib/grid";
+import { BARS_MAX, BARS_MIN } from "../lib/grid";
 import {
   isBlackKey,
   midiForRow,
@@ -110,20 +110,10 @@ export function RollPanel({ snap }: { snap: Snapshot }) {
           </div>
         </div>
 
-        <div className="head-pot">
-          <span>BPM</span>
-          <input
-            type="range"
-            min={BPM_MIN}
-            max={BPM_MAX}
-            step={1}
-            value={p.bpm}
-            data-testid="roll-bpm"
-            aria-label={`${t.name} の BPM`}
-            onChange={(e) => engine.setRollBpm(t.id, e.currentTarget.valueAsNumber)}
-          />
-          <em>{p.bpm}</em>
-        </div>
+        {/* テンポはプロジェクトに 1 つだけ（#214）。DrumPanel と同じ。 */}
+        <small className="drum-note" data-testid="roll-tempo">
+          {snap.bpm} BPM（プロジェクトのテンポ）
+        </small>
 
         <div className="head-pot">
           <span>小節</span>
