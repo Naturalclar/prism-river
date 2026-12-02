@@ -12,33 +12,100 @@ import { expect, failRenders, load, makeTone, menu, openMenu, setTempo, test } f
  * 「広げたが隣と重なって実際には押せない」も落とせる。
  */
 
-type Hit = { label: string; w: number; h: number };
+type Hit = {
+  label: string;
+  w: number;
+  h: number;
+  /** 判定が切れた所（中心で外れたときは中心）に当たった要素。落ちたときに何に覆われたかを出す（#272）。 */
+  stop?: Record<string, string>;
+};
 
-/** locator の各要素の当たり判定の幅・高さを測る。 */
-function measureHits(loc: Locator): Promise<Hit[]> {
-  return loc.evaluateAll((els) =>
-    els.map((el) => {
-      const r = el.getBoundingClientRect();
-      const cx = r.left + r.width / 2;
-      const cy = r.top + r.height / 2;
-      const hits = (x: number, y: number) => {
-        const at = document.elementFromPoint(x, y);
-        return !!at && el.contains(at);
-      };
-      /* 中心から片側へ、当たり続ける px 数。 */
-      const run = (dx: number, dy: number) => {
-        let n = 0;
-        while (n < 80 && hits(cx + dx * (n + 1), cy + dy * (n + 1))) n++;
-        return n;
-      };
-      const center = hits(cx, cy);
-      return {
-        label: el.getAttribute("aria-label") ?? el.textContent ?? el.className,
-        w: center ? run(-1, 0) + run(1, 0) + 1 : 0,
-        h: center ? run(0, -1) + run(0, 1) + 1 : 0,
-      };
-    }),
+/**
+ * 1 つの要素の当たり判定の幅・高さを測る（ページの中で走る）。外の変数を参照しないこと:
+ * 文字列にしてページへ入れる（`installProbe`）。
+ */
+function probeHit(el: Element): Hit {
+  const r = el.getBoundingClientRect();
+  const cx = r.left + r.width / 2;
+  const cy = r.top + r.height / 2;
+  /* ページへ文字列で入れるので、外へ出せない。 */
+  // oxlint-disable-next-line consistent-function-scoping
+  const name = (at: Element | null) =>
+    at
+      ? `${at.tagName.toLowerCase()}${at.id ? `#${at.id}` : ""}${typeof at.className === "string" && at.className ? `.${at.className.trim().split(/\s+/).join(".")}` : ""}${at.getAttribute("aria-label") ? `[${at.getAttribute("aria-label")}]` : ""}`
+      : "（何も無い・画面の外）";
+  const hits = (x: number, y: number) => {
+    const at = document.elementFromPoint(x, y);
+    return !!at && el.contains(at);
+  };
+  const stop: Record<string, string> = {};
+  /* 中心から片側へ、当たり続ける px 数。止まった所に何があったかを控える。 */
+  const run = (side: string, dx: number, dy: number) => {
+    let n = 0;
+    while (n < 80 && hits(cx + dx * (n + 1), cy + dy * (n + 1))) n++;
+    if (n < 80) stop[side] = `${n + 1}px: ${name(document.elementFromPoint(cx + dx * (n + 1), cy + dy * (n + 1)))}`;
+    return n;
+  };
+  const label = el.getAttribute("aria-label") ?? el.textContent ?? el.className;
+  const rect = `${r.left.toFixed(1)},${r.top.toFixed(1)} ${r.width.toFixed(1)}×${r.height.toFixed(1)}`;
+  if (!hits(cx, cy)) {
+    return { label, w: 0, h: 0, stop: { center: name(document.elementFromPoint(cx, cy)), rect } };
+  }
+  const w = run("left", -1, 0) + run("right", 1, 0) + 1;
+  const h = run("up", 0, -1) + run("down", 0, 1) + 1;
+  return { label, w, h, stop: { ...stop, rect } };
+}
+
+/** `probeHit` をページに入れる。読み込み直しても入れ直せるよう、測るたびに呼ぶ。 */
+async function installProbe(page: Page) {
+  await page.evaluate(`window.hitProbe = ${probeHit.toString()}`);
+}
+
+type ProbeWindow = Window & { hitProbe: (el: Element) => Hit };
+
+/**
+ * locator の各要素の当たり判定の幅・高さを測る。scroll を付けると、1 つずつ見える所へ
+ * 送ってから測る（送るのと測るのを同じタスクで行うので、間にレイアウトが変わらない）。
+ */
+async function measureHits(loc: Locator, scroll = false): Promise<Hit[]> {
+  await installProbe(loc.page());
+  return loc.evaluateAll(
+    (els, s) =>
+      els.map((el) => {
+        if (s) el.scrollIntoView({ block: "center", inline: "nearest" });
+        return (window as unknown as ProbeWindow).hitProbe(el);
+      }),
+    scroll,
   );
+}
+
+/**
+ * 選んだ要素の位置と大きさ、数が、続けて 2 フレーム変わらなくなるまで待つ（#272）。
+ * ドラム / 打ち込みの格子は、テンポや拍子を変えた後の作り直しが載った時に組み替わる
+ * （列の数が変わり、パネルの幅と格子の位置も動く）。作り直しはレンダーを待つので、
+ * 遅い CI ではパネルを開いた後に載ることがある。
+ */
+async function settled(page: Page, selector: string) {
+  await expect
+    .poll(
+      () =>
+        page.evaluate(async (sel) => {
+          const sig = () =>
+            [...document.querySelectorAll(sel)]
+              .map((e) => {
+                const r = e.getBoundingClientRect();
+                return `${r.left},${r.top},${r.width},${r.height}`;
+              })
+              .join("|");
+          const a = sig();
+          await new Promise((resolve) => requestAnimationFrame(resolve));
+          const b = sig();
+          await new Promise((resolve) => requestAnimationFrame(resolve));
+          return a !== "" && a === b && b === sig();
+        }, selector),
+      { message: `${selector} のレイアウトが落ち着く` },
+    )
+    .toBe(true);
 }
 
 function expectAtLeast(hits: Hit[], min: number) {
@@ -61,12 +128,25 @@ async function transposeUp12(page: Page, name: string) {
   await page.getByRole("button", { name: "ストレッチを閉じる" }).click();
 }
 
-/** 見えている範囲（格子とパネルのスクロール枠の内側、画面の内側）に中心が 12px 以上入っているセルだけ。
-    パネルはドック（#152）の高さに合わせて中身をスクロールさせるので、パネルの枠でも切る。 */
-function visibleCells(page: Page, panel: string, cell: string) {
-  return page.locator(`${panel} ${cell}`).evaluateAll(
-    (els, [grid, box]) => {
-      const g = document.querySelector(grid)!.getBoundingClientRect();
+/**
+ * 格子のセルの当たり判定を測る。見えている範囲（格子とパネルのスクロール枠の内側、画面の
+ * 内側）に中心が 12px 以上入っているセルだけ。パネルはドック（#152）の高さに合わせて中身を
+ * スクロールさせるので、パネルの枠でも切る。
+ *
+ * 見えているセルを選ぶのと測るのは同じ evaluate の中で行う（#272）。以前は別々に呼んでいて、
+ * その間に作り直しが載って格子が組み替わると、選んだ番号が別のセル（画面の外や、端の行）を
+ * 指し、0px や 19px と測られた。
+ */
+async function measureCells(page: Page, panel: string, cell: string) {
+  const grid = panel === ".rollpanel" ? ".roll-grid" : ".drum-grid";
+  /* パネルの中身がスクロールするときは、格子の頭をパネルの上端へ寄せてから測る。 */
+  await page.locator(`${panel} .fx-top`).first().evaluate((el) => el.parentElement!.scrollTo({ top: 0 }));
+  await page.locator(grid).evaluate((el) => el.scrollIntoView({ block: "start", inline: "nearest" }));
+  await settled(page, `.dock, ${panel}, ${grid}, ${panel} ${cell}`);
+  await installProbe(page);
+  const hits = await page.locator(`${panel} ${cell}`).evaluateAll(
+    (els, [g0, box]) => {
+      const g = document.querySelector(g0)!.getBoundingClientRect();
       const p = document.querySelector(box)!.getBoundingClientRect();
       const left = Math.max(g.left, p.left, 0) + 12;
       const right = Math.min(g.right, p.right, window.innerWidth) - 12;
@@ -74,46 +154,26 @@ function visibleCells(page: Page, panel: string, cell: string) {
       const bottom = Math.min(g.bottom, p.bottom, window.innerHeight) - 12;
       /* 鍵盤名（sticky）に隠れる左端の列は除く。 */
       const keyRight = Math.max(0, ...[...document.querySelectorAll(".roll-key")].map((k) => k.getBoundingClientRect().right));
-      return els
-        .map((el, i) => ({ i, r: el.getBoundingClientRect() }))
-        .filter(({ r }) => {
-          const cx = r.left + r.width / 2;
-          const cy = r.top + r.height / 2;
-          return cx > Math.max(left, keyRight + 12) && cx < right && cy > top && cy < bottom;
-        })
-        .map(({ i }) => i);
+      const seen = els.filter((el) => {
+        const r = el.getBoundingClientRect();
+        const cx = r.left + r.width / 2;
+        const cy = r.top + r.height / 2;
+        return cx > Math.max(left, keyRight + 12) && cx < right && cy > top && cy < bottom;
+      });
+      /* 全部測ると遅いので、見えている中から最大 24 個を散らして選ぶ。 */
+      const step = Math.max(1, Math.floor(seen.length / 24));
+      return seen.filter((_, k) => k % step === 0).map((el) => (window as unknown as ProbeWindow).hitProbe(el));
     },
-    [panel === ".rollpanel" ? ".roll-grid" : ".drum-grid", panel] as const,
+    [grid, panel] as const,
   );
-}
-
-async function measureCells(page: Page, panel: string, cell: string) {
-  /* パネルの中身がスクロールするときは、格子の頭をパネルの上端へ寄せてから測る。 */
-  await page.locator(`${panel} .fx-top`).first().evaluate((el) => el.parentElement!.scrollTo({ top: 0 }));
-  await page.locator(panel === ".rollpanel" ? ".roll-grid" : ".drum-grid").evaluate((el) => el.scrollIntoView({ block: "start", inline: "nearest" }));
-  const idx = await visibleCells(page, panel, cell);
-  expect(idx.length, `${panel} に見えているセルがある`).toBeGreaterThan(0);
-  /* 全部測ると遅いので、見えている中から最大 24 個を散らして選ぶ。 */
-  const step = Math.max(1, Math.floor(idx.length / 24));
-  const pick = idx.filter((_, k) => k % step === 0);
-  const all = page.locator(`${panel} ${cell}`);
-  const hits = await measureHits(all);
-  return pick.map((i) => hits[i]);
+  expect(hits.length, `${panel} に見えているセルがある`).toBeGreaterThan(0);
+  return hits;
 }
 
 /** パネルのスライダーを1本ずつパネルの中で見える所へ送ってから測る（ドックの高さで中身がスクロールするため）。 */
 async function measurePanelSliders(page: Page, panel: string) {
-  const sliders = page.getByTestId(panel).locator('input[type="range"]');
-  const n = await sliders.count();
-  const out: Hit[] = [];
-  for (let i = 0; i < n; i++) {
-    const s = sliders.nth(i);
-    // oxlint-disable-next-line no-await-in-loop
-    await s.evaluate((el) => el.scrollIntoView({ block: "center", inline: "nearest" }));
-    // oxlint-disable-next-line no-await-in-loop
-    out.push(...(await measureHits(s)));
-  }
-  return out;
+  await settled(page, `.dock, [data-testid="${panel}"]`);
+  return measureHits(page.getByTestId(panel).locator('input[type="range"]'), true);
 }
 
 for (const width of [1440, 390]) {
@@ -197,14 +257,24 @@ for (const width of [1440, 390]) {
     const buttons: Hit[] = [];
     const sliders: Hit[] = [];
     for (let i = 0; i < 3; i++) {
-      /* 送る→測るを 1 本ずつ順に行う。 */
+      /* 送る→測るを 1 本ずつ順に行う。ヘッダの列（.rack-list）がレーンと同じだけ送られるのを待つ。
+         比べるのは両方の今の値（#272）。送った直後の値と比べていた頃は、作り直しの完了の通知で
+         下のログの行が 1px 伸び縮みした 1 フレームだけ .reel が 1px 送れて、その「1」を待ち続けて落ちた
+         （次のフレームでは .reel も 0 に戻っている）。送れる範囲が変わったら送り直す。 */
       // oxlint-disable-next-line no-await-in-loop
-      const top = await page.locator(".reel").evaluate((el, y) => {
-        el.scrollTop = y;
-        return el.scrollTop;
-      }, i * 110);
-      // oxlint-disable-next-line no-await-in-loop
-      await expect.poll(() => page.locator(".rack-list").evaluate((el) => el.scrollTop)).toBe(top);
+      await expect
+        .poll(
+          () =>
+            page.evaluate((y) => {
+              const reel = document.querySelector(".reel")!;
+              const rack = document.querySelector(".rack-list")!;
+              const want = Math.min(y, reel.scrollHeight - reel.clientHeight);
+              if (reel.scrollTop !== want) reel.scrollTop = y;
+              return rack.scrollTop === reel.scrollTop ? reel.scrollTop : `reel=${reel.scrollTop} rack=${rack.scrollTop}`;
+            }, i * 110),
+          { message: "ヘッダの列がレーンと同じだけ送られる" },
+        )
+        .toEqual(expect.any(Number));
       const head = page.getByTestId("track-head").nth(i);
       /* 名前のボタン（#236）は除く。名前行は 14px で 24px の判定は取れない（行の高さを変えると
          110px に収まらない）が、マウスではヘッダの空いた所を押しても同じく選べる（WCAG 2.5.8 の
@@ -233,6 +303,20 @@ for (const width of [1440, 390]) {
     await page.getByRole("button", { name: `${drum} のドラム`, exact: true }).click();
     await expect(page.getByTestId("drumpanel")).toBeVisible();
     expectAtLeast(await measureCells(page, ".drumpanel", ".drum-step"), 20);
+    /* 上下の端の行（上の測り方では枠から 12px 内側だけを見るので入らない）。格子は横に
+       スクロールする枠なので、以前は ::before の外側 1px が枠で切れて 19px だった（#272）。
+       広い画面では右端の列も（狭い画面では右端は横に送った先なので測らない）。 */
+    const edgeCells = await measureHits(
+      page.locator(
+        [
+          ".drum-row:first-child .drum-step:nth-of-type(-n+4)",
+          ".drum-row:last-child .drum-step:nth-of-type(-n+4)",
+          ...(width === 1440 ? [".drum-row .drum-step:last-child"] : []),
+        ].join(", "),
+      ),
+    );
+    expect(edgeCells).toHaveLength(width === 1440 ? 12 : 8);
+    expectAtLeast(edgeCells, 20);
     expectAtLeast(await measurePanelSliders(page, "drumpanel"), 24);
     await page.getByRole("button", { name: `${drum} のドラム`, exact: true }).click();
     await expect(page.getByTestId("drumpanel")).toHaveCount(0);
@@ -248,6 +332,11 @@ for (const width of [1440, 390]) {
     await page.getByRole("button", { name: `${roll} のロール`, exact: true }).click();
     await expect(page.locator(".rollpanel")).toBeVisible();
     expectAtLeast(await measureCells(page, ".rollpanel", ".roll-cell"), 20);
+    /* スクロールの頭での一番上の行（#272。ドラムと同じく枠で 1px 切れていた）。 */
+    await page.locator(".roll-grid").evaluate((el) => (el.scrollTop = 0));
+    const rollTop = await measureHits(page.locator(".roll-row:first-child .roll-cell:nth-of-type(-n+4)"));
+    expect(rollTop).toHaveLength(4);
+    expectAtLeast(rollTop, 20);
     expectAtLeast(await measurePanelSliders(page, "rollpanel"), 24);
     await page.getByRole("button", { name: `${roll} のロール`, exact: true }).click();
 

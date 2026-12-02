@@ -824,7 +824,11 @@ button.busname:hover, button.busname:focus-visible{text-decoration-style:solid; 
 .drumpanel .head-pot em{width:34px}
 /* ステップは見た目 18px＋間隔 2px＝20px 刻み。当たり判定は ::before で 20px 四方（#158）。 */
 /* 狭い画面（パネル＝ドックの幅）では格子が入りきらないので、格子だけ横に送る。 */
-.drum-grid{display:flex; flex-direction:column; gap:2px; overflow-x:auto}
+/* overflow-x:auto は縦も切り抜くので、上下の端の行と右端の列は ::before の外側 1px が格子の枠で
+   切れて、当たり判定が 19px になっていた（#272）。枠の内側に 1px の余白を取って判定を収める。
+   ロールの格子（下）も同じで、スクロールの頭では一番上の行が 19px だった（下と右ははみ出しが
+   スクロールの範囲に入るので届く。頭の側は負の向きなので入らない）。 */
+.drum-grid{display:flex; flex-direction:column; gap:2px; overflow-x:auto; padding:1px}
 .drum-row{display:flex; align-items:center; gap:2px}
 .drum-name{
   width:80px; flex:0 0 auto; font-size:11px; line-height:1.35; color:var(--text-faint);
@@ -865,7 +869,7 @@ button.busname:hover, button.busname:focus-visible{text-decoration-style:solid; 
    max-height で頭打ちなのでパネルは高くならない（見える行数が減り、スクロールで送る）。 */
 .roll-grid{
   display:flex; flex-direction:column; gap:2px;
-  max-height:260px; overflow:auto; padding-right:4px;
+  max-height:260px; overflow:auto; padding-top:1px; padding-right:4px;
 }
 .roll-row{display:flex; align-items:center; gap:2px}
 /* 黒鍵の行を沈めると、目で音程を追える。 */
