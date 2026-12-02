@@ -321,3 +321,27 @@ test("30BPM で叩くと 40 にして、丸めたことをログで伝える（#
   await expect(bpm(page)).toHaveValue("40");
   await expect(page.getByTestId("log")).toContainText(/叩いた速さは 3\d BPM 相当でした。テンポは 40〜240 なので 40 にしました。/);
 });
+
+test("点灯した TAP は、点いていないときともホバーとも見た目が違う（#235 のレビュー）", async ({ page }) => {
+  const look = () =>
+    tap(page).evaluate((el) => {
+      const cs = getComputedStyle(el);
+      return { color: cs.color, background: cs.backgroundColor, border: cs.borderTopColor };
+    });
+  /* マウスは TAP から離しておく。 */
+  await page.mouse.move(5, 500);
+  const idle = await look();
+  await tap(page).hover();
+  const hovered = await look();
+  await page.mouse.move(5, 500);
+  await tap(page).dispatchEvent("pointerdown", { button: 0 });
+  expect(await lit(page)).toBe(true);
+  const on = await look();
+  expect(on.background).not.toBe(idle.background);
+  expect(on.background).not.toBe(hovered.background);
+  expect(on.color).not.toBe(idle.color);
+  expect(on.color).not.toBe(hovered.color);
+  /* 点灯したままホバーしても、ホバーだけのときとは違う。 */
+  await tap(page).hover();
+  expect((await look()).background).not.toBe(hovered.background);
+});

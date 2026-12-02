@@ -4,7 +4,9 @@ import {
   TAP_MIN,
   TAP_RESET_MAX_MS,
   TAP_RESET_MIN_MS,
+  seriesBeat,
   tapEstimate,
+  tapFarOutside,
   tapResetGap,
   tapResetMs,
   tapSeries,
@@ -174,22 +176,63 @@ describe("やり直しの間隔（#235）", () => {
     expect(tapResetGap(0)).toBe(TAP_RESET_MAX_MS);
   });
 
-  it("tapResetMs は一連のタップの最後の間隔から決まる", () => {
+  it("tapResetMs は一連のタップの拍から決まる（直前の 1 つの間隔ではない）", () => {
     expect(tapResetMs([])).toBe(4000);
     expect(tapResetMs([1000])).toBe(4000);
     expect(tapResetMs([1000, 2000])).toBe(2500);
     expect(tapResetMs(every(500, 6))).toBe(2000);
+    expect(tapResetMs(every(1500, 5))).toBe(3750);
+    /* 二度押しの短い間隔（1000 が 80 と 920 に割れた）の直後でも、拍は 1 秒のまま。 */
+    expect(seriesBeat(fromIntervals([1000, 1000, 1000, 80]))).toBe(1000);
+    expect(tapResetMs(fromIntervals([1000, 1000, 1000, 80]))).toBe(2500);
+    /* 1 回抜かした 2 秒の直後でも、拍は 1 秒のまま。 */
+    expect(tapResetMs(fromIntervals([1000, 1000, 1000, 2000]))).toBe(2500);
+  });
+
+  it("間をおいて別の速さを叩き始めたら、前の速さの続きにしない（#235 のレビュー）", () => {
+    const series = (first: number, n: number, pause: number, second: number, m: number) => {
+      const a = every(first, n);
+      return [...a, ...every(second, m, a[n - 1] + pause)];
+    };
+    /* 60 × 5 → 2.4 秒おいて 120 × 4 は 120。 */
+    expect(tapTempo(series(1000, 5, 2400, 500, 4))).toBe(120);
+    /* 40 × 5 → 3.6 秒おいて 80 × 4 は 80。 */
+    expect(tapTempo(series(1500, 5, 3600, 750, 4))).toBe(80);
+    /* 50 × 5 → 2.9 秒おいて 100 × 4 は 100。 */
+    expect(tapTempo(series(1200, 5, 2900, 600, 4))).toBe(100);
+    /* 本当の叩きそこね（2 倍）は続き。 */
+    expect(tapTempo(series(1000, 5, 2000, 1000, 2))).toBe(60);
+    expect(tapSeries(series(1000, 5, 2000, 1000, 2))).toHaveLength(7);
+    expect(tapTempo(series(1200, 5, 2450, 1200, 2))).toBe(50);
   });
 
   it("叩いている速さでやり直しの所が変わる", () => {
-    /* 1 秒おきのあとは 2.5 秒未満なら続き、2.5 秒であけばやり直し。 */
-    expect(tapSeries([0, 1000, 2000, 4499])).toEqual([0, 1000, 2000, 4499]);
+    /* 1 秒おきのあとは、2 倍近く（1 回の叩きそこね）なら続き、2.5 倍であけばやり直し。 */
+    expect(tapSeries([0, 1000, 2000, 4100])).toEqual([0, 1000, 2000, 4100]);
     expect(tapSeries([0, 1000, 2000, 4500])).toEqual([4500]);
+    /* 2 倍・3 倍から離れた 2 秒以上の間（2.4 倍）も、やり直し（新しい速さの叩き始め）。 */
+    expect(tapSeries([0, 1000, 2000, 4400])).toEqual([4400]);
+    /* 2 秒より短い間は、倍数でなくても続き（仲間外れの間隔は見込みの側で捨てる）。 */
+    expect(tapSeries([0, 500, 1000, 2300])).toEqual([0, 500, 1000, 2300]);
     /* 2 回目は、どの速さか分からないので 4 秒まで待つ。 */
     expect(tapSeries([0, 3999])).toEqual([0, 3999]);
     expect(tapSeries([0, 4000])).toEqual([4000]);
     /* やり直した所の次の間隔は、前の一連の速さ（500ms）を引きずらない。 */
     expect(tapSeries([0, 500, 1000, 3000, 6500])).toEqual([3000, 6500]);
+  });
+});
+
+describe("範囲の外とはっきり言えるか（#235 のレビュー）", () => {
+  it("端から 3% より外だけ。端の値のばらつき（241 / 39）は外と言わない", () => {
+    expect(tapFarOutside(241)).toBe(false);
+    expect(tapFarOutside(247)).toBe(false);
+    expect(tapFarOutside(248)).toBe(true);
+    expect(tapFarOutside(300)).toBe(true);
+    expect(tapFarOutside(39)).toBe(false);
+    expect(tapFarOutside(38.8)).toBe(false);
+    expect(tapFarOutside(38)).toBe(true);
+    expect(tapFarOutside(30)).toBe(true);
+    expect(tapFarOutside(120)).toBe(false);
   });
 });
 

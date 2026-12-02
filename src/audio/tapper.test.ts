@@ -214,8 +214,8 @@ describe("Tapper", () => {
     expect(e.set).toEqual([]);
     t.tap(last + 2000);
     expect(t.getEstimate()).toBe(60);
-    /* 抜かした 2 秒の間隔のあとは 4 秒（上限）まで待つ。 */
-    vi.advanceTimersByTime(3999);
+    /* 抜かしたあとも一連の拍は 1 秒のままなので、待つのは 2.5 秒。 */
+    vi.advanceTimersByTime(2499);
     expect(e.set).toEqual([]);
     vi.advanceTimersByTime(1);
     expect(e.set).toEqual([60]);
@@ -236,5 +236,71 @@ describe("Tapper", () => {
     t.flush();
     expect(e.set).toEqual([40, 240]);
     expect(e.notes[1]).toContain("300 BPM");
+  });
+
+  /** 1 回叩いてから `gaps` の間隔ごとに叩く。タイマーの時計も同じだけ進める。 */
+  function tapGaps(t: Tapper, from: number, gaps: number[]): number {
+    let at = from;
+    t.tap(at);
+    for (const gap of gaps) {
+      vi.advanceTimersByTime(gap);
+      at += gap;
+      t.tap(at);
+    }
+    return at;
+  }
+  const repeat = (gap: number, n: number) => Array.from({ length: n }, () => gap);
+
+  it("間をおいて別の速さを叩き始めたら、新しい速さを 1 回だけ確定する（#235 のレビュー）", () => {
+    for (const [first, pause, second, want] of [
+      [1000, 2400, 500, 120],
+      [1500, 3600, 750, 80],
+      [1200, 2900, 600, 100],
+    ]) {
+      const e = fakeEngine();
+      const t = new Tapper(e.target);
+      /* 5 回 → 間をおいて → 新しい速さで 4 回。 */
+      tapGaps(t, 1000, [...repeat(first, 4), pause, ...repeat(second, 3)]);
+      expect(t.getEstimate(), `${first} → ${second}`).toBe(want);
+      vi.advanceTimersByTime(10_000);
+      expect(e.set, `${first} → ${second}`).toEqual([want]);
+    }
+  });
+
+  it("新しい速さが 4 回にそろわないまま叩き終われば、前の見込みを確定する（#235 のレビュー）", () => {
+    const e = fakeEngine();
+    const t = new Tapper(e.target);
+    tapGaps(t, 1000, [...repeat(1000, 4), 2400, 500]);
+    /* 新しい一連は 2 回だけ。欄には前の見込みを出したまま。 */
+    expect(t.getEstimate()).toBe(60);
+    expect(t.getTapping()).toBe(true);
+    vi.advanceTimersByTime(10_000);
+    expect(e.set).toEqual([60]);
+  });
+
+  it("本当の叩きそこね（2 倍）は続きのまま（#235 のレビュー）", () => {
+    const e = fakeEngine();
+    const t = new Tapper(e.target);
+    tapGaps(t, 1000, [...repeat(1000, 4), 2000, 1000, 1000]);
+    expect(t.getEstimate()).toBe(60);
+    vi.advanceTimersByTime(10_000);
+    expect(e.set).toEqual([60]);
+  });
+
+  it("端の値を叩いたときのばらつき（241 / 39）では、丸めた一言を添えない（#235 のレビュー）", () => {
+    const e = fakeEngine();
+    const t = new Tapper(e.target);
+    /* 249ms おき ≒ 241BPM。 */
+    tapGaps(t, 1000, repeat(249, 5));
+    t.flush();
+    /* 1540ms おき ≒ 39BPM。 */
+    tapGaps(t, 50_000, repeat(1540, 4));
+    t.flush();
+    expect(e.set).toEqual([240, 40]);
+    expect(e.notes).toEqual([undefined, undefined]);
+    /* 1600ms おき ＝ 37.5 → 38 BPM は、はっきり外なので添える。 */
+    tapGaps(t, 100_000, repeat(1600, 4));
+    t.flush();
+    expect(e.notes[2]).toContain("38 BPM");
   });
 });

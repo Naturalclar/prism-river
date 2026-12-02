@@ -1,5 +1,5 @@
 import { BPM_MAX, BPM_MIN } from "../lib/grid";
-import { tapEstimate, tapResetMs, tapSeries } from "../lib/taptempo";
+import { tapBreaks, tapEstimate, tapFarOutside, tapResetMs, tapSeries } from "../lib/taptempo";
 import type { TempoTarget } from "../lib/tempomap";
 
 /** Tapper が Engine から使う分。単体テストでは代わりのものを渡す。 */
@@ -32,10 +32,19 @@ export interface TapTarget {
 export class Tapper {
   /** いま続いている一連のタップの時刻（ms・`performance.now()` と同じ時計）。 */
   private taps: number[] = [];
-  /** 叩いている途中の見込み。4 回そろうまでは null。 */
+  /** 欄に出す見込み（`own` があればそれ、無ければ `held`）。どちらも無ければ null。 */
   private estimate: number | null = null;
-  /** 見込みの、40〜240 に収める前の値。範囲の端に丸めたことを伝えるのに使う（#235）。 */
-  private raw: number | null = null;
+  /**
+   * いまの一連のタップの見込み。4 回そろうまでは null。`raw` は 40〜240 に収める前の値で、
+   * 範囲の外だったことを伝えるのに使う（#235）。
+   */
+  private own: { bpm: number; raw: number } | null = null;
+  /**
+   * 間をおいて別の速さを叩き始めた（`tapBreaks`）とき、前の一連の見込み（#235）。まだ
+   * 確定しない: 新しい一連が 4 回そろえばそちらを 1 回だけ確定し、そろわないまま叩き
+   * 終われば、こちらを確定する（叩いた分を黙って捨てない）。区間は前の一連のもの。
+   */
+  private held: { bpm: number; raw: number; target: TempoTarget } | null = null;
   private timer: ReturnType<typeof setTimeout> | null = null;
   /** 叩き始めたときのプロジェクト。途中でプロジェクトが入れ替わったら確定しない。 */
   private gen = 0;
@@ -84,19 +93,30 @@ export class Tapper {
        ほうが先に届く。そのまま並びをやり直すと出ていた見込みが捨てられるので、先に確定する。 */
     const last = this.taps.at(-1);
     if (last !== undefined && at - last >= tapResetMs(this.taps)) this.flush();
+    else if (last !== undefined && tapBreaks(this.taps, at - last)) {
+      /* 確定の前に、間をおいて別の速さを叩き始めた（#235）。前の見込みは控えに回し、
+         新しい一連を数え始める。 */
+      if (this.own && this.target) this.held = { ...this.own, target: this.target };
+      this.taps = [];
+      this.own = null;
+      this.target = null;
+    }
     const gen = this.engine.getSnapshot().projectGen;
-    if (gen !== this.gen) this.taps = [];
+    if (gen !== this.gen) {
+      this.taps = [];
+      this.held = null;
+    }
     this.gen = gen;
     if (!this.taps.length || this.target === null) this.target = this.engine.tempoTarget();
-    const wasTapping = this.taps.length > 0;
+    const wasTapping = this.taps.length > 0 || this.held !== null;
     this.taps = tapSeries([...this.taps, at]);
-    const est = tapEstimate(this.taps);
-    this.raw = est?.raw ?? null;
+    this.own = tapEstimate(this.taps);
     /* 叩き始めの 1 回目は見込みが出ないので、点灯のためにここで知らせる。 */
-    if (!this.setEstimate(est?.bpm ?? null) && !wasTapping) this.notify();
+    if (!this.setEstimate(this.own?.bpm ?? this.held?.bpm ?? null) && !wasTapping) this.notify();
     if (this.timer !== null) clearTimeout(this.timer);
-    /* 確定はやり直しの間隔だけ待つ（次に叩けば続きになる間は、まだ叩き終わっていない）。
-       遅いテンポでは確定も遅くなるが、短くすると 1 回の叩きそこねで確定してしまう。 */
+    /* 確定はやり直しの間隔だけ待つ（次に叩けば続きになりうる間は、まだ叩き終わって
+       いない）。遅いテンポでは確定も遅くなるが、短くすると 1 回の叩きそこねで確定して
+       しまう。 */
     this.timer = setTimeout(() => this.flush(), tapResetMs(this.taps));
   }
 
@@ -108,19 +128,18 @@ export class Tapper {
    * 渡す。入口は TAP の隣に並べる。
    */
   flush(): void {
-    const bpm = this.estimate;
-    const raw = this.raw;
-    const target = this.target;
+    /* 新しい一連の見込みがあればそれ、無ければ控えた前の一連の見込み（#235）。 */
+    const pick = this.own && this.target ? { ...this.own, target: this.target } : this.held;
     const sameProject = this.engine.getSnapshot().projectGen === this.gen;
     this.cancel();
-    if (bpm === null || !sameProject || !target) return;
-    /* 範囲の端に丸めたときは黙らない（#235）。叩いた速さが範囲の外だったのか、叩き
-       そこねたのかが、欄の 40 / 240 だけでは分からない。 */
-    const note =
-      raw !== null && raw !== bpm
-        ? `叩いた速さは ${raw} BPM 相当でした。テンポは ${BPM_MIN}〜${BPM_MAX} なので ${bpm} にしました。`
-        : undefined;
-    this.engine.setBpmAt(target, bpm, note);
+    if (!pick || !sameProject) return;
+    /* 範囲の外の速さを端に丸めたときは黙らない（#235）。叩いた速さが範囲の外だったのか、
+       叩きそこねたのかが、欄の 40 / 240 だけでは分からない。端の値を叩いたときのばらつき
+       （241 や 39）では出さない（`tapFarOutside`）。 */
+    const note = tapFarOutside(pick.raw)
+      ? `叩いた速さは ${pick.raw} BPM 相当でした。テンポは ${BPM_MIN}〜${BPM_MAX} なので ${pick.bpm} にしました。`
+      : undefined;
+    this.engine.setBpmAt(pick.target, pick.bpm, note);
   }
 
   /** 叩いた分を捨てる。テンポの欄をドラッグして別の値を入れたときなど。 */
@@ -128,7 +147,8 @@ export class Tapper {
     if (this.timer !== null) clearTimeout(this.timer);
     this.timer = null;
     this.target = null;
-    this.raw = null;
+    this.own = null;
+    this.held = null;
     const wasTapping = this.taps.length > 0;
     this.taps = [];
     /* 点灯（`getTapping`）を消すために、見込みが出ていなくても知らせる。 */
