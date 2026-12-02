@@ -72,8 +72,14 @@ describe("tapTempo", () => {
     /* 毎回の二度押し: 1 拍が 500 と 80 に割れる。拍は長いほうで、240 ではない。 */
     expect(tapTempo(fromIntervals([500, 80, 500, 80]))).toBe(120);
     expect(tapTempo(fromIntervals([400, 100, 400, 100, 400, 100, 400, 100]))).toBe(150);
-    /* 途中で大きく速さを変えた。同数なら長いほう（37.5 → 下限の 40）。 */
-    expect(tapTempo(fromIntervals([500, 500, 1600, 1600]))).toBe(40);
+    /* 長いほうが短いほうのほぼ 2 倍・3 倍なら、拍を抜かした間隔。短いほうが拍。 */
+    expect(tapTempo(fromIntervals([500, 1000, 500, 1000]))).toBe(120);
+    expect(tapTempo(fromIntervals([500, 1040, 480, 960]))).toBe(122);
+    expect(tapTempo(fromIntervals([400, 1200, 400, 1200]))).toBe(150);
+    expect(tapTempo(fromIntervals([500, 500, 1600, 1600]))).toBe(120);
+    /* 倍数から離れていれば、途中で速さを変えたものとして長いほう。 */
+    expect(tapTempo(fromIntervals([500, 500, 1300, 1300]))).toBe(46);
+    expect(tapTempo(fromIntervals([300, 300, 1400, 1400]))).toBe(43);
     /* 同数でなければ多いほう。 */
     expect(tapTempo(fromIntervals([500, 500, 500, 1600, 1600]))).toBe(120);
     expect(tapTempo(fromIntervals([80, 500, 80, 80, 500, 80, 80]))).toBe(240);

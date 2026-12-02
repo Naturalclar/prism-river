@@ -193,6 +193,10 @@ export function Tempo({ bpm }: { bpm: number }) {
         onKeyUp={() => {
           held.current = false;
         }}
+        /* 押したままフォーカスが移ると keyup はここへ来ない。残さない。 */
+        onBlur={() => {
+          held.current = false;
+        }}
       >
         TAP
       </button>

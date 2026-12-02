@@ -32,6 +32,16 @@ export function tapSeries(taps: readonly number[]): number[] {
   return taps.slice(Math.max(from, taps.length - (TAP_INTERVALS + 1)));
 }
 
+/** 抜かした拍と見なす倍率からのずれ（割合）。人の叩きのばらつきぶん。 */
+const SKIP_TOLERANCE = 0.1;
+
+/** `long` が `short` のほぼ 2 倍・3 倍か（＝拍を 1 つ・2 つ抜かした間隔か）。 */
+function isSkippedBeats(long: number, short: number): boolean {
+  const ratio = long / short;
+  const whole = Math.round(ratio);
+  return (whole === 2 || whole === 3) && Math.abs(ratio - whole) <= whole * SKIP_TOLERANCE;
+}
+
 /**
  * タップの時刻（ms・古い順）から BPM を出す。まだ出せないときは null。数でない値
  * （NaN・無限大）は返さない。
@@ -46,8 +56,11 @@ export function tapSeries(taps: readonly number[]): number[] {
  * 中央値が山の間に落ち、全部が外れ値になって平均が 0/0 になる。山そのものを選ぶので、
  * 選んだ山には必ず 1 つ以上の間隔がある。
  *
- * 山が同数のときは長い間隔のほうを採る。二度押しは 1 拍を短い 2 つに割るので、
- * 短いほうの山は拍ではない（500, 80, 500, 80 は 120 であって 240 ではない）。
+ * 山が同数に割れたとき:
+ * - 長いほうが短いほうのほぼ 2 倍・3 倍なら、長いほうは拍を抜かした間隔なので、短いほうが
+ *   拍（500, 1000, 500, 1000 は 120 であって 60 ではない）
+ * - そうでなければ長いほう。二度押しは 1 拍を短い 2 つに割るので、短いほうの山は拍では
+ *   ない（500, 80, 500, 80 は 120 であって 240 ではない）
  */
 export function tapTempo(taps: readonly number[]): number | null {
   const series = tapSeries(taps);
@@ -55,14 +68,15 @@ export function tapTempo(taps: readonly number[]): number | null {
   /* 同じ時刻が並ぶ・時刻が戻る（間隔が 0 以下）ものは間隔として数えない。 */
   const intervals = series.slice(1).map((t, i) => t - series[i]).filter((v) => v > 0);
   if (intervals.length < TAP_MIN - 1) return null;
-  let best = { count: 0, mean: 0 };
-  for (const center of intervals) {
+  const groups = intervals.map((center) => {
     const near = intervals.filter((v) => v <= center * OUTLIER_RATIO && v >= center / OUTLIER_RATIO);
-    const mean = near.reduce((a, b) => a + b, 0) / near.length;
-    if (near.length > best.count || (near.length === best.count && mean > best.mean)) {
-      best = { count: near.length, mean };
-    }
-  }
-  const bpm = Math.round(60000 / best.mean);
+    return { count: near.length, mean: near.reduce((a, b) => a + b, 0) / near.length };
+  });
+  const most = Math.max(...groups.map((g) => g.count));
+  const means = groups.filter((g) => g.count === most).map((g) => g.mean);
+  const long = Math.max(...means);
+  const short = Math.min(...means);
+  const beat = isSkippedBeats(long, short) ? short : long;
+  const bpm = Math.round(60000 / beat);
   return Number.isFinite(bpm) ? clampBpm(bpm) : null;
 }
