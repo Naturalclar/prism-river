@@ -32,23 +32,34 @@ export const BARS_MAX = 4;
 
 export const clampNum = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
 
-export const clampBpm = (bpm: number) => clampNum(bpm, BPM_MIN, BPM_MAX);
+/**
+ * テンポを 40〜240 に丸める。NaN・無限大は既定の 120 に倒す（#234）。
+ *
+ * `Math.min` / `Math.max` は NaN をそのまま通すので、`clampNum` だけでは NaN が NaN 秒の
+ * 長さになってレンダーやスケジューラに流れ、例外も出ないまま壊れる。テンポを計算で
+ * 作る経路（タップ、テンポトラック、将来の自動検出）が増えたので、入口ごとに防ぐより
+ * ここで守る。+∞ も 240 ではなく 120 にする: 無限大は「とても速い」ではなく計算が
+ * 壊れた印で、端の値に寄せると壊れたことが見えなくなる。
+ */
+export function clampBpm(bpm: number): number {
+  return Number.isFinite(bpm) ? clampNum(bpm, BPM_MIN, BPM_MAX) : DEFAULT_BPM;
+}
 
 /**
- * プロジェクトのテンポとして受け取れる値に直す（#210）。数でないもの・NaN・無限大は
- * 既定の 120 に倒し、範囲外は 40〜240 に丸める。小数は持てる（UI は整数刻みだが、
- * 保存やタップテンポが小数を渡しても壊れない）。浮動小数の端数が保存に残らない
- * よう、小数第 2 位までにそろえる。
+ * プロジェクトのテンポとして受け取れる値に直す（#210）。`clampBpm` に「数でないもの
+ * （保存の読み込みで来る文字列や null）も 120 に倒す」と「小数第 2 位までにそろえる」を
+ * 足したもの。小数は持てる（UI は整数刻みだが、保存やタップテンポが小数を渡しても
+ * 壊れない）。浮動小数の端数が保存に残らないよう、小数第 2 位までにそろえる。
  */
 export function normalizeBpm(v: unknown): number {
-  if (typeof v !== "number" || !Number.isFinite(v)) return DEFAULT_BPM;
+  if (typeof v !== "number") return DEFAULT_BPM;
   return Math.round(clampBpm(v) * 100) / 100;
 }
 
 /** 1ステップ（16分音符）の長さ（秒）。120BPM なら 0.125s。拍子では変わらない。 */
 export function stepSec(bpm: number): number {
   /* BPM は 4 分音符の数で、4 分音符は 16 分 4 つ。 */
-  return 60 / clampNum(bpm, BPM_MIN, BPM_MAX) / (STEPS_PER_WHOLE / 4);
+  return 60 / clampBpm(bpm) / (STEPS_PER_WHOLE / 4);
 }
 
 /**
