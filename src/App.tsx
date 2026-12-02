@@ -7,6 +7,7 @@ import {
   type SetStateAction,
 } from "react";
 import { engine } from "./audio/instance";
+import { tapper } from "./audio/tapper";
 import { Deck } from "./components/Deck";
 import { Dock } from "./components/Dock";
 import { Probe } from "./components/Probe";
@@ -45,11 +46,11 @@ function ownsKeys(target: EventTarget | null): boolean {
   return false;
 }
 
-/* Z キーか（#159）。文字で見るので QWERTZ 配列（Z と Y の位置が逆）でも Z で効く。
+/* その文字のキーか（#159）。文字で見るので QWERTZ 配列（Z と Y の位置が逆）でも Z で効く。
    ラテン文字が取れない配列（キリル文字など）や IME 中は、物理キーの位置で見る。 */
-function isZ(e: KeyboardEvent): boolean {
-  if (/^[a-z]$/i.test(e.key)) return e.key.toLowerCase() === "z";
-  return e.code === "KeyZ";
+function isLetter(e: KeyboardEvent, letter: string): boolean {
+  if (/^[a-z]$/i.test(e.key)) return e.key.toLowerCase() === letter;
+  return e.code === `Key${letter.toUpperCase()}`;
 }
 
 export default function App() {
@@ -234,7 +235,7 @@ export default function App() {
     );
   };
 
-  /* Space で再生／一時停止、Delete / Backspace で選択中トラックの削除。
+  /* Space で再生／一時停止、Delete / Backspace で選択中トラックの削除、T でタップテンポ。
      文字を打つ欄（数値・テキスト入力、select 等）のキー入力だけは横取りしない。
      ボタンやスライダーはクリックするとフォーカスが残るので、以前のように
      input / button 全部を素通しにすると、ミュートを押した直後の Space が
@@ -259,7 +260,7 @@ export default function App() {
          汎用のアンドゥではない。ログに削除の通知と「元に戻す」が出ている間だけ効く。
          Shift 付き（やり直し）は扱わない。文字入力欄の Ctrl+Z は ownsKeys で上に
          素通しになり、ブラウザ標準の取り消しのまま。 */
-      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && isZ(e)) {
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && isLetter(e, "z")) {
         if (engine.restoreRemoved()) e.preventDefault();
         return;
       }
@@ -268,6 +269,14 @@ export default function App() {
       if ((e.key === "," || e.key === ".") && !e.ctrlKey && !e.metaKey && !e.altKey) {
         e.preventDefault();
         engine.stepTakeOfSelected(e.key === "," ? -1 : 1);
+        return;
+      }
+      /* T でタップテンポ（#217）。Space は再生のままにして、聴きながら叩けるようにする。
+         押しっぱなしのリピートは叩いた回数に数えない。修飾キーつきは横取りしない
+         （Ctrl+T などブラウザのもの）。 */
+      if (isLetter(e, "t") && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey) {
+        e.preventDefault();
+        if (!e.repeat) tapper.tap(e.timeStamp);
         return;
       }
       if (e.code !== "Space") return;
