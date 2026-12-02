@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { barSec, meterOf, secAt } from "./bars";
 import { beatMover, secAtTempo, type BeatMemo } from "./beatpos";
-import { singleTempo } from "./tempomap";
+import { beatAtSec, singleTempo, withPointAdded, withPointBpm, withPointMoved, withPointRemoved, type TempoMap } from "./tempomap";
 
 describe("secAtTempo", () => {
   it("120 → 100 で 4.0 秒（3 小節目の頭）は 4.8 秒になる", () => {
@@ -144,5 +144,66 @@ describe("同じテンポの点の足し引きは、控えがあっても位置�
       const c = beatMover(b.memo, withPoint, base);
       expect(moved.map(c.move)).toEqual(start);
     }
+  });
+});
+
+const rand = (seed: number) => {
+  let x = seed;
+  return () => (x = (x * 16807) % 2147483647) / 2147483647;
+};
+
+describe("点を変えても、その点より手前の位置は 1ulp も動かない（#291）", () => {
+  /* 控え（beatMemo）の並びと今の並びで区間の切り方が違うと、控えの元の値から数え直した
+     ときに手前の区間の秒の足し方が変わり、1ulp ずれることがあった。ランダムな並びに
+     ランダムな編集を重ねて、変えた点より手前の位置が toBe で同じままかを見る。 */
+  it("ランダムな並び × ランダムな編集で、手前の位置はそのまま、元の並びへ戻せばちょうど戻る", () => {
+    const r = rand(291);
+    const bpm = () => 40 + Math.round(r() * 20000) / 100;
+    let checked = 0;
+    for (let n = 0; n < 300; n++) {
+      let map: TempoMap = [{ beat: 0, bpm: bpm() }];
+      for (let k = 1 + Math.floor(r() * 5); k > 0; k--) map = withPointAdded(map, 1 + r() * 63, bpm());
+      const original = map;
+      const start = Array.from({ length: 12 }, () => r() * 120);
+      let at = start;
+      let memo: BeatMemo | null = null;
+      for (let e = 0; e < 20; e++) {
+        const i = Math.floor(r() * map.length);
+        /* 編集と、それで秒の数え方が変わり得るいちばん手前の拍。 */
+        let next: TempoMap;
+        let lo: number;
+        const kind = Math.floor(r() * 4);
+        if (kind === 0) {
+          next = withPointBpm(map, i, bpm());
+          lo = map[i].beat;
+        } else if (kind === 1) {
+          const beat = r() * 70;
+          next = withPointAdded(map, beat, r() < 0.3 ? undefined : bpm());
+          lo = next === map ? Number.POSITIVE_INFINITY : (next.find((p) => !map.includes(p))?.beat ?? 0);
+        } else if (kind === 2) {
+          const beat = r() * 70;
+          next = withPointMoved(map, i, beat);
+          lo = next === map ? Number.POSITIVE_INFINITY : Math.min(map[i].beat, next[i].beat);
+        } else {
+          next = withPointRemoved(map, i);
+          lo = map[i].beat;
+        }
+        const mover = beatMover(memo, map, next);
+        const moved = at.map(mover.move);
+        at.forEach((sec, k) => {
+          if (beatAtSec(map, sec) < lo) {
+            expect(moved[k]).toBe(sec);
+            checked++;
+          }
+        });
+        at = moved;
+        memo = mover.memo;
+        map = next;
+      }
+      const back = beatMover(memo, map, original);
+      expect(at.map(back.move)).toEqual(start);
+    }
+    /* 手前の位置を実際に十分な数だけ確かめたこと（乱数の都合で空振りしていない）。 */
+    expect(checked).toBeGreaterThan(5000);
   });
 });
