@@ -393,3 +393,83 @@ test("作り直しを待っているドラムを複製しても、両方とも�
   await page.waitForTimeout(800);
   expect(await clipWidths(page)).toEqual([560, 560]);
 });
+
+/* ── #238: 格子を押した直後（レンダーの前）に複製する ────────────────────── */
+
+/** 元と複製を片方ずつ鳴らして書き出す。 */
+async function exportEach(page: import("@playwright/test").Page, name: string) {
+  const mute = (n: string) => page.getByRole("button", { name: `${n} をミュート`, exact: true });
+  await mute(`${name} のコピー`).click();
+  const src = await exportMix(page);
+  await mute(`${name} のコピー`).click();
+  await mute(name).click();
+  const copy = await exportMix(page);
+  await mute(name).click();
+  return { src, copy };
+}
+
+test("格子を押してすぐ複製すると、複製にもその編集が入る（#238）", async ({ page }) => {
+  await menu(page, "追加", "ドラムを追加");
+  await page.getByTestId("drum-preset-empty").click();
+  await expect(page.getByTestId("drum-kick-0")).toHaveAttribute("aria-pressed", "false");
+
+  /* 6 ステップ目（0.625s）に 1 発。レンダーが終わる前に複製する。 */
+  await stallRenders(page, 1500);
+  await page.getByTestId("drum-kick-5").click();
+  await page.keyboard.press("Control+d");
+  await expect(page.getByTestId("track-head")).toHaveCount(2);
+  await stallRenders(page, 0);
+
+  /* 格子は複製側へ向いている。どちらのトラックでもそのマスが点く。 */
+  const title = page.getByTestId("drumpanel").locator(".fx-top b");
+  await expect(title).toHaveText("ドラム 1 のコピー");
+  await expect(page.getByTestId("drum-kick-5")).toHaveAttribute("aria-pressed", "true", { timeout: 10_000 });
+  await page.getByTestId("track-head").nth(0).locator(".head-name").click();
+  await expect(title).toHaveText("ドラム 1");
+  await expect(page.getByTestId("drum-kick-5")).toHaveAttribute("aria-pressed", "true", { timeout: 10_000 });
+
+  /* 音も同じ: 同じ位置に打点があり、片方ずつ書き出した WAV がそのまま一致する。 */
+  const { src, copy } = await exportEach(page, "ドラム 1");
+  for (const file of [src, copy]) {
+    const hit = wavWindowPeak(file, 0.625, 0.725);
+    expect(hit).toBeGreaterThan(3000);
+    expect(wavWindowPeak(file, 0, 0.6)).toBeLessThan(hit / 10);
+  }
+  expect(readFileSync(copy).equals(readFileSync(src))).toBe(true);
+});
+
+test("続けて押してから複製し、その後で元を編集すると、複製には複製の時点までが入る（#238）", async ({ page }) => {
+  await menu(page, "追加", "ドラムを追加");
+  await page.getByTestId("drum-preset-empty").click();
+  await expect(page.getByTestId("drum-kick-0")).toHaveAttribute("aria-pressed", "false");
+
+  await stallRenders(page, 1500);
+  await page.getByTestId("drum-kick-2").click();
+  await page.getByTestId("drum-kick-5").click();
+  await page.keyboard.press("Control+d");
+  await expect(page.getByTestId("track-head")).toHaveCount(2);
+  /* 元へ戻って、まだレンダー待ちのうちにもう 1 発足す。これは元だけに入る。 */
+  const title = page.getByTestId("drumpanel").locator(".fx-top b");
+  await page.getByTestId("track-head").nth(0).locator(".head-name").click();
+  await expect(title).toHaveText("ドラム 1");
+  await page.getByTestId("drum-kick-9").click();
+  await stallRenders(page, 0);
+
+  for (const i of [2, 5, 9]) {
+    // oxlint-disable-next-line no-await-in-loop
+    await expect(page.getByTestId(`drum-kick-${i}`)).toHaveAttribute("aria-pressed", "true", { timeout: 10_000 });
+  }
+  await page.getByTestId("track-head").nth(1).locator(".head-name").click();
+  await expect(title).toHaveText("ドラム 1 のコピー");
+  for (const i of [2, 5]) {
+    // oxlint-disable-next-line no-await-in-loop
+    await expect(page.getByTestId(`drum-kick-${i}`)).toHaveAttribute("aria-pressed", "true", { timeout: 10_000 });
+  }
+  await expect(page.getByTestId("drum-kick-9")).toHaveAttribute("aria-pressed", "false");
+
+  /* 9 ステップ目（1.125s）は元だけで鳴る。 */
+  const { src, copy } = await exportEach(page, "ドラム 1");
+  expect(wavWindowPeak(src, 1.125, 1.225)).toBeGreaterThan(3000);
+  expect(wavWindowPeak(copy, 0.625, 0.725)).toBeGreaterThan(3000);
+  expect(wavWindowPeak(copy, 1.0, 1.4)).toBeLessThan(wavWindowPeak(copy, 0.625, 0.725) / 10);
+});
