@@ -309,6 +309,18 @@ export default function App() {
         if (engine.restoreRemoved()) e.preventDefault();
         return;
       }
+      /* Alt+↑ / Alt+↓ で選択中トラックを 1 つ上 / 下へ（#254）。端ではそれ以上動かない。
+         他の修飾キーつきは横取りしない。スライダーにフォーカスがあっても並べ替えを優先し
+         （ownsKeys は range を素通しにしない）、Alt+矢印で値が動かないよう止める。
+         Deck のメニューボタンは素の ↑↓ でだけ開く（DeckMenu.tsx）ので、そこにフォーカスが
+         あっても Alt+矢印は並べ替え。開いたメニューの中では ownsKeys が上で止める。 */
+      if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
+        if (engine.getSnapshot().tracks.some((t) => t.selected)) {
+          e.preventDefault();
+          engine.nudgeSelected(e.key === "ArrowUp" ? -1 : 1);
+        }
+        return;
+      }
       /* , と . で選択中トラックのテイクを前後に送る（#165）。< > の位置で、
          JIS / US どちらの配列でも同じ場所にある。修飾キーつきは横取りしない。 */
       if ((e.key === "," || e.key === ".") && !e.ctrlKey && !e.metaKey && !e.altKey) {
@@ -425,6 +437,10 @@ export default function App() {
           at={menu}
           track={snap.tracks.find((t) => t.id === menu.id)}
           onRename={(id) => rename(id, true)}
+          move={{
+            up: snap.tracks.findIndex((t) => t.id === menu.id) > 0,
+            down: snap.tracks.findIndex((t) => t.id === menu.id) >= 0 && snap.tracks.at(-1)?.id !== menu.id,
+          }}
           onClose={() => setMenu(null)}
         />
       )}
