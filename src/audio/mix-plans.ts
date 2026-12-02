@@ -7,7 +7,7 @@ export type MixChange = { trackId: string; gainDbDelta?: number; room?: number }
 export type PreviewRequest = { revision: number; changes: MixChange[]; range?: LoopRange };
 export type PlanRef = { revision: number; id: string };
 type MixValue = { track: Track; vol: number; room: number };
-type Plan = { pair: PreparedPair; apply(): void; undo(): void };
+type Plan = { pair: PreparedPair; apply(): void; undo(): void; label: string };
 type Host = {
   tracks(): Track[];
   selection(): LoopRange | null;
@@ -15,6 +15,12 @@ type Host = {
   listen(id: string, pair: PreparedPair, side: CompareSide): Promise<void>;
   stop(id: string): void;
   write(values: MixValue[]): void;
+  /** 採用する: `apply` を実行し、編集の履歴（#251）に 1 件積む。 */
+  commit(apply: () => void, undo: () => void, label: string): void;
+  /** 履歴の先頭を戻す。戻すものが無ければ false。今は戻せないなら例外。 */
+  undo(): boolean;
+  /** 履歴の先頭が、ここで採用した案か。 */
+  undoesPlan(): boolean;
 };
 
 export function mixError(code: string, message: string): never {
@@ -25,14 +31,12 @@ export function mixError(code: string, message: string): never {
 export class MixPlans {
   private revision = 0;
   private plans = new Map<string, Plan>();
-  private undoLast: (() => void) | null = null;
 
   constructor(private host: Host) {}
 
   changed(): void {
     this.revision++;
     this.plans.clear();
-    this.undoLast = null;
   }
 
   inspect() {
@@ -87,12 +91,14 @@ export class MixPlans {
     return this.prepare(input.revision, { ...range }, candidate, () => this.host.write(after), () => this.host.write(before));
   }
 
-  async prepare(revision: number, range: LoopRange, candidate: Track[], apply: () => void, undo: () => void) {
+  /** `label` は、採用を履歴（#251）に積むときの表示名（「元に戻す: …」）。 */
+  async prepare(revision: number, range: LoopRange, candidate: Track[], apply: () => void, undo: () => void,
+    label = "ミックスの提案の採用") {
     this.check(revision);
     const pair = await this.host.render(candidate, range);
     this.check(revision);
     const id = crypto.getRandomValues(new Uint32Array(4)).join("-");
-    this.plans.set(id, { pair, apply, undo });
+    this.plans.set(id, { pair, apply, undo, label });
     return { id, revision, range: { ...range } };
   }
 
@@ -129,15 +135,17 @@ export class MixPlans {
 
   apply(ref: PlanRef): void {
     const plan = this.get(ref);
-    plan.apply();
-    this.undoLast = plan.undo;
+    this.host.commit(plan.apply, plan.undo, plan.label);
   }
 
-  get canUndo(): boolean { return this.undoLast !== null; }
+  /** 次に戻すのが、採用した案か（「直前の採用を元に戻す」を出すかどうか）。 */
+  get canUndo(): boolean { return this.host.undoesPlan(); }
 
+  /**
+   * 編集の履歴（#251）の先頭を戻す。採用のあとに別の編集をしていれば、戻るのは
+   * その編集（Ctrl+Z と同じ 1 件）。
+   */
   undo(): void {
-    const undo = this.undoLast;
-    if (!undo) mixError("nothing_to_undo", "戻せる提案がありません。");
-    undo();
+    if (!this.host.undo()) mixError("nothing_to_undo", "戻せる編集がありません。");
   }
 }

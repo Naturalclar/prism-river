@@ -439,3 +439,22 @@ test("改名中もヘッダの高さと並びは変わらない", async ({ page 
   expect(await measure()).toEqual(before);
   expect(before[0].height).toBe(110);
 });
+
+/* #251: 改名も Undo / Redo の履歴に載る（バスの改名と同じ）。戻すときは整え直さないので、
+   上限より長い元の名前（長いファイル名）も切れずに戻る。 */
+test("改名を Ctrl+Z で戻し、Shift+Ctrl+Z でやり直せる。長い元の名前も切れずに戻る", async ({ page }) => {
+  const long = `Long Original ${"n".repeat(50)}`;
+  await load(page, [makeTone(`${long}.wav`, 440, 1)]);
+  const heads = page.getByTestId("track-head");
+  await renameByDoubleClick(page, long, "Bass");
+  await expectLabels(heads.nth(0), "Bass");
+
+  /* 確定のあとフォーカスは名前のボタン（入力欄ではない）なので、Ctrl+Z は履歴に効く。 */
+  await page.keyboard.press("Control+z");
+  await expectLabels(heads.nth(0), long);
+  await expect(page.getByTestId("log")).toContainText(`元に戻しました: トラック名（${long}）`);
+  await expect.poll(async () => (await savedProject(page))?.tracks[0].name).toBe(long);
+  await page.keyboard.press("Control+Shift+z");
+  await expectLabels(heads.nth(0), "Bass");
+  await expect.poll(async () => (await savedProject(page))?.tracks[0].name).toBe("Bass");
+});

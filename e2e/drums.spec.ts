@@ -175,15 +175,25 @@ test("ストレッチを掛けたドラムも、テンポを変えると掛か�
   await expect(page.locator(".clock i")).toHaveText("/ 00:08.00", { timeout: 20_000 });
 });
 
-test("消したドラムを、テンポを変えたあとで元に戻しても今のテンポで鳴る（#214）", async ({ page }) => {
+/* #251 で期待値を変えた: テンポの変更も履歴に載るので、削除を戻すにはその前に
+   テンポの変更が戻る。「消している間にテンポが変わったまま戻す」は起きなくなり、
+   戻ったドラムは消したときのテンポ・長さのまま。やり直すとテンポも変えた値に戻る。 */
+test("消したドラムを、テンポを変えたあとで元に戻すと、テンポごと消す前に戻る（#214 / #251）", async ({ page }) => {
   await menu(page, "追加", "ドラムを追加");
   await expect(page.locator(".clock i")).toHaveText("/ 00:04.00");
   await page.getByRole("button", { name: "ドラム 1 を削除", exact: true }).click();
   await expect(page.getByTestId("track-head")).toHaveCount(0);
   await setTempo(page, 60);
+  /* テンポの欄から出てから戻す（欄の中の Ctrl+Z はブラウザの取り消し）。 */
+  await page.getByTestId("bpm").blur();
+  await page.keyboard.press("Control+z");
+  await expect(page.getByTestId("bpm")).toHaveValue("120");
+  await expect(page.getByTestId("track-head")).toHaveCount(0);
   await page.keyboard.press("Control+z");
   await expect(page.getByTestId("track-head")).toHaveCount(1);
-  /* 戻した音は 120BPM のときのもの。プロジェクトは 60 なので作り直す。 */
+  await expect(page.locator(".clock i")).toHaveText("/ 00:04.00");
+  /* 戻したドラムは普段どおりテンポに付いてくる。 */
+  await setTempo(page, 60);
   await expect(page.locator(".clock i")).toHaveText("/ 00:08.00", { timeout: 10_000 });
 });
 
