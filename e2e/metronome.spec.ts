@@ -11,7 +11,9 @@ import { expect, load, makeTone, menu, peakMeter, test, wavWindowPeak, type Page
  * 拾ってピークを探すより揺れず、「小節線からずれない」を誤差なしで見られる。
  */
 
-type Tapped = { when: number; hz: number; cancelled: boolean };
+/* `late` は start を呼んだ時点で予約の時刻をどれだけ過ぎていたか（秒）。先読みで
+   積めていれば負。正なら、そのぶん遅れて鳴っている。 */
+type Tapped = { when: number; hz: number; cancelled: boolean; late: number };
 type Played = { when: number; offset: number };
 type Tap = Window & { metroClicks: Tapped[]; metroPlays: Played[] };
 
@@ -20,7 +22,7 @@ const LO = 1000;
 
 async function tapClicks(page: Page) {
   await page.addInitScript(() => {
-    const clicks: { when: number; hz: number; cancelled: boolean }[] = [];
+    const clicks: { when: number; hz: number; cancelled: boolean; late: number }[] = [];
     const plays: { when: number; offset: number }[] = [];
     Object.assign(window, { metroClicks: clicks, metroPlays: plays });
     const byNode = new WeakMap<OscillatorNode, { cancelled: boolean }>();
@@ -28,7 +30,7 @@ async function tapClicks(page: Page) {
     OscillatorNode.prototype.start = function (when = 0) {
       /* ドラムや MIDI の合成は OfflineAudioContext。鳴らすほうだけ数える。 */
       if (this.context instanceof AudioContext) {
-        const c = { when, hz: this.frequency.value, cancelled: false };
+        const c = { when, hz: this.frequency.value, cancelled: false, late: this.context.currentTime - when };
         clicks.push(c);
         byNode.set(this, c);
       }
@@ -47,6 +49,23 @@ async function tapClicks(page: Page) {
     };
   });
   await page.reload();
+  await ready(page);
+}
+
+/**
+ * アプリがキー入力を受けられるまで待つ。`K` のハンドラは描画の後の effect で付くので、
+ * 読み込み直後に打つと届かないことがある。描画を見てから 2 フレーム待つ。
+ */
+async function ready(page: Page) {
+  await expect(page.getByTestId("metronome")).toBeVisible();
+  await page.evaluate(
+    () => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))),
+  );
+}
+
+/** 先読みで積めている（遅れて鳴っていない）こと。 */
+function expectAhead(clicks: Tapped[]) {
+  for (const c of clicks) expect(c.late, JSON.stringify(c)).toBeLessThan(0);
 }
 
 /** 実際に鳴る（捨てられていない）クリックを、鳴る順に。 */
@@ -100,6 +119,8 @@ test("120BPM で 0.5 秒おきに鳴り、小節の頭だけ高い。止める�
   /* 0 秒から再生したので、最初のクリックは 1 小節目の頭。 */
   for (const [i, x] of pos.entries()) expect(x).toBeCloseTo(i * 0.5, 6);
   expect(clicks.slice(0, 6).map((c) => c.hz)).toEqual([HI, LO, LO, LO, HI, LO]);
+  /* どのクリックも、鳴る時刻より前に積まれている。 */
+  expectAhead(clicks);
   /* 止めた位置より先の予約は捨てられている（時計は 1/100 秒表示なので少し幅を見る）。 */
   expect(Math.max(...pos)).toBeLessThanOrEqual(stoppedAt + 0.05);
 
@@ -133,6 +154,42 @@ test("再生の途中で ON にしても、拍は 0 秒から数えた格子に�
     expectOnGrid(pos, 0.5);
     expect(c.hz).toBe(Math.round(pos / 0.5) % 4 === 0 ? HI : LO);
   }
+});
+
+test("再生中にシークすると、移った先の格子で積み直す（古い予約は鳴らない）", async ({ page }) => {
+  await tapClicks(page);
+  await load(page, [makeTone("click-seek.wav", 440, 8)]);
+  await key(page).click();
+  await page.getByRole("button", { name: "再生", exact: true }).click();
+  await expect.poll(async () => (await liveClicks(page)).length, { timeout: 10_000 }).toBeGreaterThanOrEqual(2);
+  /* 3.2 秒へ（既定ズーム 70px/s）。拍の途中なので、次に鳴るのは 3.5 秒。 */
+  const r = await page.getByTestId("ruler").boundingBox();
+  if (!r) throw new Error("ruler not found");
+  await page.mouse.click(r.x + 224, r.y + r.height / 2);
+  await expect.poll(async () => (await plays(page)).length).toBe(2);
+  const before = (await liveClicks(page)).length;
+  await expect.poll(async () => (await liveClicks(page)).length, { timeout: 10_000 }).toBeGreaterThanOrEqual(before + 5);
+  await page.getByRole("button", { name: "一時停止", exact: true }).click();
+
+  const [a, b] = await plays(page);
+  expect(b.offset).toBeCloseTo(3.2, 1);
+  const clicks = await liveClicks(page);
+  expectAhead(clicks);
+  /* シークの前: 0 秒からの格子。シークの後に鳴る時刻のものは 1 つも残っていない
+     （鳴り出していた 1 つが、予約し直すまでの 60ms に掛かるのは構わない）。 */
+  const old = clicks.filter((c) => c.when < b.when - 1e-9);
+  for (const [i, c] of old.entries()) {
+    expect(a.offset + (c.when - a.when)).toBeCloseTo(i * 0.5, 6);
+    expect(c.hz).toBe(i % 4 === 0 ? HI : LO);
+  }
+  /* シークの後: 3.5 / 4 / 4.5 … と 1 つずつ。二重にも抜けにもならず、4 秒が小節の頭。 */
+  const moved = clicks.filter((c) => c.when >= b.when - 1e-9).map((c) => ({ pos: b.offset + (c.when - b.when), hz: c.hz }));
+  expect(moved.length).toBeGreaterThanOrEqual(5);
+  for (const [i, c] of moved.entries()) {
+    expect(c.pos).toBeCloseTo(3.5 + i * 0.5, 6);
+    expect(c.hz).toBe(Math.round(c.pos / 0.5) % 4 === 0 ? HI : LO);
+  }
+  expect(moved[1].hz).toBe(HI);
 });
 
 test("2 小節のループを 3 周しても、クリックは小節線からずれない", async ({ page }) => {
@@ -169,6 +226,7 @@ test("2 小節のループを 3 周しても、クリックは小節線からず
      1px ぶん違いうるので、折り返してからの周で比べる）。 */
   const full = passes.slice(1);
   expect(full).toHaveLength(3);
+  expectAhead(clicks);
   for (const pass of full) {
     /* 区間の端は 1px 単位なので、端ちょうどの拍は入っても入らなくてもよい。 */
     expect(pass.length).toBeGreaterThanOrEqual(7);
@@ -280,6 +338,7 @@ test("ON / OFF と音量はリロードしても、新規プロジェクトで�
 });
 
 test("K で切り替わる。文字を打つ欄と修飾キーつきでは切り替わらない", async ({ page }) => {
+  await ready(page);
   await expect(key(page)).toHaveAttribute("title", /\(K\)/);
   await page.keyboard.press("k");
   await expect(key(page)).toHaveAttribute("aria-pressed", "true");
@@ -305,9 +364,12 @@ test("K で切り替わる。文字を打つ欄と修飾キーつきでは切り
 test("音量のメニューはキーボードだけで開いて選べる", async ({ page }) => {
   await tapClicks(page);
   const list = page.getByTestId("metronome-menu");
+  await expect(key(page)).toHaveAttribute("aria-haspopup", "menu");
+  await expect(key(page)).toHaveAttribute("aria-expanded", "false");
   await key(page).focus();
   await page.keyboard.press("Shift+F10");
   await expect(list).toBeVisible();
+  await expect(key(page)).toHaveAttribute("aria-expanded", "true");
   /* いまの音量の項目にフォーカスが入る。 */
   await expect(list.getByRole("menuitemradio", { name: "音量 中" })).toBeFocused();
   await page.keyboard.press("ArrowUp");
@@ -339,7 +401,7 @@ test("音量のメニューはキーボードだけで開いて選べる", async
 
 test("トラックが 0 本でも、録音中はクリックが鳴る（最初の 1 本を録る）", async ({ page }) => {
   await tapClicks(page);
-  await page.keyboard.press("k");
+  await key(page).click();
   await expect(key(page)).toHaveAttribute("aria-pressed", "true");
   await expect(page.getByTestId("track-head")).toHaveCount(0);
 
@@ -356,6 +418,10 @@ test("トラックが 0 本でも、録音中はクリックが鳴る（最初�
     expect(c.when - clicks[0].when).toBeCloseTo(i * 0.5, 6);
     expect(c.hz).toBe(i % 4 === 0 ? HI : LO);
   }
+  /* 1 拍目は録り始めた瞬間なので、積む時点で少しだけ過去（すぐ鳴る）。それでも
+     落とさず、遅れは猶予（50ms）の内。2 拍目からは先読みで積めている。 */
+  expect(clicks[0].late).toBeLessThanOrEqual(0.05);
+  expectAhead(clicks.slice(1));
 
   /* 止めたら鳴りやみ、録ったものは 0 秒に置かれる。 */
   await expect(page.getByTestId("track-head")).toHaveCount(1, { timeout: 10_000 });
@@ -368,7 +434,7 @@ test("トラックが 0 本でも、録音中はクリックが鳴る（最初�
 test("録音中に再生が曲の終わりを越えても、同じ間隔のまま鳴り続ける", async ({ page }) => {
   await tapClicks(page);
   await load(page, [makeTone("short.wav", 440, 1.2)]);
-  await page.keyboard.press("k");
+  await key(page).click();
   await page.getByRole("button", { name: "マイクから録音", exact: true }).click();
   await expect(page.getByTestId("log")).toContainText("録音は続いています", { timeout: 10_000 });
   await expect.poll(async () => (await liveClicks(page)).length, { timeout: 10_000 }).toBeGreaterThanOrEqual(6);
@@ -382,4 +448,21 @@ test("録音中に再生が曲の終わりを越えても、同じ間隔のま�
     expect(p.offset + (c.when - p.when)).toBeCloseTo(i * 0.5, 6);
     expect(c.hz).toBe(i % 4 === 0 ? HI : LO);
   }
+});
+
+test("メトロノームが OFF でも、録音中に音量を選んだときは試しの音を鳴らさない", async ({ page }) => {
+  await tapClicks(page);
+  await page.getByRole("button", { name: "マイクから録音", exact: true }).click();
+  await expect(page.getByTestId("log")).toContainText("録音中");
+  await key(page).click({ button: "right" });
+  await page.getByTestId("metronome-menu").getByRole("menuitemradio", { name: "音量 大" }).click();
+  await page.waitForTimeout(300);
+  /* 鳴らすとテイクに回り込む。OFF なので拍も鳴っていない。 */
+  expect(await page.evaluate(() => (window as unknown as Tap).metroClicks.length)).toBe(0);
+  await page.getByRole("button", { name: "録音を停止", exact: true }).click();
+  await expect(page.getByTestId("track-head")).toHaveCount(1, { timeout: 10_000 });
+  /* 止まっていれば鳴る。 */
+  await key(page).click({ button: "right" });
+  await page.getByTestId("metronome-menu").getByRole("menuitemradio", { name: "音量 小" }).click();
+  await expect.poll(async () => (await liveClicks(page)).length).toBe(1);
 });

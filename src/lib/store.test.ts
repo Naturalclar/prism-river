@@ -138,6 +138,22 @@ describe("decodeMeta", () => {
     expect(decodeMeta(JSON.stringify({ ...meta, bpm: 92.5 }))?.bpm).toBe(92.5);
   });
 
+  /* 小節 / 時間の表示（#211）もバージョンを上げずに足したフィールド。 */
+  it("timeDisplay は往復し、無い保存（小節表示の導入前）は無いまま読める", () => {
+    expect(decodeMeta(encodeMeta({ ...meta, timeDisplay: "bars" }))?.timeDisplay).toBe("bars");
+    expect(decodeMeta(encodeMeta({ ...meta, timeDisplay: "time" }))?.timeDisplay).toBe("time");
+    const read = decodeMeta(JSON.stringify(meta));
+    expect(read).not.toBeNull();
+    expect(read && "timeDisplay" in read).toBe(false);
+  });
+
+  it("timeDisplay に知らない値が入っていても読める（捨てて既定の時間表示になる）", () => {
+    for (const bad of ["beats", null, 1, {}]) {
+      const read = decodeMeta(JSON.stringify({ ...meta, timeDisplay: bad }));
+      expect(read, String(bad)).toEqual(meta);
+    }
+  });
+
   it("bpm に数でない値が入っていたら null", () => {
     expect(decodeMeta(JSON.stringify({ ...meta, bpm: "96" }))).toBeNull();
     expect(decodeMeta(JSON.stringify({ ...meta, bpm: null }))).toBeNull();

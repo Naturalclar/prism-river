@@ -1,4 +1,4 @@
-import { CLICK_ACCENT_HZ, CLICK_HZ, clicksIn } from "../lib/metronome";
+import { CLICK_ACCENT_HZ, CLICK_HZ, clickCursor, planClicks, type ClickAnchor } from "../lib/metronome";
 
 /**
  * メトロノーム（#213）の発音と予約。「どの拍か」は `lib/metronome.ts`、
@@ -14,16 +14,8 @@ import { CLICK_ACCENT_HZ, CLICK_HZ, clicksIn } from "../lib/metronome";
  * - 音声ファイルは持たない。短く減衰する正弦波で、小節の頭だけ高くする。
  */
 
-/** タイムラインとオーディオ時計の対応。`at`（オーディオ時計）に `pos`（タイムライン）を通る。 */
-export type ClickClock = {
-  ctx: AudioContext;
-  at: number;
-  pos: number;
-  /** ここより先（タイムライン）は鳴らさない。ループの終わりや曲の終わり。 */
-  end: number;
-  bpm: number;
-  beatsPerBar: number;
-};
+/** 積む時計（`lib/metronome.ts` の `ClickAnchor`）と、それが乗っているコンテキスト。 */
+export type ClickClock = ClickAnchor & { ctx: AudioContext };
 
 /** 積み足しの間隔（ms）と、何秒先まで積むか。 */
 const TICK_MS = 25;
@@ -52,7 +44,10 @@ export class Metronome {
   constructor(
     private read: () => ClickClock | null,
     private vol: number,
-  ) {}
+  ) {
+    /* 裏へ回った瞬間に、長い先読みで積んでおく。タイマーが間引かれてからでは遅い。 */
+    if (typeof document !== "undefined") document.addEventListener("visibilitychange", this.sync);
+  }
 
   setVolume(v: number): void {
     this.vol = v;
@@ -77,8 +72,7 @@ export class Metronome {
     const p = this.last;
     if (!p || p.ctx !== c.ctx || p.at !== c.at || p.pos !== c.pos || p.bpm !== c.bpm || p.beatsPerBar !== c.beatsPerBar) {
       this.cancel(now);
-      /* 鳴り出す前（予約ぶんの間）は pos から。途中から ON にしたら、いまの位置から。 */
-      this.cursor = Math.max(c.pos, c.pos + (now - c.at));
+      this.cursor = clickCursor(c, now);
     } else if (c.end < p.end) {
       /* 終わりが手前に来た（ループを点けた・区間を引いた・曲が短くなった）。 */
       this.cancel(now, c.end);
@@ -88,13 +82,10 @@ export class Metronome {
     this.pending = this.pending.filter((x) => x.when + CLICK_LEN > now);
 
     const ahead = typeof document !== "undefined" && document.hidden ? AHEAD_HIDDEN : AHEAD;
-    const to = Math.min(c.end, c.pos + (now + ahead - c.at));
-    if (to > this.cursor) {
-      for (const k of clicksIn(c.bpm, this.cursor, to, c.beatsPerBar)) {
-        this.click(c.ctx, c.at + (k.at - c.pos), k.accent, k.at);
-      }
-      this.cursor = to;
-    }
+    /* どの拍をいつ鳴らすか（遅れすぎた拍を捨てるのも）は lib 側の純粋関数。 */
+    const plan = planClicks(c, this.cursor, now, ahead);
+    for (const k of plan.clicks) this.click(c.ctx, k.when, k.accent, k.pos);
+    this.cursor = plan.cursor;
     if (this.timer === null) this.timer = setInterval(this.sync, TICK_MS);
   };
 
@@ -119,8 +110,9 @@ export class Metronome {
     const env = ctx.createGain();
     osc.frequency.value = accent ? CLICK_ACCENT_HZ : CLICK_HZ;
     /* 録音だけの時計では、最初の拍（録り始めた瞬間）が積む時点でもう数 ms 過去に
-       なっている。過去の時刻の start はすぐ鳴るのでそのまま渡し、包絡だけ今に合わせる
-       （過去の時刻に置いたランプは途中から始まって、頭が欠ける）。 */
+       なっている（どこまでの遅れを鳴らすかは `planClicks`）。過去の時刻の start は
+       すぐ鳴るのでそのまま渡し、包絡だけ今に合わせる（過去の時刻に置いたランプは
+       途中から始まって、頭が欠ける）。 */
     const t = Math.max(when, ctx.currentTime);
     /* 立ち上がりを 1ms だけ寝かせる（0 から一気に上げるとプチッと鳴る）。 */
     env.gain.setValueAtTime(0, t);

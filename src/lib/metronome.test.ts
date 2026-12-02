@@ -2,11 +2,16 @@ import { describe, expect, it } from "vitest";
 import {
   BEATS_PER_BAR,
   beatSec,
+  clickCursor,
   clicksIn,
+  LATE_LIMIT,
   DEFAULT_METRONOME_VOL,
   METRONOME_LEVELS,
   metronomeLevelOf,
   normalizeMetronomeVol,
+  planClicks,
+  START_GRACE,
+  type ClickAnchor,
 } from "./metronome";
 
 const ats = (bpm: number, from: number, to: number, per?: number) => clicksIn(bpm, from, to, per).map((c) => c.at);
@@ -108,6 +113,85 @@ describe("clicksIn", () => {
   it("長い窓でも位置は掛け算で出すので、誤差が積もらない", () => {
     const c = clicksIn(93, 600, 601);
     for (const x of c) expect(x.at).toBe(x.beat * beatSec(93));
+  });
+});
+
+/* オーディオ時計の 10 秒にタイムラインの 0 秒を通る、120BPM の時計。 */
+function anchor(over: Partial<ClickAnchor> = {}): ClickAnchor {
+  return { at: 10, pos: 0, end: Number.POSITIVE_INFINITY, bpm: 120, beatsPerBar: 4, ...over };
+}
+
+describe("予約の計画", () => {
+  it("鳴り出す前（再生の予約ぶんの間）は起点から積む", () => {
+    const a = anchor({ pos: 3.2 });
+    expect(clickCursor(a, 9.94)).toBe(3.2);
+    const { clicks, cursor } = planClicks(a, 3.2, 9.94, 0.5);
+    /* 9.94 + 0.5 = 10.44 → タイムラインの 3.64 まで。入るのは 3.5 の拍だけ。 */
+    expect(clicks).toEqual([{ when: 10 + (3.5 - 3.2), pos: 3.5, accent: false }]);
+    expect(cursor).toBeCloseTo(3.64, 9);
+  });
+
+  it("起点が少し過去でも、始まった直後なら 1 拍目を落とさない（録音だけの時計）", () => {
+    /* 録り始めた時刻を読んでから予約を組むまでに、オーディオ時計が 12ms 進んだ。 */
+    const a = anchor();
+    const now = 10.012;
+    expect(clickCursor(a, now)).toBe(0);
+    const { clicks } = planClicks(a, clickCursor(a, now), now, 0.15);
+    expect(clicks).toEqual([{ when: 10, pos: 0, accent: true }]);
+    /* 猶予の内側なら鳴らす。 */
+    const edge = 10 + START_GRACE - 0.001;
+    expect(planClicks(a, clickCursor(a, edge), edge, 0.15).clicks.map((c) => c.pos)).toEqual([0]);
+  });
+
+  it("途中から始める（ON にした・時計が替わった）ときは、過ぎた拍を鳴らさず次の拍から", () => {
+    const a = anchor();
+    const now = 10.7;
+    expect(clickCursor(a, now)).toBeCloseTo(0.7, 9);
+    const { clicks } = planClicks(a, clickCursor(a, now), now, 0.5);
+    expect(clicks.map((c) => c.pos)).toEqual([1]);
+    expect(clicks[0].when).toBe(11);
+    /* 猶予を少しでも過ぎていたら、起点の拍は遅れて鳴らさない。 */
+    const justPast = 10 + START_GRACE + 0.001;
+    expect(planClicks(a, clickCursor(a, justPast), justPast, 0.15).clicks).toEqual([]);
+  });
+
+  it("タイマーが止まっていた間の拍は、後からまとめて鳴らさない", () => {
+    /* 1.0 秒ぶんまで積んだ所でメインスレッドが 1.3 秒詰まり、次に呼ばれたのが 2.3 秒ぶん。
+       1.0 / 1.5 / 2.0 の拍はもう過去（1.3 / 0.8 / 0.3 秒遅れ）なので捨て、2.5 から続ける。 */
+    const a = anchor();
+    const { clicks, cursor } = planClicks(a, 1, 12.3, 0.4);
+    expect(clicks).toEqual([{ when: 12.5, pos: 2.5, accent: false }]);
+    expect(cursor).toBeCloseTo(2.7, 9);
+    /* 続きは普通に積める（捨てた拍を後から拾い直さない）。 */
+    expect(planClicks(a, cursor, 12.35, 0.8).clicks.map((c) => c.pos)).toEqual([3]);
+  });
+
+  it("わずかな遅れ（タイマーの揺れ）は鳴らし、それを超えたら捨てる", () => {
+    const a = anchor();
+    const within = 11 + LATE_LIMIT - 0.001;
+    expect(planClicks(a, 1, within, 0.1).clicks.map((c) => c.pos)).toEqual([1]);
+    const beyond = 11 + LATE_LIMIT + 0.001;
+    expect(planClicks(a, 1, beyond, 0.1).clicks).toEqual([]);
+  });
+
+  it("end より先は積まず、cursor も end で止まる", () => {
+    const a = anchor({ end: 2 });
+    const { clicks, cursor } = planClicks(a, 1.2, 11.2, 5);
+    expect(clicks.map((c) => c.pos)).toEqual([1.5]);
+    expect(cursor).toBe(2);
+    expect(planClicks(a, 2, 13, 5)).toEqual({ clicks: [], cursor: 2 });
+  });
+
+  it("先読みを刻んで呼び続けても、1 回で積んだのと同じ拍になる", () => {
+    const a = anchor({ bpm: 177.77, beatsPerBar: 3 });
+    const got: number[] = [];
+    let cursor = clickCursor(a, 9.95);
+    for (let now = 9.95; now < 30; now += 0.025) {
+      const p = planClicks(a, cursor, now, 0.15);
+      got.push(...p.clicks.map((c) => c.pos));
+      cursor = p.cursor;
+    }
+    expect(got).toEqual(clicksIn(177.77, 0, cursor, 3).map((c) => c.at));
   });
 });
 

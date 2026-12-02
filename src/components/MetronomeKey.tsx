@@ -117,6 +117,9 @@ export function MetronomeKey({ on, vol }: { on: boolean; vol: number }) {
         title="メトロノーム (K)。再生中と録音中に拍を鳴らす。音量は右クリック / 長押し / Shift+F10"
         aria-label="メトロノーム"
         aria-pressed={on}
+        /* 押すと ON / OFF だが、音量のメニューも持っていることを伝える。 */
+        aria-haspopup="menu"
+        aria-expanded={open}
         data-testid="metronome"
         onClick={() => {
           if (held.current) {

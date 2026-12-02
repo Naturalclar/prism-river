@@ -11,6 +11,7 @@
  * `ProjectMeta` + `Blob[]` だけで、ストレージの都合はこのモジュールに閉じる。
  */
 
+import { isTimeDisplay, type TimeDisplay } from "./bars";
 import { normalizeBpm } from "./grid";
 import { DEFAULT_METRONOME_VOL, normalizeMetronomeVol } from "./metronome";
 
@@ -182,6 +183,8 @@ export type ProjectMeta = {
   loop?: { start: number; end: number } | null;
   /** プロジェクトのテンポ（#210）。無印（テンポ導入前の保存）は 120。 */
   bpm?: number;
+  /** ルーラーと時計の表示（#211）。無印（小節表示の導入前の保存）は時間表示。 */
+  timeDisplay?: TimeDisplay;
   tracks: TrackMeta[];
 };
 
@@ -328,6 +331,10 @@ export function decodeMeta(json: string | null): ProjectMeta | null {
     ...(isLoop(m.loop) ? { loop: m.loop } : {}),
     /* 範囲外の値は読むときに 40〜240 へ丸める。無い保存は 120。 */
     bpm: normalizeBpm(m.bpm),
+    /* 小節表示の導入前の保存には無い（#211）。知らない値も捨てて既定（時間表示）で読む:
+       見え方だけの設定なので、あとの版が増やした値のせいで古い版がプロジェクトごと
+       読めなくなるのは釣り合わない。 */
+    ...(isTimeDisplay(m.timeDisplay) ? { timeDisplay: m.timeDisplay } : {}),
     /* JSON.parse 直後の自前オブジェクトなので、fx の補完はその場に書いてよい。 */
     tracks: m.tracks.map((t) => Object.assign(t, { fx: isFxMeta(t.fx) ? t.fx : defaultFxMeta() })),
   };
