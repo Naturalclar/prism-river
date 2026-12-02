@@ -93,6 +93,8 @@ import {
 } from "../lib/stretch";
 import {
   BUS_IDS,
+  BUS_NAME_MAX,
+  busNameIsCut,
   defaultBusNames,
   gridSnapOn,
   setGridSnapOn,
@@ -3173,7 +3175,9 @@ export class Engine {
     this.notifyProjectChanged();
     /* 画面の更新は say() の中の emit() に任せている（notifyProjectChanged は emit しない）。
        ログを出さない形に変えるなら、ここで emit() を呼ぶこと。 */
-    this.say(`バス名を「${before}」から「${after}」に変えました`);
+    /* 入力欄は打っている間は切らないので、上限で切ったときはここで伝える（#285。トラック名と同じ）。 */
+    const cut = busNameIsCut(name) ? `（${BUS_NAME_MAX} 文字を超えた分は切りました）` : "";
+    this.say(`バス名を「${before}」から「${after}」に変えました${cut}`);
   }
 
   /**

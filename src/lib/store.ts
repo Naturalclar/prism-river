@@ -83,7 +83,7 @@ export const graphemes: ((s: string) => string[]) | null =
       })()
     : null;
 
-/** 上限の文字数で切る（それ以外は変えない）。入力欄では打つたびにこれを通す。 */
+/** 上限の文字数で切る（それ以外は変えない）。入力欄では打つ間は通さず、確定のとき（normalizeBusName）に通す（#285）。 */
 export function limitBusName(raw: string): string {
   const parts = graphemes ? graphemes(raw) : Array.from(raw);
   return parts.length <= BUS_NAME_MAX ? raw : parts.slice(0, BUS_NAME_MAX).join("");
@@ -99,6 +99,12 @@ export function limitBusName(raw: string): string {
 export function normalizeBusName(raw: string, bus: BusId): string {
   const s = limitBusName(raw.replace(/\s+/g, " ").trim()).trim();
   return s.replace(/[\s\p{Cf}]/gu, "") === "" ? defaultBusNames()[bus] : s;
+}
+
+/** `normalizeBusName` が上限で後ろを切るか（空白を整えたあとの長さで見る）。切ったことを伝えるのに使う（#285）。 */
+export function busNameIsCut(raw: string): boolean {
+  const s = raw.replace(/\s+/g, " ").trim();
+  return limitBusName(s) !== s;
 }
 
 /**
