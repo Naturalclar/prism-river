@@ -37,6 +37,8 @@ import {
   type RecTake,
 } from "../lib/rectake";
 import { DEFAULT_BPM, normalizeBpm } from "../lib/grid";
+import { BEATS_PER_BAR, normalizeMetronomeVol } from "../lib/metronome";
+import { Metronome, type ClickClock } from "./metronome";
 import { clampLoop, loopEnd, loopStart, makeLoop, type LoopRange } from "../lib/loop";
 import { SNAP_PX, snapEdge, snapOffset } from "../lib/snap";
 import { isProjectFileName, packProject, PROJECT_FILE_NAME, unpackProject } from "../lib/projectfile";
@@ -50,7 +52,11 @@ import {
 import {
   BUS_IDS,
   defaultBusNames,
+  metronomeOn,
+  metronomeVol,
   normalizeBusName,
+  setMetronomeOn,
+  setMetronomeVol,
   takeBlobRanges,
   type BusId,
   type BusNames,
@@ -288,6 +294,12 @@ export class Engine {
   private masterVol = DEFAULT_MASTER_VOL;
   /** プロジェクトのテンポ（BPM・#210）。曲全体で 1 つ。拍子は 4/4 固定（変更は #219）。 */
   private bpm = DEFAULT_BPM;
+  /* メトロノーム（#213）。ON / OFF と音量は端末の設定で、プロジェクトには載せない
+     （`lib/store.ts` の metronomeOn のコメント）。新規プロジェクトでも戻さない。 */
+  private metroOn = metronomeOn();
+  private metroVol = metronomeVol();
+  private metro = new Metronome(() => this.clickClock(), this.metroVol);
+  private metroQueued = false;
   private lastRender: AudioBuffer | null = null;
   private mixRevision = 0;
   private listeningPlan: string | null = null;
@@ -376,6 +388,7 @@ export class Engine {
   }
 
   private emit(): void {
+    this.syncMetronome();
     this.snap = this.build();
     for (const fn of this.listeners) fn();
     /* 時計の全長やプレイヘッドは DOM 直書きなので、構造が変わったらここでも一度描き直す。 */
@@ -422,6 +435,8 @@ export class Engine {
       loop: this.loop ? { ...this.loop } : null,
       duration: this.total(),
       bpm: this.bpm,
+      metronome: this.metroOn,
+      metronomeVol: this.metroVol,
       masterVol: this.masterVol,
       busVol: { ...this.busVol },
       busNames: { ...this.busNames },
@@ -2444,6 +2459,85 @@ export class Engine {
     this.bpm = next;
     this.emit();
     this.notifyProjectChanged();
+  }
+
+  /* ── メトロノーム（#213） ──────────────────────────────────────────── */
+
+  /**
+   * ON なら再生中も録音中もクリックを鳴らす（カウントインは無い）。音には混ぜない
+   * ——出力へ直に繋ぐので、書き出しにもメーターにも乗らない（`audio/metronome.ts`）。
+   * ミックスも保存対象も変わらないので `emit()` だけ。ログにも書かない（ループと同じ。
+   * `say()` は直前の削除の取り消しを終えてしまう）。
+   */
+  toggleMetronome(): void {
+    this.metroOn = !this.metroOn;
+    setMetronomeOn(this.metroOn);
+    this.emit();
+  }
+
+  /** メトロノームだけの音量（0〜1）。選んだ大きさが分かるよう、その場で 1 つ鳴らす。 */
+  setMetronomeVol(v: number): void {
+    if (!Number.isFinite(v)) return;
+    this.metroVol = normalizeMetronomeVol(v);
+    setMetronomeVol(this.metroVol);
+    this.metro.setVolume(this.metroVol);
+    /* 鳴っている最中は次の拍で分かるので、止まっているときだけ。 */
+    if (!this.clickClock()) {
+      const ctx = this.audio();
+      if (ctx.state === "suspended") void ctx.resume();
+      this.metro.preview(ctx);
+    }
+    this.emit();
+  }
+
+  /**
+   * クリックを積む時計: オーディオ時計の `at` にタイムラインの `pos` を通る。
+   * 鳴らさないとき（OFF・再生も録音もしていない）は null。
+   *
+   * - 再生中は、聴いている音と同じ時計（`play()` が予約した `startedAt` と `seekAt`）。
+   *   ループの折り返しやシークは `halt` → `play` で予約し直すので、この2つが変わり、
+   *   それを見てクリックも積み直される。
+   * - 再生していない録音（トラックが 0 本・再生位置が末尾・曲の終わりを越えた）は、
+   *   `play()` が何も始めないので再生の時計が無い（`now()` は進まない）。このときは
+   *   録音の時計を使う: 仮クリップを置く位置 `take.at` と、そこに着く時刻 `recT0`。
+   *   録ったテイクはこの位置に置かれるので、クリックは小節線の上に録れる。
+   */
+  private clickClock(): ClickClock | null {
+    const ctx = this.ctx;
+    if (!this.metroOn || !ctx) return null;
+    /* 止める操作をしてから停止イベントが届くまでの間（`rec` はまだ残っている）は、
+       もう録っていないものとして扱う。ここで積むと、止めた直後に 1 つ鳴る。 */
+    const recording = this.rec !== null && this.take !== null && this.rec.recorder.state === "recording";
+    const base = { ctx, bpm: this.bpm, beatsPerBar: BEATS_PER_BAR };
+    if (this.playing) {
+      const dur = this.total();
+      /* 録音は曲の終わりを越えても同じ時計で続く（#147）ので、そこで切らない。
+         ループ中は区間の終わりまで——その先は次の周の頭として積み直す。 */
+      const end = this.looping ? loopEnd(this.loop, dur) : recording ? Number.POSITIVE_INFINITY : dur;
+      return { ...base, at: this.startedAt, pos: this.seekAt, end };
+    }
+    if (recording && this.take) {
+      return { ...base, at: this.recT0, pos: this.take.at, end: Number.POSITIVE_INFINITY };
+    }
+    return null;
+  }
+
+  /**
+   * 状態が変わったら、メトロノームの予約を合わせ直す。`emit()` から呼ぶので、
+   * 再生・停止・シーク・ループ・テンポ・録音の開始と終了のどれも通る（経路ごとに
+   * 呼び忘れると、止めたのに鳴り続ける類になる）。
+   *
+   * その場で合わせず、いまの同期処理が終わってから 1 回だけにする: シークや
+   * ループの折り返しは `halt()` → `play()` と続けて `emit()` し、間の「止まっている」
+   * 一瞬を見て積むと、録音中はそこで録音の時計のクリックが 1 つ紛れ込む。
+   */
+  private syncMetronome(): void {
+    if (this.metroQueued) return;
+    this.metroQueued = true;
+    queueMicrotask(() => {
+      this.metroQueued = false;
+      this.metro.sync();
+    });
   }
 
   setPxPerSec(v: number): void {

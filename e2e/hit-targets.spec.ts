@@ -146,6 +146,14 @@ for (const width of [1440, 390]) {
     expectAtLeast(await measureHits(page.getByTestId("loop-clear")), 24);
     /* Deck のテンポ（#210）。LCD の高さは変えず、欄だけ上下にはみ出させて 24px を取っている。 */
     expectAtLeast(await measureHits(page.getByTestId("bpm")), 24);
+    /* メトロノームのボタンと、右クリックで開く音量の 3 項目（#213）。 */
+    expectAtLeast(await measureHits(page.getByTestId("metronome")), 24);
+    await page.getByTestId("metronome").click({ button: "right" });
+    const metroItems = await measureHits(page.getByTestId("metronome-menu").getByRole("menuitemradio"));
+    expect(metroItems).toHaveLength(3);
+    expectAtLeast(metroItems, 24);
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("metronome-menu")).toHaveCount(0);
     /* ヘッダ: 削除 ✕ / S / M / FX / 移調 / D / R、バス、VOL / PAN のスライダー。
        狭い画面では下のヘッダが画面外なので、1 本ずつ縦に送ってから測る。 */
     const buttons: Hit[] = [];

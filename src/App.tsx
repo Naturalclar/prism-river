@@ -45,11 +45,15 @@ function ownsKeys(target: EventTarget | null): boolean {
   return false;
 }
 
-/* Z キーか（#159）。文字で見るので QWERTZ 配列（Z と Y の位置が逆）でも Z で効く。
+/* 文字キーか。文字で見るので QWERTZ 配列（Z と Y の位置が逆）でも Z は Z で効く（#159）。
    ラテン文字が取れない配列（キリル文字など）や IME 中は、物理キーの位置で見る。 */
+function isLetter(e: KeyboardEvent, letter: string): boolean {
+  if (/^[a-z]$/i.test(e.key)) return e.key.toLowerCase() === letter;
+  return e.code === `Key${letter.toUpperCase()}`;
+}
+
 function isZ(e: KeyboardEvent): boolean {
-  if (/^[a-z]$/i.test(e.key)) return e.key.toLowerCase() === "z";
-  return e.code === "KeyZ";
+  return isLetter(e, "z");
 }
 
 export default function App() {
@@ -268,6 +272,13 @@ export default function App() {
       if ((e.key === "," || e.key === ".") && !e.ctrlKey && !e.metaKey && !e.altKey) {
         e.preventDefault();
         engine.stepTakeOfSelected(e.key === "," ? -1 : 1);
+        return;
+      }
+      /* K でメトロノームの ON / OFF（#213、Logic Pro と同じキー）。修飾キーつきは
+         横取りしない（Ctrl+K / Cmd+K はブラウザのもの）。押しっぱなしでは切り替えない。 */
+      if (isLetter(e, "k") && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey) {
+        e.preventDefault();
+        if (!e.repeat) engine.toggleMetronome();
         return;
       }
       if (e.code !== "Space") return;

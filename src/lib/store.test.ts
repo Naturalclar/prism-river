@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { DEFAULT_METRONOME_VOL } from "./metronome";
 import {
   BUS_NAME_MAX,
   blobSrcNames,
@@ -7,9 +8,13 @@ import {
   defaultFxMeta,
   encodeMeta,
   limitBusName,
+  metronomeOn,
+  metronomeVol,
   normalizeBusName,
   PROJECT_VERSION,
   sameBlobs,
+  setMetronomeOn,
+  setMetronomeVol,
   takeBlobRanges,
   type ProjectMeta,
   type TakeMeta,
@@ -312,5 +317,58 @@ describe("normalizeBusName", () => {
     expect(normalizeBusName(emoji, "keys")).toBe("🥁".repeat(BUS_NAME_MAX));
     /* 切った末尾が空白なら落とす。 */
     expect(normalizeBusName(`${"a".repeat(BUS_NAME_MAX - 1)} b`, "keys")).toBe("a".repeat(BUS_NAME_MAX - 1));
+  });
+});
+
+/* node には localStorage が無いので、Map で代わりを立てる。 */
+function fakeStorage() {
+  const m = new Map<string, string>();
+  return {
+    getItem: (k: string) => m.get(k) ?? null,
+    setItem: (k: string, v: string) => void m.set(k, v),
+  };
+}
+
+describe("メトロノームの設定（#213）", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("既定は OFF・音量は既定値。書いた値を読み戻せる", () => {
+    vi.stubGlobal("localStorage", fakeStorage());
+    expect(metronomeOn()).toBe(false);
+    expect(metronomeVol()).toBe(DEFAULT_METRONOME_VOL);
+    setMetronomeOn(true);
+    setMetronomeVol(0.2);
+    expect(metronomeOn()).toBe(true);
+    expect(metronomeVol()).toBe(0.2);
+    setMetronomeOn(false);
+    expect(metronomeOn()).toBe(false);
+  });
+
+  it("壊れた値は既定に倒し、範囲外は丸める", () => {
+    const s = fakeStorage();
+    vi.stubGlobal("localStorage", s);
+    s.setItem("prism-river.metronome-vol", "abc");
+    expect(metronomeVol()).toBe(DEFAULT_METRONOME_VOL);
+    s.setItem("prism-river.metronome-vol", "");
+    expect(metronomeVol()).toBe(DEFAULT_METRONOME_VOL);
+    s.setItem("prism-river.metronome-vol", "7");
+    expect(metronomeVol()).toBe(1);
+    s.setItem("prism-river.metronome", "yes");
+    expect(metronomeOn()).toBe(false);
+  });
+
+  it("localStorage が使えなくても落ちない", () => {
+    vi.stubGlobal("localStorage", {
+      getItem: () => {
+        throw new Error("denied");
+      },
+      setItem: () => {
+        throw new Error("denied");
+      },
+    });
+    expect(metronomeOn()).toBe(false);
+    expect(metronomeVol()).toBe(DEFAULT_METRONOME_VOL);
+    expect(() => setMetronomeOn(true)).not.toThrow();
+    expect(() => setMetronomeVol(0.5)).not.toThrow();
   });
 });

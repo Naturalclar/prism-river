@@ -193,6 +193,10 @@ export type Snapshot = {
   duration: number;
   /** プロジェクトのテンポ（BPM・#210）。正本は Engine で、ここは表示用の写し。 */
   bpm: number;
+  /** メトロノーム（#213）が ON か。端末の設定で、プロジェクトには載らない。 */
+  metronome: boolean;
+  /** メトロノームだけの音量（0〜1）。 */
+  metronomeVol: number;
   masterVol: number;
   busVol: BusVols;
   /** バスの表示名（#209）。画面のバス名はすべてここから引く。 */
