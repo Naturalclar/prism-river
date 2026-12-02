@@ -1,4 +1,5 @@
 import { clamp } from "./time";
+import { localSec, localStep, type LocalTempo } from "./tempomap";
 
 /** クリップの最短の実効長（秒）。これ以上は詰められない。 */
 export const MIN_CLIP = 0.05;
@@ -60,5 +61,35 @@ export function keepTrimOnResize(t: TrimFade, fromDuration: number, toDuration: 
   const eff = trimEnd - trimStart;
   const fadeIn = clamp(t.fadeIn * k, 0, eff);
   const fadeOut = clamp(t.fadeOut * k, 0, Math.max(0, eff - fadeIn));
+  return { trimStart, trimEnd, fadeIn, fadeOut };
+}
+
+/**
+ * テンポトラック（#216）で、ドラム / 打ち込みを別の時計（`from` → `to`）で作り直したときの
+ * トリムとフェードの持ち越し。打点・ノートはステップ（拍）で置いてあるので、切ってあった
+ * 場所も「パターンの頭から何ステップ目か」で保ち、新しい時計の秒へ読み替える。テンポの
+ * 変わり目をまたぐパターンでは、尺の比を一律に掛けると変わり目の前後で切る場所がずれる。
+ *
+ * `ratio` は今のバッファの秒 ÷ パターンの秒（ストレッチの伸び。等倍なら 1）。右端まで
+ * 使っていてフェードアウトも無いクリップは、新しい右端まで（`keepTrimOnResize` と同じ）。
+ * 拍子の変更で格子の長さも変わっていれば `fromDuration` と `toDuration` が違うだけで、
+ * 同じ式で済む（伸びたのは尻の無音で、中のステップの位置は変わらない）。
+ */
+export function retimeTrim(
+  t: TrimFade,
+  from: LocalTempo,
+  to: LocalTempo,
+  ratio: number,
+  fromDuration: number,
+  toDuration: number,
+): TrimFade {
+  const k = Number.isFinite(ratio) && ratio > 0 ? ratio : 1;
+  const at = (sec: number) => localSec(to, localStep(from, sec / k)) * k;
+  const trimStart = clamp(at(t.trimStart), 0, toDuration);
+  const full = t.trimEnd >= fromDuration - FULL_EPS && t.fadeOut <= 0;
+  const trimEnd = full ? toDuration : clamp(at(t.trimEnd), trimStart, toDuration);
+  const eff = trimEnd - trimStart;
+  const fadeIn = t.fadeIn > 0 ? clamp(at(t.trimStart + t.fadeIn) - trimStart, 0, eff) : 0;
+  const fadeOut = t.fadeOut > 0 ? clamp(trimEnd - at(t.trimEnd - t.fadeOut), 0, Math.max(0, eff - fadeIn)) : 0;
   return { trimStart, trimEnd, fadeIn, fadeOut };
 }

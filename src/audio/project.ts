@@ -2,7 +2,8 @@ import type { TimeDisplay } from "../lib/bars";
 import { patternSteps, reshapedSteps } from "../lib/drums";
 import { stepsPerBarOf, type TimeSig } from "../lib/grid";
 import { reshapedRollSteps, rollSteps } from "../lib/pianoroll";
-import { keepTrimOnResize, type TrimFade } from "../lib/trim";
+import { keepTrimOnResize, retimeTrim, type TrimFade } from "../lib/trim";
+import { constantBpm, isSingle, localSec, sameLocalTempo, type LocalTempo, type TempoMap } from "../lib/tempomap";
 import { cloneFxChain } from "../lib/fx";
 import type { LoopRange } from "../lib/loop";
 import { rescaleSeconds } from "../lib/stretch";
@@ -41,24 +42,40 @@ function takeMetaOf(k: Take): TakeMeta {
  * - テンポだけが変わる: 尺は BPM に反比例。作り直しが掛けるのと同じ比率を掛ける
  * - 拍子で格子の長さも変わる: 載せるときと同じ `keepTrimOnResize`（秒のまま保ち、右端まで
  *   使っていたクリップは新しい右端まで）
+ * - テンポトラック（#216）で変わり目をまたぐ: 切ってある場所をステップで保つ（`retimeTrim`）
  * 待っている編集（格子を押した・小節数を変えた）までは先読みしない。作り直しを
  * 待っていないトラックと、読み込んだ音声・録音は今の値のまま。
+ *
+ * `need` は今の位置とテンポで作り直すときの時計（Engine の `neededTempo`）。数は 1 つの
+ * テンポ。ドラム / 打ち込み以外は null でよい。
  */
-export function settledTrim(t: Track, bpm: number, timeSig: TimeSig): TrimFade {
+export function settledTrim(t: Track, need: number | LocalTempo | null, timeSig: TimeSig): TrimFade {
   const now = { trimStart: t.trimStart, trimEnd: t.trimEnd, fadeIn: t.fadeIn, fadeOut: t.fadeOut };
-  if (t.patternBpm === null) return now;
+  const rendered = t.patternTempo;
+  if (rendered === null || need === null) return now;
   const per = stepsPerBarOf(timeSig);
   const from = t.drums ? patternSteps(t.drums) : t.roll ? rollSteps(t.roll) : 0;
   const to = t.drums ? reshapedSteps(t.drums, per) : t.roll ? reshapedRollSteps(t.roll, per) : 0;
-  const scale = t.patternBpm / bpm;
-  if (from === to || from === 0) {
-    if (t.patternBpm === bpm) return now;
-    const sec = (v: number) => rescaleSeconds(v, bpm, t.patternBpm ?? bpm);
-    return { trimStart: sec(now.trimStart), trimEnd: sec(now.trimEnd), fadeIn: sec(now.fadeIn), fadeOut: sec(now.fadeOut) };
+  const was = constantBpm(rendered);
+  const bpm = typeof need === "number" ? need : constantBpm(need);
+  if (was !== null && bpm !== null) {
+    const scale = was / bpm;
+    if (from === to || from === 0) {
+      if (was === bpm) return now;
+      const sec = (v: number) => rescaleSeconds(v, bpm, was);
+      return { trimStart: sec(now.trimStart), trimEnd: sec(now.trimEnd), fadeIn: sec(now.fadeIn), fadeOut: sec(now.fadeOut) };
+    }
+    /* 今のバッファの長さ（ストレッチ込み）に、テンポの比とステップ数の比を掛けたものが載る。 */
+    const duration = t.buf.duration;
+    return keepTrimOnResize(now, duration, (duration * scale * to) / from, scale);
   }
-  /* 今のバッファの長さ（ストレッチ込み）に、テンポの比とステップ数の比を掛けたものが載る。 */
-  const duration = t.buf.duration;
-  return keepTrimOnResize(now, duration, (duration * scale * to) / from, scale);
+  /* テンポの変わり目をまたぐ（またいでいた）パターン（#216）。切ってある場所をステップで
+     保って新しい時計の秒へ読み替える（`retimeTrim`）。 */
+  const next: LocalTempo = typeof need === "number" ? [{ step: 0, bpm: need }] : need;
+  if (from === to && sameLocalTempo(rendered, next)) return now;
+  if (from === 0) return now;
+  const ratio = t.buf.duration / localSec(rendered, from);
+  return retimeTrim(now, rendered, next, ratio, t.buf.duration, localSec(next, to) * ratio);
 }
 
 /**
@@ -80,15 +97,17 @@ export function projectMetaOf(
   busVol: BusVols,
   busNames: BusNames,
   loop: LoopRange | null,
-  bpm: number,
+  tempo: TempoMap,
   timeDisplay: TimeDisplay,
   timeSig: TimeSig,
+  /** そのトラックを今作り直すときの時計（`settledTrim` の `need`）。 */
+  need: (t: Track) => LocalTempo | null,
 ): ProjectMeta {
   /* テンポや拍子を変えた直後、ドラム / 打ち込みの作り直しが終わるまでは、トラックの
      トリムとフェードが前の値のまま残っている（#214 / #219）。そのまま書くと「新しい
      テンポ・拍子＋古い秒数」という食い違った保存になり、読み戻すとクリップが途中で
      切れる。載った後の値（`settledTrim`）を書いて、いつ書いても辻褄の合う保存にする。 */
-  const settled = new Map(tracks.map((t) => [t, settledTrim(t, bpm, timeSig)]));
+  const settled = new Map(tracks.map((t) => [t, settledTrim(t, need(t), timeSig)]));
   const sec = (t: Track, key: keyof TrimFade) => settled.get(t)?.[key] ?? t[key];
   return {
     version: PROJECT_VERSION,
@@ -98,7 +117,10 @@ export function projectMetaOf(
     busVol: { ...busVol },
     busNames: { ...busNames },
     loop: loop ? { ...loop } : null,
-    bpm,
+    /* 先頭の点のテンポ。点が 1 つなら今までと同じ保存で、`tempoMap` は書かない（#216）。
+       点が 2 つ以上の保存を古いビルドで開くと、`bpm`（先頭のテンポ）だけの曲として読まれる。 */
+    bpm: tempo[0].bpm,
+    ...(isSingle(tempo) ? {} : { tempoMap: tempo.map((p) => ({ beat: p.beat, bpm: p.bpm })) }),
     timeDisplay,
     timeSig: { ...timeSig },
     tracks: tracks.map((t) => ({

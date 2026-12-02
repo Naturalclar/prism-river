@@ -158,10 +158,16 @@ export function makeMidi(
   name: string,
   notes: { atBeat: number; beats: number; midi: number; channel?: number }[],
   format = 0,
+  /** テンポの変化（#216）。省くとテンポのイベントを書かない（SMF の既定 120BPM）。 */
+  tempos: { atBeat: number; bpm: number }[] = [],
 ): string {
   const TPQN = 480;
   /* 絶対 tick のイベント列に開いてから、デルタに直す。 */
   const events: { tick: number; bytes: number[] }[] = [];
+  for (const t of tempos) {
+    const us = Math.round(60_000_000 / t.bpm);
+    events.push({ tick: Math.round(t.atBeat * TPQN), bytes: [0xff, 0x51, 0x03, (us >> 16) & 0xff, (us >> 8) & 0xff, us & 0xff] });
+  }
   for (const n of notes) {
     const ch = n.channel ?? 0;
     events.push({ tick: Math.round(n.atBeat * TPQN), bytes: [0x90 | ch, n.midi, 100] });

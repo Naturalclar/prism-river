@@ -7,9 +7,11 @@ import {
   isBeatStart,
   meterOf,
   pickBarRulerStep,
-  sixteenthSec,
+  secOfStep,
+  stepOfSec,
   type TimeDisplay,
 } from "../lib/bars";
+import { tempoKey, type TempoMap } from "../lib/tempomap";
 import type { TimeSig } from "../lib/grid";
 import { clamp, pickRulerStep, rulerLabel, rulerSubdivisions } from "../lib/time";
 import { Tiles } from "./Tiles";
@@ -22,15 +24,18 @@ export function Ruler({
   width,
   pxPerSec,
   loop,
-  bpm,
+  tempo,
   sig,
   display,
 }: {
   width: number;
   pxPerSec: number;
   loop: LoopRange | null;
-  /** プロジェクトのテンポ。小節表示の目盛りの間隔を決める（#211）。 */
-  bpm: number;
+  /**
+   * プロジェクトのテンポ（テンポトラック・#216）。小節表示の目盛りの間隔を決める（#211）。
+   * テンポが途中で変わる曲では、小節線は区間ごとの間隔で並ぶ。
+   */
+  tempo: TempoMap;
   /** プロジェクトの拍子。小節線と拍の線の位置を決める（#219）。 */
   sig: TimeSig;
   /** 目盛りを小節・拍で描くか、分・秒で描くか。時計と共通の設定。 */
@@ -97,12 +102,13 @@ export function Ruler({
    * 長く描く（16 分おきにラベルが付くズームでも、どこが拍かが線の長さで分かる）。
    * 補助線は短く薄く描く。
    * 位置は「ステップ番号 × 1 ステップの秒」で毎回出す（足し込むと長尺で誤差が積もる）。
+   * テンポトラック（#216）があれば区間ごとの秒（`secOfStep`）。刻みはいちばん速い区間で
+   * 決めたものを曲全体で使う（`pickBarRulerStep`）。
    */
   const paintBars = (g: CanvasRenderingContext2D, x0: number, tw: number, faint: string, line: string) => {
-    const meter = meterOf(bpm, sig);
+    const meter = meterOf(tempo, sig);
     const { major, minor } = pickBarRulerStep(pxPerSec, meter);
-    const px = sixteenthSec(meter) * pxPerSec;
-    const xAt = (step: number) => Math.round(step * px) + 0.5;
+    const xAt = (step: number) => Math.round(secOfStep(meter, step) * pxPerSec) + 0.5;
     const stroke = (x: number, top: number, alpha: number) => {
       g.strokeStyle = line;
       g.globalAlpha = alpha;
@@ -113,8 +119,8 @@ export function Ruler({
       g.globalAlpha = 1;
     };
     /* タイル左端にかかる前のラベルも描けるよう 80px ぶん戻って始める（時間表示と同じ）。 */
-    const i0 = Math.max(0, Math.floor((x0 - 80) / (major * px)));
-    for (let i = i0; i * major * px <= x0 + tw; i++) {
+    const i0 = Math.max(0, Math.floor(stepOfSec(meter, (x0 - 80) / pxPerSec) / major));
+    for (let i = i0; secOfStep(meter, i * major) * pxPerSec <= x0 + tw; i++) {
       const step = i * major;
       const x = xAt(step);
       stroke(x, isBarStart(step, meter) ? 4 : isBeatStart(step, meter) ? 18 : 22, 1);
@@ -197,7 +203,7 @@ export function Ruler({
         restore();
       }}
     >
-      <Tiles width={width} height={H} paint={paint} deps={[width, pxPerSec, themeGen, bpm, sig.num, sig.den, display]} />
+      <Tiles width={width} height={H} paint={paint} deps={[width, pxPerSec, themeGen, tempoKey(tempo), sig.num, sig.den, display]} />
 
       {/* 帯はドラッグ中も出るので、区間が無いときは display:none で置いておく。 */}
       <div

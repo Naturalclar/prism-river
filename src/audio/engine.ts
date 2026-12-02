@@ -9,6 +9,7 @@ import {
   decodeDrumPattern,
   encodeDrumPattern,
   patternSteps,
+  reshapedSteps,
   reshapeCuts,
   reshapeDrums,
   setPatternBars,
@@ -27,6 +28,7 @@ import {
   encodeRoll,
   reshapeRoll,
   rollSteps,
+  reshapedRollSteps,
   setRollBars,
   toMidiSong,
   toggleRollNote,
@@ -49,8 +51,29 @@ import {
   type RecTake,
 } from "../lib/rectake";
 import { DEFAULT_TIME_DISPLAY, isTimeDisplay, meterOf, sixteenthSec, snapGridSteps, type Meter, type TimeDisplay } from "../lib/bars";
-import { DEFAULT_BPM, DEFAULT_TIME_SIG, PATTERN_STEPS_MAX, isTimeSig, normalizeBpm, normalizeTimeSig, sameTimeSig, stepsDuration, stepsPerBarOf, type TimeSig } from "../lib/grid";
+import { BPM_MAX, BPM_MIN, DEFAULT_BPM, DEFAULT_TIME_SIG, PATTERN_STEPS_MAX, isTimeSig, normalizeBpm, normalizeTimeSig, sameTimeSig, stepsPerBarOf, type TimeSig } from "../lib/grid";
 import { beatMover, type BeatMemo } from "../lib/beatpos";
+import {
+  beatAtSec,
+  bpmAtSec,
+  isSingle,
+  localSec,
+  localTempo,
+  localTempoLabel,
+  normalizeTempoMap,
+  patternAnchor,
+  sameLocalTempo,
+  sameTempoMap,
+  segmentAtSec,
+  singleTempo,
+  withPointAdded,
+  withPointBpm,
+  withPointMoved,
+  withPointRemoved,
+  constantBpm,
+  type LocalTempo,
+  type TempoMap,
+} from "../lib/tempomap";
 import { normalizeMetronomeVol } from "../lib/metronome";
 import { Metronome, type ClickClock } from "./metronome";
 import { clampLoop, loopEnd, loopStart, makeLoop, type LoopRange } from "../lib/loop";
@@ -68,6 +91,8 @@ import {
   defaultBusNames,
   gridSnapOn,
   setGridSnapOn,
+  setTempoLaneOn,
+  tempoLaneOn,
   metronomeOn,
   metronomeVol,
   normalizeBusName,
@@ -90,7 +115,7 @@ import {
   takeAfterDrop,
 } from "../lib/takes";
 import { clamp } from "../lib/time";
-import { MIN_CLIP, keepTrimOnResize, trimEndTo, trimStartTo } from "../lib/trim";
+import { MIN_CLIP, keepTrimOnResize, retimeTrim, trimEndTo, trimStartTo } from "../lib/trim";
 import { encodeWav } from "../lib/wav";
 import { deliverBlob, deliverWav, recordToWebm, renderMix, webmSupported } from "./bounce";
 import { connectRoom, insertFxChain, rms, scheduleFades } from "./graph";
@@ -314,8 +339,17 @@ export class Engine {
   private decodeTotal = 0;
   private nextHue = 0;
   private masterVol = DEFAULT_MASTER_VOL;
-  /** プロジェクトのテンポ（BPM・#210）。曲全体で 1 つ。拍子が何でも 4 分音符の数。 */
-  private bpm = DEFAULT_BPM;
+  /**
+   * プロジェクトのテンポ（#210）。拍子が何でも 4 分音符の数。テンポトラック（#216）の
+   * 点の並び（`lib/tempomap.ts`）で持ち、点が 1 つなら曲全体で 1 つのテンポ。変えるときは
+   * 新しい配列に置き換える（同じ配列のあいだは同じテンポ。控えやメトロノームが比べる）。
+   */
+  private tempo: TempoMap = singleTempo(DEFAULT_BPM);
+  /**
+   * テンポのレーン（ルーラーの下・#216）を開いているか。プロジェクトではなく端末の
+   * 表示設定（`gridSnap` と同じ扱い）。
+   */
+  private tempoLaneOpen = tempoLaneOn();
   /** プロジェクトの拍子（#219）。曲全体で 1 つ。変えるたびに新しいオブジェクトに置き換える。 */
   private timeSig: TimeSig = { ...DEFAULT_TIME_SIG };
   /**
@@ -330,7 +364,7 @@ export class Engine {
    * 音声は伸びないので、遅くすると区間が曲の終わりより先に出て、`touched()` が
    * 全長で切り詰める（収まらなければ区間ごと消える）。切り詰めた値だけを次の変更で
    * 動かすと、↓↑ のたびに区間が縮み、消えた区間は戻らない。`want` に切り詰める前の
-   * 区間（`bpm` のときの秒）を、`got` に切り詰めた結果を控えておき、次のテンポ変更の
+   * 区間（`tempo` のときの秒）を、`got` に切り詰めた結果を控えておき、次のテンポ変更の
    * ときに区間がまだ `got` のままなら、`want` のほうを動かして切り詰め直す。
    *
    * ユーザーが区間を引き直す・解除する、新規・読み込みで捨てる。別の理由（トラックの
@@ -338,7 +372,7 @@ export class Engine {
    * `beatMemo` には混ぜない——あちらは値で引くので、切り詰めた端（＝全長）と同じ値の
    * 無関係な位置まで巻き込む。
    */
-  private loopWanted: { want: LoopRange; got: LoopRange | null; bpm: number } | null = null;
+  private loopWanted: { want: LoopRange; got: LoopRange | null; tempo: TempoMap } | null = null;
   /* メトロノーム（#213）。ON / OFF と音量は端末の設定で、プロジェクトには載せない
      （`lib/store.ts` の metronomeOn のコメント）。新規プロジェクトでも戻さない。 */
   private metroOn = metronomeOn();
@@ -496,7 +530,9 @@ export class Engine {
       looping: this.looping,
       loop: this.loop ? { ...this.loop } : null,
       duration: this.total(),
-      bpm: this.bpm,
+      bpm: this.tempo[0].bpm,
+      tempoMap: this.tempo,
+      tempoLane: this.tempoLaneOpen,
       timeSig: this.timeSig,
       metronome: this.metroOn,
       metronomeVol: this.metroVol,
@@ -741,6 +777,10 @@ export class Engine {
     }
 
     const base = f.name.replace(/\.[^.]+$/, "");
+    /* 空のプロジェクトに読み込んだときだけ、ファイルのテンポの並びをプロジェクトの
+       テンポトラックにする（#216）。小節線がファイルの拍に合う。トラックがあるときは
+       今のテンポのまま（読み込んだだけで、置いてあるクリップの小節が変わらないように）。 */
+    const adopted = this.tracks.length === 0 && song.tempos ? this.adoptMidiTempo(song.tempos) : "";
     /* チャンネル10（ドラム）も他と同じく1トラックにする。音色の対応が無い
        ノート（タム類など）だけが鳴らずに残り、その本数を下でまとめて伝える（#58）。 */
     const voices = song.channels;
@@ -782,8 +822,23 @@ export class Engine {
         `${song.durationSec.toFixed(2)}s / 内蔵シンセで ${totalMs.toFixed(0)}ms でレンダー` +
         (unplayable
           ? `。うち ${unplayable}音は対応する音色が無いので鳴らしていません（タム・シンバル類）`
-          : ""),
+          : "") +
+        adopted,
     );
+  }
+
+  /**
+   * `.mid` のテンポの並びをプロジェクトのテンポトラックにする（#216）。ログに足す文を返す。
+   * BPM は 40〜240 に丸めるので、その外のテンポを使うファイルでは小節線と音がずれる
+   * （そのときは伝える）。録音中は変えない（`setTempoMap` が断る）。
+   */
+  private adoptMidiTempo(tempos: { beat: number; bpm: number }[]): string {
+    const map = normalizeTempoMap(tempos, tempos[0]?.beat === 0 ? tempos[0].bpm : DEFAULT_BPM);
+    if (this.tempoLocked()) return "";
+    this.setTempoMap(map);
+    const clipped = tempos.some((p) => p.bpm < BPM_MIN || p.bpm > BPM_MAX);
+    const head = isSingle(map) ? `テンポを ${map[0].bpm}BPM` : `テンポトラックをファイルのテンポの並び（${map.length} 点）`;
+    return `。${head}にしました${clipped ? `（${BPM_MIN}〜${BPM_MAX}BPM の外のテンポは丸めたので、その区間の小節線は音とずれます）` : ""}`;
   }
 
   /** 保存された MIDI から、指定チャンネルぶんだけ鳴らし直す（復元用）。 */
@@ -845,7 +900,7 @@ export class Engine {
       midiChannel: null,
       drums: null,
       roll: null,
-      patternBpm: null,
+      patternTempo: null,
       buf,
       /* 等倍のうちは同じ実体。ストレッチをかけたときだけ2本になる（#25）。 */
       rawBuf: buf,
@@ -957,7 +1012,7 @@ export class Engine {
     t.roll = src.roll ? structuredClone(src.roll) : null;
     /* 音は元と同じ実体なので、作られたテンポも同じ。元がテンポ変更のレンダー待ち
        なら複製も古いテンポの音なので、同じく作り直す（#214）。 */
-    t.patternBpm = src.patternBpm;
+    t.patternTempo = src.patternTempo;
     this.retimePatterns();
     this.selectedId = t.id;
     /* 開いているパネルも複製側へ向ける（#76 / #79 の規則）。 */
@@ -1394,7 +1449,7 @@ export class Engine {
   exportProject(): { meta: ProjectMeta; blobs: Blob[] } | null {
     if (!this.tracks.length) return null;
     return {
-      meta: projectMetaOf(this.tracks, this.masterVol, this.pxPerSec, this.busVol, this.busNames, this.loop, this.bpm, this.timeDisplay, this.timeSig),
+      meta: projectMetaOf(this.tracks, this.masterVol, this.pxPerSec, this.busVol, this.busNames, this.loop, this.tempo, this.timeDisplay, this.timeSig, (t) => t.patternTempo && this.neededTempo(t)),
       blobs: projectBlobsOf(this.tracks),
     };
   }
@@ -1487,7 +1542,7 @@ export class Engine {
     this.masterVol = DEFAULT_MASTER_VOL;
     if (this.master) this.master.gain.value = this.masterVol;
     this.pxPerSec = DEFAULT_PX_PER_SEC;
-    this.bpm = DEFAULT_BPM;
+    this.tempo = singleTempo(DEFAULT_BPM);
     this.timeSig = { ...DEFAULT_TIME_SIG };
     this.timeDisplay = DEFAULT_TIME_DISPLAY;
     this.balance();
@@ -1510,14 +1565,21 @@ export class Engine {
     // デコードやストレッチの待機中は、画面と自動保存が現在の完全なプロジェクトを参照する。
     const prepared = [];
     const ranges = takeBlobRanges(meta);
-    /* テンポ導入前の保存には無い。その場合は 120（#210）。 */
-    const restoredBpm = normalizeBpm(meta.bpm);
+    /* テンポ導入前の保存には無い。その場合は 120（#210）。テンポトラック（#216）は
+       点が 2 つ以上のときだけ書いてある。無ければ `bpm` だけの 1 点。 */
+    const restoredTempo = normalizeTempoMap(meta.tempoMap, normalizeBpm(meta.bpm));
     /* 拍子を選べるようになる前の保存には無い。その場合は 4/4（#219）。 */
     const restoredSig = normalizeTimeSig(meta.timeSig);
     const restoredPerBar = stepsPerBarOf(restoredSig);
     /* 生成トラック（MIDI / ドラム / 打ち込み）は元バイト列が音声ではないので、
        decodeAudioData ではなくそれぞれのレンダー経路を通す（#46）。 */
-    const decode = async (srcName: string, blob: Blob, midiChannel: number | undefined) => {
+    const decode = async (
+      srcName: string,
+      blob: Blob,
+      midiChannel: number | undefined,
+      /** ドラム / 打ち込みを置く位置（#216）。置かれた位置のテンポで鳴らす。 */
+      place?: { offset: number; trimStart: number; stretch: StretchParams | null },
+    ) => {
       this.report(`復元中: ${srcName} …`);
       const bytes = await blob.arrayBuffer();
       const t0 = performance.now();
@@ -1534,14 +1596,24 @@ export class Engine {
          控えて、載せるときに持ち越す（下の `keepTrimOnResize`）。 */
       const savedSteps = savedDrums ? patternSteps(savedDrums) : savedRoll ? rollSteps(savedRoll) : 0;
       const nowSteps = drums ? patternSteps(drums) : roll ? rollSteps(roll) : 0;
-      const resizedFrom = savedSteps !== nowSteps ? stepsDuration(restoredBpm, savedSteps) : null;
+      /* パターンは保存されたプロジェクトのテンポで、置かれた位置から鳴らす（#214 / #216）。
+         `this.tempo` はこの時点ではまだ前のプロジェクトの値なので使わない。保存された
+         トリムは、保存した時点の位置で作り直した後の秒（`settledTrim`）なので、同じ時計に
+         なるよう頭の位置を解く（`patternAnchor`）。 */
+      const ratio = place?.stretch ? timeRatio(place.stretch) : 1;
+      const lt = drums || roll
+        ? localTempo(
+            restoredTempo,
+            patternAnchor(restoredTempo, Math.max(0, place?.offset ?? 0), Math.max(0, place?.trimStart ?? 0) / ratio, null),
+            nowSteps,
+          )
+        : null;
+      const resizedFrom = savedSteps !== nowSteps && lt ? localSec(lt, savedSteps) : null;
       const midirec = isMidiRecFile({ name: srcName }) ? decodeMidiRec(new TextDecoder().decode(bytes)) : null;
-      /* パターンは保存されたプロジェクトのテンポで鳴らす（#214）。`this.bpm` は
-         この時点ではまだ前のプロジェクトの値なので使わない。 */
-      const buf = await (drums
-        ? renderDrums(drums, restoredBpm, ctx.sampleRate).then((r) => r.buf)
-        : roll
-          ? renderMidi(toMidiSong(roll, restoredBpm), ctx.sampleRate).then((r) => r.buf)
+      const buf = await (drums && lt
+        ? renderDrums(drums, lt, ctx.sampleRate).then((r) => r.buf)
+        : roll && lt
+          ? renderMidi(toMidiSong(roll, lt), ctx.sampleRate).then((r) => r.buf)
           : midirec
             ? renderMidi(midirec, ctx.sampleRate).then((r) => r.buf)
             : isMidiFile({ name: srcName })
@@ -1554,7 +1626,7 @@ export class Engine {
         : roll
           ? new Blob([encodeRoll(roll)], { type: "application/json" })
           : blob;
-      return { blob: kept, buf, ms: performance.now() - t0, drums, roll, resizedFrom };
+      return { blob: kept, buf, ms: performance.now() - t0, drums, roll, resizedFrom, lt };
     };
     for (let i = 0; i < meta.tracks.length; i++) {
       const m = meta.tracks[i];
@@ -1567,9 +1639,13 @@ export class Engine {
          テイクは全部ここでデコードする（#163）。使うときまで遅らせると、
          切り替えのたびにデコード待ちが入り、失敗もそこで初めて分かる。 */
       const at = slots.indexOf(null);
-      // oxlint-disable-next-line no-await-in-loop
-      const active = await decode(m.srcName, mine[at], m.midiChannel);
       const stretch = normalizeStretch(m.stretch);
+      // oxlint-disable-next-line no-await-in-loop
+      const active = await decode(m.srcName, mine[at], m.midiChannel, {
+        offset: m.offset,
+        trimStart: m.trimStart,
+        stretch: isIdentity(stretch) ? null : stretch,
+      });
       // oxlint-disable-next-line no-await-in-loop
       const stretched = isIdentity(stretch) ? null : await stretchInWorker(ctx, active.buf, stretch);
       const parked: (Take | null)[] = [];
@@ -1612,14 +1688,14 @@ export class Engine {
     while (this.tracks.length) this.detach(this.tracks[0]);
     /* 読み込んだプロジェクトへ、前のプロジェクトのトラックを戻せないように（#159）。 */
     this.trash = null;
-    for (const { m, blob, buf, ms, drums, roll, resizedFrom, stretch, stretched, parked } of prepared) {
+    for (const { m, blob, buf, ms, drums, roll, resizedFrom, lt, stretch, stretched, parked } of prepared) {
       this.decodeTotal += ms + parked.reduce((n, k) => n + (k?.decodeMs ?? 0), 0);
       const t = this.push(m.name, m.srcName, blob, buf, ms);
       if (typeof m.id === "string" && /^t[a-z0-9]+$/.test(m.id) && !this.find(m.id)) t.id = m.id;
       t.midiChannel = m.midiChannel ?? null;
       t.drums = drums;
       t.roll = roll;
-      t.patternBpm = drums || roll ? restoredBpm : null;
+      t.patternTempo = drums || roll ? lt : null;
       /* ストレッチはトリムより先にかける（#25）。保存されているトリム・フェードは
          ストレッチ後の秒数なので、順序を逆にすると二重に伸縮する。 */
       if (stretched) this.putStretched(t, stretched.buf, stretch, false);
@@ -1664,7 +1740,7 @@ export class Engine {
     this.masterVol = clamp(meta.masterVol, 0, 1.4);
     if (this.master) this.master.gain.value = this.masterVol;
     this.pxPerSec = clamp(meta.pxPerSec, 8, 400);
-    this.bpm = restoredBpm;
+    this.tempo = restoredTempo;
     this.timeSig = restoredSig;
     /* 小節表示の導入前の保存には無い。その場合は時間表示（#211）。 */
     this.timeDisplay = meta.timeDisplay ?? DEFAULT_TIME_DISPLAY;
@@ -1684,16 +1760,16 @@ export class Engine {
    * していて、これが音の正本になる。
    */
   private async renderDrumsInto(t: Track, pattern: DrumPattern, edited: boolean): Promise<void> {
-    /* テンポはレンダーを始める時点の値を 1 回だけ読む。待っている間にまた
-       変わったら、`setBpm` が積んだ次の番がそのテンポで作り直す（#214）。 */
-    const bpm = this.bpm;
+    /* テンポ（と置かれた位置）はレンダーを始める時点の値を 1 回だけ読む。待っている間に
+       また変わったら、`setTempoMap` などが積んだ次の番がその時計で作り直す（#214 / #216）。 */
+    const need = this.neededTempo(t, patternSteps(pattern), edited);
     /* 拍子の変更で格子が組み直されていれば（`fitDrums`）、別のオブジェクトになっている。 */
-    if (!edited && t.patternBpm === bpm && pattern === t.drums) return;
+    if (!edited && t.patternTempo && sameLocalTempo(t.patternTempo, need) && pattern === t.drums) return;
     /* 格子の長さが変わるか（拍子の変更で小節が増えた）。トリムの扱いが変わる。 */
     const resized = !edited && t.drums !== null && patternSteps(t.drums) !== patternSteps(pattern);
     const ctx = this.audio();
     if (ctx.state === "suspended") await ctx.resume();
-    const { buf: raw, ms, hits } = await renderDrums(pattern, bpm, ctx.sampleRate);
+    const { buf: raw, ms, hits } = await renderDrums(pattern, need, ctx.sampleRate);
     if (!this.tracks.includes(t)) return;
     const buf = t.stretch ? (await stretchInWorker(ctx, raw, t.stretch)).buf : raw;
     if (!this.tracks.includes(t)) return;
@@ -1701,9 +1777,9 @@ export class Engine {
     const bytes = new Blob([encodeDrumPattern(pattern)], { type: "application/json" });
     t.drums = pattern;
     t.srcBytes = bytes;
-    this.putPatternAudio(t, raw, buf, bpm, edited, resized);
+    this.putPatternAudio(t, raw, buf, need, edited, resized);
     this.report(
-      `${t.name} — ${bpm}BPM / ${pattern.bars}小節 / ${hits}発 / ${buf.duration.toFixed(2)}s（レンダー ${ms.toFixed(0)}ms）`,
+      `${t.name} — ${localTempoLabel(need)} / ${pattern.bars}小節 / ${hits}発 / ${buf.duration.toFixed(2)}s（レンダー ${ms.toFixed(0)}ms）`,
     );
     this.rebuildAfterPattern(edited);
     this.touched();
@@ -1717,9 +1793,9 @@ export class Engine {
     if (ctx.state === "suspended") await ctx.resume();
     /* 今の拍子の格子で、その拍子のプリセットから始める。プリセットの無い拍子は空（#219）。 */
     const pattern = starterPattern(this.timeSig, 2);
-    /* プロジェクトのテンポで作る（#214）。 */
-    const bpm = this.bpm;
-    const { buf, ms } = await renderDrums(pattern, bpm, ctx.sampleRate);
+    /* プロジェクトのテンポで、置く位置（0 秒）から作る（#214 / #216）。 */
+    const need = localTempo(this.tempo, 0, patternSteps(pattern));
+    const { buf, ms } = await renderDrums(pattern, need, ctx.sampleRate);
     const name = `ドラム ${this.nextNumbered("ドラム")}`;
     const t = this.push(
       name,
@@ -1729,7 +1805,7 @@ export class Engine {
       ms,
     );
     t.drums = pattern;
-    t.patternBpm = bpm;
+    t.patternTempo = need;
     /* レンダーを待っている間にテンポが変わっていたら、そのテンポで作り直す。 */
     this.retimePatterns();
     this.drumsId = t.id;
@@ -1737,7 +1813,7 @@ export class Engine {
     this.selectedId = t.id;
     this.refreshTelemetry();
     this.rebuildIfPlaying();
-    this.report(`${name} を追加しました（${bpm}BPM / ${pattern.bars}小節）。`);
+    this.report(`${name} を追加しました（${localTempoLabel(need)} / ${pattern.bars}小節）。`);
     this.touched();
   }
 
@@ -1850,30 +1926,65 @@ export class Engine {
     this.report(`パターンが長すぎるため、${PATTERN_STEPS_MAX} ステップ（16 分音符）より先は切りました。`);
   }
 
-  /** そのトラックの音と格子が、今のテンポと拍子のものか。ドラム / 打ち込み以外は常に true。 */
+  /**
+   * そのトラック（ドラム / 打ち込み）を今作り直すなら使う時計（#216）。テンポトラックを
+   * パターンの頭から見た形（`LocalTempo`）で、変わり目をまたがなければテンポ 1 つ。
+   * パターンの頭は、クリップの左端の位置からトリムで詰めた分を引いた所（`patternAnchor`）。
+   * 詰めた分は今の音を作った時計で数えるので、作り直しが載るまでの間も同じ位置を指す。
+   *
+   * `steps` は作り直すパターンの長さ（省くと今の格子を今の拍子にそろえた長さ）。格子を
+   * 編集した後の作り直し（`edited`）はトリムを外して全体を使うので、頭はクリップの左端。
+   * ドラム / 打ち込み以外は null。
+   */
+  private neededTempo(t: Track, steps?: number, edited = false): LocalTempo {
+    const per = stepsPerBarOf(this.timeSig);
+    const n = steps ?? (t.drums ? reshapedSteps(t.drums, per) : t.roll ? reshapedRollSteps(t.roll, per) : 0);
+    /* テンポが 1 つの曲は、どこに置いても同じ時計（今までどおり）。 */
+    if (isSingle(this.tempo)) return [{ step: 0, bpm: this.tempo[0].bpm }];
+    const ratio = t.stretch ? timeRatio(t.stretch) : 1;
+    const trimSec = edited ? 0 : t.trimStart / ratio;
+    return localTempo(this.tempo, patternAnchor(this.tempo, t.offset, trimSec, t.patternTempo), n);
+  }
+
+  /**
+   * そのトラックの音と格子が、今のテンポ（と置かれた位置）と拍子のものか。ドラム /
+   * 打ち込み以外は常に true。
+   */
   private patternFresh(t: Track): boolean {
-    if (t.patternBpm === null) return true;
-    return t.patternBpm === this.bpm && (t.drums ?? t.roll)?.stepsPerBar === stepsPerBarOf(this.timeSig);
+    if (t.patternTempo === null) return true;
+    return sameLocalTempo(t.patternTempo, this.neededTempo(t)) && (t.drums ?? t.roll)?.stepsPerBar === stepsPerBarOf(this.timeSig);
   }
 
   private putPatternAudio(
-    t: Track, raw: AudioBuffer, buf: AudioBuffer, bpm: number, edited: boolean,
+    t: Track, raw: AudioBuffer, buf: AudioBuffer, tempo: LocalTempo, edited: boolean,
     /** 拍子の変更で格子の長さ（ステップ数）が変わった。中身は同じで、尻に無音が足されただけ。 */
     resized: boolean,
   ): void {
     const before = {
       trimStart: t.trimStart, trimEnd: t.trimEnd, fadeIn: t.fadeIn, fadeOut: t.fadeOut,
-      duration: t.buf.duration, bpm: t.patternBpm ?? bpm,
+      duration: t.buf.duration, tempo: t.patternTempo ?? tempo,
     };
     t.rawBuf = raw;
-    t.patternBpm = bpm;
-    /* テンポだけが変わったときは、トリムとフェードを尺の比率で保つ（#214）。
-       中身は同じなので、切ってあった場所は新しいテンポでも同じ拍に当たる。 */
-    this.putStretched(t, buf, t.stretch, !edited && !resized);
-    /* 拍子の変更で長さが変わったときは、尺の比率では保てない（伸びたのは尻の無音で、
-       打点の秒は変わっていない）。秒のまま保ち、テンポも同時に変わっていればその
-       比率だけ掛ける（#219）。 */
-    if (resized) Object.assign(t, keepTrimOnResize(before, before.duration, buf.duration, before.bpm / bpm));
+    t.patternTempo = tempo;
+    const was = constantBpm(before.tempo);
+    const bpm = constantBpm(tempo);
+    if (was === null || bpm === null) {
+      /* テンポの変わり目をまたぐ（またいでいた）パターン（#216）。尺の比を一律に掛けると
+         変わり目の前後で切る場所がずれるので、切ってある場所をステップで保つ。 */
+      this.putStretched(t, buf, t.stretch, false);
+      if (!edited) {
+        const ratio = t.stretch ? timeRatio(t.stretch) : 1;
+        Object.assign(t, retimeTrim(before, before.tempo, tempo, ratio, before.duration, buf.duration));
+      }
+    } else {
+      /* テンポだけが変わったときは、トリムとフェードを尺の比率で保つ（#214）。
+         中身は同じなので、切ってあった場所は新しいテンポでも同じ拍に当たる。 */
+      this.putStretched(t, buf, t.stretch, !edited && !resized);
+      /* 拍子の変更で長さが変わったときは、尺の比率では保てない（伸びたのは尻の無音で、
+         打点の秒は変わっていない）。秒のまま保ち、テンポも同時に変わっていればその
+         比率だけ掛ける（#219）。 */
+      if (resized) Object.assign(t, keepTrimOnResize(before, before.duration, buf.duration, was / bpm));
+    }
     if (!edited) return;
     // パターンの編集後は新しい尺全体を使う。
     t.trimStart = 0;
@@ -1895,7 +2006,7 @@ export class Engine {
     /* 成功しても失敗しても、番が終わったら再生の組み直しを見る（`rebuildAfterRetime`）。 */
     const settle = (t: Track, render: Promise<void>) => render.finally(() => this.rebuildAfterRetime(t));
     for (const t of this.tracks) {
-      if (t.patternBpm === null) continue;
+      if (t.patternTempo === null) continue;
       /* 今の音がこのテンポで作られていても、レンダーが走っている・待っている間は
          積む。120 → 60 のレンダー中に 120 へ戻すと、`patternBpm` はまだ 120 なので
          「合っている」ように見えるが、その後で 60 の結果が載ってしまう。次の番で
@@ -1956,13 +2067,13 @@ export class Engine {
    * レンダー側は1行も変えずに済む。
    */
   private async renderRollInto(t: Track, roll: RollPattern, edited: boolean): Promise<void> {
-    /* renderDrumsInto と同じ（#214）。 */
-    const bpm = this.bpm;
-    if (!edited && t.patternBpm === bpm && roll === t.roll) return;
+    /* renderDrumsInto と同じ（#214 / #216）。 */
+    const need = this.neededTempo(t, rollSteps(roll), edited);
+    if (!edited && t.patternTempo && sameLocalTempo(t.patternTempo, need) && roll === t.roll) return;
     const resized = !edited && t.roll !== null && rollSteps(t.roll) !== rollSteps(roll);
     const ctx = this.audio();
     if (ctx.state === "suspended") await ctx.resume();
-    const r = await renderMidi(toMidiSong(roll, bpm), ctx.sampleRate);
+    const r = await renderMidi(toMidiSong(roll, need), ctx.sampleRate);
     if (!this.tracks.includes(t)) return;
     const buf = t.stretch ? (await stretchInWorker(ctx, r.buf, t.stretch)).buf : r.buf;
     if (!this.tracks.includes(t) || !t.roll) return;
@@ -1972,9 +2083,9 @@ export class Engine {
     const bytes = new Blob([encodeRoll(currentRoll)], { type: "application/json" });
     t.roll = currentRoll;
     t.srcBytes = bytes;
-    this.putPatternAudio(t, r.buf, buf, bpm, edited, resized);
+    this.putPatternAudio(t, r.buf, buf, need, edited, resized);
     this.report(
-      `${t.name} — ${bpm}BPM / ${roll.bars}小節 / ${roll.notes.length}音 / ${buf.duration.toFixed(2)}s（レンダー ${r.ms.toFixed(0)}ms）`,
+      `${t.name} — ${localTempoLabel(need)} / ${roll.bars}小節 / ${roll.notes.length}音 / ${buf.duration.toFixed(2)}s（レンダー ${r.ms.toFixed(0)}ms）`,
     );
     this.rebuildAfterPattern(edited);
     this.touched();
@@ -1987,9 +2098,9 @@ export class Engine {
     const ctx = this.audio();
     if (ctx.state === "suspended") await ctx.resume();
     const roll = emptyRoll(1, stepsPerBarOf(this.timeSig));
-    /* プロジェクトのテンポで作る（#214）。 */
-    const bpm = this.bpm;
-    const r = await renderMidi(toMidiSong(roll, bpm), ctx.sampleRate);
+    /* プロジェクトのテンポで、置く位置（0 秒）から作る（#214 / #216）。 */
+    const need = localTempo(this.tempo, 0, rollSteps(roll));
+    const r = await renderMidi(toMidiSong(roll, need), ctx.sampleRate);
     const name = `打ち込み ${this.nextNumbered("打ち込み")}`;
     const t = this.push(
       name,
@@ -1999,14 +2110,14 @@ export class Engine {
       r.ms,
     );
     t.roll = roll;
-    t.patternBpm = bpm;
+    t.patternTempo = need;
     this.retimePatterns();
     this.rollId = t.id;
     /* 格子が向いている先と選択を揃える（#76）。 */
     this.selectedId = t.id;
     this.refreshTelemetry();
     this.rebuildIfPlaying();
-    this.report(`${name} を追加しました（${bpm}BPM / ${roll.bars}小節）。格子を押すと音が置けます。`);
+    this.report(`${name} を追加しました（${localTempoLabel(need)} / ${roll.bars}小節）。格子を押すと音が置けます。`);
     this.touched();
   }
 
@@ -2724,11 +2835,32 @@ export class Engine {
    *
    * 取り消し（Ctrl+Z）の対象ではない（取り消せるのは直前の削除だけ・#159）。元の
    * テンポを入れ直せば、位置は元の値へちょうど戻る（`beatMemo`）。
+   *
+   * テンポトラック（#216）に点が 2 つ以上あるときは、**再生位置が入っている区間**の
+   * テンポを変える（Logic Pro と同じ）。その区間より手前は動かず、その区間と後ろの
+   * 位置が拍に付いて動く（`setTempoMap`）。
    */
   setBpm(v: number): void {
     if (!Number.isFinite(v)) return;
-    const next = normalizeBpm(v);
-    if (next === this.bpm) return;
+    const i = isSingle(this.tempo) ? 0 : segmentAtSec(this.tempo, this.now());
+    this.setTempoMap(withPointBpm(this.tempo, i, v));
+  }
+
+  /** 再生位置のテンポ（#216）。時計のテンポの欄が毎フレーム読む。点が 1 つならそのテンポ。 */
+  bpmAtPlayhead(): number {
+    return isSingle(this.tempo) ? this.tempo[0].bpm : bpmAtSec(this.tempo, this.now());
+  }
+
+  /**
+   * テンポトラック（#216）を置き換える。点の並びは `normalizeTempoMap` で読める形に
+   * 直してから使う（先頭は 0 拍・並びは昇順・BPM は 40〜240）。位置の動かし方・締め方・
+   * 録音中に断るのは `setBpm` と同じで、規則は区間ごと（`lib/beatpos.ts`）: 変わった所より
+   * 手前の位置は秒のまま、後ろの位置は同じ拍へ動く。ドラム / 打ち込みは置かれた位置の
+   * テンポで作り直す（変わり目をまたぐパターンは、変わり目より後ろの打点が新しいテンポ）。
+   */
+  setTempoMap(v: TempoMap): void {
+    const next = normalizeTempoMap(v, v[0]?.bpm ?? this.tempo[0].bpm);
+    if (sameTempoMap(next, this.tempo)) return;
     if (this.tempoLocked()) {
       /* 欄と TAP は録音中は押せなくしてある（`Snapshot.tempoLocked`）。ここは念のための
          最後の砦。何も変えていないので、直前の削除の取り消しは終えない（`takeLocked` と同じ）。 */
@@ -2737,7 +2869,7 @@ export class Engine {
     }
     /* 再生位置は、クリップを動かす前の全長で読む。 */
     const at = this.now();
-    const mover = beatMover(this.beatMemo, this.bpm, next);
+    const mover = beatMover(this.beatMemo, this.tempo, next);
     let moved = false;
     const shift = (sec: number): number => {
       const to = mover.move(sec);
@@ -2747,7 +2879,7 @@ export class Engine {
     for (const t of this.tracks) for (const k of eachTake<Take>(t)) k.offset = shift(k.offset);
     /* 前の変更で切り詰められた区間は、切り詰める前の値のほうを動かす（`loopWanted`）。 */
     const held = this.loopWanted;
-    const from = held && held.bpm === this.bpm && sameLoop(this.loop, held.got) ? held.want : this.loop;
+    const from = held && held.tempo === this.tempo && sameLoop(this.loop, held.got) ? held.want : this.loop;
     const want = from ? { start: shift(from.start), end: shift(from.end) } : null;
     this.loop = want;
     /* 消してあるものも一緒に動かす。戻したときに、消したときの拍の位置へ戻る（#159）。
@@ -2759,7 +2891,7 @@ export class Engine {
     }
     const seek = mover.move(at);
     this.beatMemo = mover.memo;
-    this.bpm = next;
+    this.tempo = next;
     const retimed = this.retimePatterns() > 0;
     /* 区間はここで全長に収める。下の `play()` はその場で `tick()` を回すので、区間の頭が
        全長より先のまま鳴らし直すと、折り返し → 鳴らし直し → 折り返し…が止まらない
@@ -2786,7 +2918,45 @@ export class Engine {
       this.notifyProjectChanged();
     }
     /* `touched()` が区間を全長で切り詰めていたら、切り詰める前の値を控える。 */
-    this.loopWanted = want && !sameLoop(this.loop, want) ? { want, got: this.loop, bpm: next } : null;
+    this.loopWanted = want && !sameLoop(this.loop, want) ? { want, got: this.loop, tempo: next } : null;
+  }
+
+  /*
+   * テンポのレーン（#216）からの編集。どれも `setTempoMap` に並びを渡すだけで、位置の
+   * 動かし方・録音中に断るのも同じ。並びが変わらない操作（同じ位置へ足す・先頭の点を
+   * 消す・隣の点を越えて動かす）は何もしない。ログには書かない（テンポの欄と同じ）。
+   */
+
+  /** `beat`（4 分音符の数）に点を足す。テンポはその位置の今のテンポ（足しただけでは何も動かない）。 */
+  addTempoPoint(beat: number): void {
+    this.setTempoMap(withPointAdded(this.tempo, beat));
+  }
+
+  /**
+   * 再生位置に点を足す（プロジェクトメニュー。キーボードとタッチでも足せるように）。
+   * 拍の格子へのスナップが ON なら、近い拍（拍子の分母の音符）に吸わせる。見えるように
+   * レーンが閉じていれば開く。
+   */
+  addTempoPointAtPlayhead(): void {
+    const unit = this.meter().stepsPerBeat / 4;
+    const beat = beatAtSec(this.tempo, this.now());
+    if (!this.tempoLaneOpen) this.toggleTempoLane();
+    this.addTempoPoint(this.gridSnap ? Math.round(beat / unit) * unit : beat);
+  }
+
+  /** `i` 番の点のテンポを変える。その点より手前は動かず、後ろは拍に付いて動く。 */
+  setTempoPointBpm(i: number, bpm: number): void {
+    this.setTempoMap(withPointBpm(this.tempo, i, bpm));
+  }
+
+  /** `i` 番の点を `beat` へ動かす。先頭の点と、隣の点を越える位置へは動かさない。 */
+  moveTempoPoint(i: number, beat: number): void {
+    this.setTempoMap(withPointMoved(this.tempo, i, beat));
+  }
+
+  /** `i` 番の点を消す。先頭の点は消せない。 */
+  removeTempoPoint(i: number): void {
+    this.setTempoMap(withPointRemoved(this.tempo, i));
   }
 
   /** テンポを変えられない間か（録音中と、止めてからテイクが載るまで）。理由は `setBpm`。 */
@@ -2804,6 +2974,16 @@ export class Engine {
     this.timeDisplay = v;
     this.emit();
     this.notifyProjectChanged();
+  }
+
+  /**
+   * テンポのレーン（ルーラーの下・#216）の開け閉め。見え方だけの端末の設定なので、
+   * `emit()` だけで締める（保存の通知もしない・ログにも書かない）。
+   */
+  toggleTempoLane(): void {
+    this.tempoLaneOpen = !this.tempoLaneOpen;
+    setTempoLaneOn(this.tempoLaneOpen);
+    this.emit();
   }
 
   /**
@@ -2855,7 +3035,7 @@ export class Engine {
 
   /** いまのテンポと拍子。小節・拍に関わる計算は全部これを通す（`lib/bars.ts`）。 */
   private meter(): Meter {
-    return meterOf(this.bpm, this.timeSig);
+    return meterOf(this.tempo, this.timeSig);
   }
 
   /**
@@ -2892,7 +3072,7 @@ export class Engine {
        数え直す（`loopWanted`）。3/4 で伸びた小節に引いた区間は、4/4 に戻すと全長の外に
        出て消えるが、3/4 に戻せばまた出る。区間の秒は拍子では動かない。 */
     const held = this.loopWanted;
-    const want = held && held.bpm === this.bpm && sameLoop(this.loop, held.got) ? held.want : this.loop;
+    const want = held && held.tempo === this.tempo && sameLoop(this.loop, held.got) ? held.want : this.loop;
     this.timeSig = next;
     const reshaped = this.retimePatterns() > 0;
     /* 区間はここで全長（組み直しが載った後の長さ・`lengthOf`）に収める。格子が縮むと
@@ -2905,7 +3085,7 @@ export class Engine {
       this.emit();
       this.notifyProjectChanged();
     }
-    this.loopWanted = want && !sameLoop(this.loop, want) ? { want, got: this.loop, bpm: this.bpm } : null;
+    this.loopWanted = want && !sameLoop(this.loop, want) ? { want, got: this.loop, tempo: this.tempo } : null;
   }
 
   /**
@@ -2928,7 +3108,9 @@ export class Engine {
     const recording = this.rec !== null && this.take !== null && this.rec.recorder.state === "recording";
     /* 拍の数え方は小節・拍の表示（#211）と同じ所から取る。拍は拍子の分母の音符（#219）。 */
     const { beatsPerBar, stepsPerBeat } = this.meter();
-    const base = { ctx, bpm: this.bpm, beatsPerBar, stepsPerBeat };
+    /* テンポトラック（#216）は並びのまま渡す（同じ並びのあいだは同じ配列なので、予約を
+       積み直すかどうかの比べ方は数と同じ）。点が 1 つなら今までどおり数。 */
+    const base = { ctx, bpm: isSingle(this.tempo) ? this.tempo[0].bpm : this.tempo, beatsPerBar, stepsPerBeat };
     if (this.playing) {
       const dur = this.total();
       /* 録音は曲の終わりを越えても同じ時計で続く（#147）ので、そこで切らない。
@@ -3024,10 +3206,12 @@ export class Engine {
     if (!this.gridSnap) return [];
     const meter = this.meter();
     const steps = snapGridSteps(this.pxPerSec, meter);
+    /* テンポトラックがあれば、吸い付く幅はいちばん詰まる区間（`sixteenthSec`）で決める。 */
     const unit = sixteenthSec(meter);
     const reach = gridReachSec(steps * unit, SNAP_PX / this.pxPerSec);
-    /* 線の時刻は「ステップ番号 × 16 分の秒」で出す。ルーラーの線・小節の頭と同じ式（#219）。 */
-    return gridTargetsNear(at, unit, reach, steps);
+    /* 線の時刻は「ステップ番号 × 16 分の秒」で出す。ルーラーの線・小節の頭と同じ式（#219）。
+       テンポトラック（#216）があれば区間ごとの間隔（`secAtStep`）。 */
+    return gridTargetsNear(at, meter.tempo ?? unit, reach, steps);
   }
 
   /** ドラッグを離したときに呼ぶ。ここで初めて React と再生を組み直す。 */
@@ -3035,6 +3219,9 @@ export class Engine {
     const t = this.find(id);
     if (!t) return;
     this.say(`${t.name} の開始位置: ${t.offset.toFixed(2)}s`);
+    /* テンポトラックのある曲では、ドラム / 打ち込みは置かれた位置のテンポで鳴る（#216）。
+       違うテンポの所へ動かしたら作り直す（同じなら何もしない）。 */
+    this.retimePatterns();
     this.rebuildIfPlaying();
     this.touched();
   }
@@ -3497,7 +3684,7 @@ export class Engine {
    * 切り詰められ、戻らなくなる。先読みは保存（`projectMetaOf`）と同じ `settledTrim`。
    */
   private lengthOf(t: Track): number {
-    const s = settledTrim(t, this.bpm, this.timeSig);
+    const s = settledTrim(t, t.patternTempo && this.neededTempo(t), this.timeSig);
     return s.trimEnd - s.trimStart;
   }
 

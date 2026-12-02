@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { barSec, meterOf, secAt } from "./bars";
 import { beatMover, secAtTempo, type BeatMemo } from "./beatpos";
+import { singleTempo } from "./tempomap";
 
 describe("secAtTempo", () => {
   it("120 → 100 で 4.0 秒（3 小節目の頭）は 4.8 秒になる", () => {
@@ -40,7 +41,7 @@ describe("beatMover", () => {
     const mover = beatMover(null, 120, 100);
     expect(mover.move(4)).toBe(4.8);
     expect([mover.move(1), mover.move(4)]).toEqual([1.2, 4.8]);
-    expect(mover.memo.bpm).toBe(100);
+    expect(mover.memo.tempo).toEqual(singleTempo(100));
   });
 
   it("往復（120 → 100 → 120）で元の位置にちょうど戻る", () => {
@@ -85,5 +86,41 @@ describe("beatMover", () => {
     const m = beatMover(null, 120, 100);
     expect(m.move(Number.NaN)).toBeNaN();
     expect(m.move(Number.POSITIVE_INFINITY)).toBe(Number.POSITIVE_INFINITY);
+  });
+});
+
+describe("テンポトラック（#216）", () => {
+  const ONE = singleTempo(120);
+  const MEDLEY = [
+    { beat: 0, bpm: 120 },
+    { beat: 16, bpm: 60 },
+  ];
+
+  it("区間のテンポを何度動かしても、元の並びへ戻せば位置はちょうど戻る", () => {
+    const start = [0.1, 7.9, 8, 12.345, 30];
+    let memo: BeatMemo | null = null;
+    let at = start;
+    let from: typeof MEDLEY = MEDLEY;
+    for (const bpm of [61, 62, 63, 90, 47, 60]) {
+      const to = [MEDLEY[0], { beat: 16, bpm }];
+      const mover = beatMover(memo, from, to);
+      at = at.map(mover.move);
+      memo = mover.memo;
+      from = to;
+    }
+    expect(at).toEqual(start);
+  });
+
+  it("同じテンポの点を足して、テンポを変えて、消すと、元の位置へちょうど戻る", () => {
+    const start = [4, 16, 20.5];
+    const added = [ONE[0], { beat: 16, bpm: 120 }];
+    const a = beatMover(null, ONE, added);
+    const p1 = start.map(a.move);
+    expect(p1).toEqual(start);
+    const b = beatMover(a.memo, added, MEDLEY);
+    const p2 = p1.map(b.move);
+    expect(p2).toEqual([4, 24, 33]);
+    const c = beatMover(b.memo, MEDLEY, ONE);
+    expect(p2.map(c.move)).toEqual(start);
   });
 });

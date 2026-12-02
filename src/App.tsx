@@ -48,8 +48,14 @@ function initialRackOpen(): boolean {
   return rackOpenSaved() ?? !matchMedia(NARROW).matches;
 }
 
-function ownsKeys(target: EventTarget | null): boolean {
+/* テンポのレーンの点（#216）が自分で扱うキー。点にフォーカスがあるときは全体のキー操作に
+   使わない（Delete で選択中のトラックを消さない）。Space などほかのキーは今までどおり
+   全体のもの（点はボタンなので、Space は再生のまま）。 */
+const TEMPO_POINT_KEYS = new Set(["Delete", "Backspace", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"]);
+
+function ownsKeys(target: EventTarget | null, key?: string): boolean {
   if (!(target instanceof HTMLElement)) return false;
+  if (key !== undefined && TEMPO_POINT_KEYS.has(key) && target.closest("[data-tempo-point]")) return true;
   if (target.isContentEditable) return true;
   if (target.closest("[role=menu]")) return true;
   if (target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement) return true;
@@ -282,7 +288,7 @@ export default function App() {
      ボタンのキーボード操作は Enter で残る。 */
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (ownsKeys(e.target)) return;
+      if (ownsKeys(e.target, e.key)) return;
       if (e.code === "Delete" || e.code === "Backspace") {
         e.preventDefault();
         engine.removeSelected();
@@ -362,7 +368,7 @@ export default function App() {
       />
 
       <div
-        className={`stage${armed ? " armed" : ""}${rackOpen ? "" : " rack-folded"}`}
+        className={`stage${armed ? " armed" : ""}${rackOpen ? "" : " rack-folded"}${snap.tempoLane ? " tempo-open" : ""}`}
         onContextMenu={(e) => {
           /* クリップ / ヘッダ（data-track-id 持ち）の上でだけ自前メニューを出す。
              委譲にしてあるのは、Reel → Clip とプロップを掘らないため。 */

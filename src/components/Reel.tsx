@@ -6,6 +6,7 @@ import { Clip } from "./Clip";
 import { Needle } from "./Needle";
 import { RecClip } from "./RecClip";
 import { Ruler } from "./Ruler";
+import { TempoLane } from "./TempoLane";
 
 /** 止まったときにこれ以上動いていたら「位置が飛んだ」（■・再生の終わり）と読む。一時停止の1フレーム差は含めない。 */
 const JUMP_SEC = 0.1;
@@ -235,7 +236,7 @@ export function Reel({ snap, rack }: { snap: Snapshot; rack: RefObject<HTMLDivEl
       onPointerDown={(e) => {
         /* クリップとルーラー以外＝空き地のクリックで選択を解除する。 */
         const el = e.target as Element;
-        if (!el.closest(".clip") && !el.closest(".ruler")) engine.select(null);
+        if (!el.closest(".clip") && !el.closest(".ruler") && !el.closest(".tempo-lane")) engine.select(null);
       }}
     >
       {/* プレイヘッドは縦スクロールしても表示範囲に貼り付ける（#183）。sticky; top:0 は
@@ -243,7 +244,12 @@ export function Reel({ snap, rack }: { snap: Snapshot; rack: RefObject<HTMLDivEl
           前）に置く。高さ0なのでルーラーやレーンの位置は動かない。 */}
       <Needle pxPerSec={snap.pxPerSec} visible={snap.tracks.length > 0} height={viewH} />
 
-      <Ruler width={width} pxPerSec={snap.pxPerSec} loop={snap.loop} bpm={snap.bpm} sig={snap.timeSig} display={snap.timeDisplay} />
+      <Ruler width={width} pxPerSec={snap.pxPerSec} loop={snap.loop} tempo={snap.tempoMap} sig={snap.timeSig} display={snap.timeDisplay} />
+      {/* テンポのレーン（#216）。ルーラーの直下に貼り付く。普段はたたんである（開け閉めは
+          プロジェクトメニュー）。左のヘッダ列の見出しも同じ高さだけ伸びる（styles.css）。 */}
+      {snap.tempoLane && (
+        <TempoLane width={width} pxPerSec={snap.pxPerSec} tempo={snap.tempoMap} sig={snap.timeSig} locked={snap.tempoLocked} />
+      )}
 
       <div className="lanes" style={{ width }}>
         {/* ループ区間をレーンにも薄く重ねる（#88）。ルーラーの帯だけだと、

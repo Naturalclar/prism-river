@@ -8,8 +8,14 @@
  * 鳴らす拍は拍子の分母の音符（#219）。4/4 は 4 分で 4 回、6/8 は 8 分で 6 回、
  * 高い音は小節の頭の 1 回だけ。1 小節の拍数と 1 拍のステップ数は `lib/bars.ts` の
  * `meterOf` が出した値を引数で受ける（ここでは拍子を決めない）。省いたときは 4/4。
+ *
+ * テンポが途中で変わる曲（#216）では、テンポの代わりにテンポトラック（点の並び）を
+ * 受け取る。拍の番号はテンポに関係なく頭から数え、時刻だけを区間ごとの間隔で出す
+ * （`secAtStep`・ルーラーの拍の線と同じ式）。120 → 5 小節目から 60 なら、クリックの間隔は
+ * 変わり目の点ちょうどで 0.5 秒から 1 秒に替わる。
  */
 import { clampBpm, stepSec } from "./grid";
+import { secAtStep, stepAtSec, type TempoMap } from "./tempomap";
 
 /** 4 分音符 1 つの長さ（秒）。120BPM なら 0.5。 */
 export function beatSec(bpm: number): number {
@@ -38,7 +44,8 @@ const MAX_CLICKS = 4096;
  * `toSec` ちょうどの拍は含まない（ループの終わり＝次の周の頭で、二度鳴らさない）。
  */
 export function clicksIn(
-  bpm: number,
+  /** テンポ（BPM）か、テンポトラック（#216）。 */
+  bpm: number | TempoMap,
   fromSec: number,
   toSec: number,
   /** 1 小節の拍数（拍子の分子）。 */
@@ -46,16 +53,26 @@ export function clicksIn(
   /** 1 拍のステップ（16 分音符）数。4 分の拍なら 4、8 分なら 2。 */
   stepsPerBeat = 4,
 ): Click[] {
-  if (!Number.isFinite(bpm) || !Number.isFinite(fromSec) || !Number.isFinite(toSec)) return [];
-  const step = stepSec(bpm);
+  if (!Number.isFinite(fromSec) || !Number.isFinite(toSec)) return [];
+  if (typeof bpm === "number" && !Number.isFinite(bpm)) return [];
   const span = Math.max(1, Math.floor(stepsPerBeat));
-  const beat = span * step;
   const per = Math.max(1, Math.floor(beatsPerBar));
   const out: Click[] = [];
-  for (let i = Math.max(0, Math.ceil((fromSec - EDGE) / beat)); out.length < MAX_CLICKS; i++) {
+  let first: number;
+  let atOf: (i: number) => number;
+  if (typeof bpm === "number") {
+    const step = stepSec(bpm);
+    first = Math.ceil((fromSec - EDGE) / (span * step));
     /* 「頭からのステップ番号 × 16 分の秒」。ルーラーの拍の線（`lib/bars.ts` の `secAt`）と
        同じ式なので、どの拍子でもクリックは線の上にビット単位で乗る。 */
-    const at = i * span * step;
+    atOf = (i) => i * span * step;
+  } else {
+    const map = bpm;
+    first = Math.ceil(stepAtSec(map, fromSec - EDGE) / span);
+    atOf = (i) => secAtStep(map, i * span);
+  }
+  for (let i = Math.max(0, first); out.length < MAX_CLICKS; i++) {
+    const at = atOf(i);
     if (at >= toSec - EDGE) break;
     out.push({ at, beat: i, accent: i % per === 0 });
   }
@@ -87,7 +104,8 @@ export type ClickAnchor = {
   pos: number;
   /** ここより先（タイムライン）は鳴らさない。 */
   end: number;
-  bpm: number;
+  /** テンポ。途中で変わる曲ではテンポトラック（#216・同じ並びのあいだは同じ配列）。 */
+  bpm: number | TempoMap;
   beatsPerBar: number;
   /** 1 拍のステップ（16 分音符）数（#219）。 */
   stepsPerBeat: number;

@@ -208,6 +208,51 @@ describe("decodeMeta", () => {
     expect(decodeMeta(JSON.stringify({ ...meta, bpm: 92.5 }))?.bpm).toBe(92.5);
   });
 
+  /* テンポトラック（#216）もバージョンを上げずに足したフィールド。 */
+  describe("tempoMap（#216）", () => {
+    const MEDLEY = [
+      { beat: 0, bpm: 120 },
+      { beat: 16, bpm: 60 },
+    ];
+
+    it("点が 2 つ以上の並びは往復する。bpm は先頭の点にそろう", () => {
+      const read = decodeMeta(encodeMeta({ ...meta, bpm: 120, tempoMap: MEDLEY }));
+      expect(read?.tempoMap).toEqual(MEDLEY);
+      expect(read?.bpm).toBe(120);
+      expect(decodeMeta(JSON.stringify({ ...meta, bpm: 99, tempoMap: MEDLEY }))?.bpm).toBe(120);
+    });
+
+    it("無い保存（点が 1 つ・導入前）は今までと同じ形で読める", () => {
+      const read = decodeMeta(JSON.stringify(meta));
+      expect(read && "tempoMap" in read).toBe(false);
+      expect(read?.bpm).toBe(96);
+    });
+
+    it("崩れた並びは直して読み、直せなければ bpm だけのテンポで読む（プロジェクトごと捨てない）", () => {
+      /* 並びが乱れている・数でない点・範囲外の BPM。 */
+      const messy = [{ beat: 16, bpm: 999 }, { beat: "x", bpm: 1 }, { beat: 0, bpm: 120 }];
+      expect(decodeMeta(JSON.stringify({ ...meta, tempoMap: messy }))?.tempoMap).toEqual([
+        { beat: 0, bpm: 120 },
+        { beat: 16, bpm: 240 },
+      ]);
+      for (const bad of [[], "x", 5, [{ beat: Number.NaN, bpm: 1 }], { beat: 0, bpm: 120 }]) {
+        const read = decodeMeta(JSON.stringify({ ...meta, tempoMap: bad }));
+        expect(read).not.toBeNull();
+        expect(read && "tempoMap" in read).toBe(false);
+        expect(read?.bpm).toBe(96);
+      }
+      /* 0 拍の点が無ければ bpm で足す。 */
+      expect(decodeMeta(JSON.stringify({ ...meta, tempoMap: [{ beat: 8, bpm: 70 }] }))?.tempoMap).toEqual([
+        { beat: 0, bpm: 96 },
+        { beat: 8, bpm: 70 },
+      ]);
+      /* 点が 1 つに落ちた並びは書かない形にそろえ、その点のテンポを bpm にする。 */
+      const one = decodeMeta(JSON.stringify({ ...meta, tempoMap: [{ beat: 0, bpm: 140 }] }));
+      expect(one && "tempoMap" in one).toBe(false);
+      expect(one?.bpm).toBe(140);
+    });
+  });
+
   /* 小節 / 時間の表示（#211）もバージョンを上げずに足したフィールド。 */
   it("timeDisplay は往復し、無い保存（小節表示の導入前）は無いまま読める", () => {
     expect(decodeMeta(encodeMeta({ ...meta, timeDisplay: "bars" }))?.timeDisplay).toBe("bars");

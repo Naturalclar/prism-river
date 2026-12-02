@@ -170,6 +170,22 @@ describe("parseSmf", () => {
   });
 });
 
+describe("テンポの並び（#216）", () => {
+  it("テンポのイベントを拍（4 分音符）と BPM の並びにする", () => {
+    const note = [...varInt(0), 0x90, 60, 100, ...varInt(480), 0x80, 60, 0];
+    const song = parseSmf(smf([[...tempo(0, 500_000), ...tempo(1920, 1_000_000), ...note]]));
+    expect(song.tempos).toEqual([
+      { beat: 0, bpm: 120 },
+      { beat: 4, bpm: 60 },
+    ]);
+  });
+
+  it("テンポのイベントが無いファイルは持たない", () => {
+    const song = parseSmf(smf([[...varInt(0), 0x90, 60, 100, ...varInt(480), 0x80, 60, 0]]));
+    expect(song.tempos).toBeUndefined();
+  });
+});
+
 describe("midiToHz", () => {
   it("A4 = 69 が 440Hz、オクターブで倍になる", () => {
     expect(midiToHz(69)).toBeCloseTo(440, 6);

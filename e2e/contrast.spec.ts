@@ -48,6 +48,7 @@ const TARGETS = [
   ".drumpanel .fx-top b",
   ".rollpanel .fx-top b",
   ".buspot .busname", // Deck のバス名（#209 で名前を付けられるボタンになった）
+  ".tl-label", // テンポのレーンの BPM（#216）
 ];
 
 type RGBA = [number, number, number, number];
@@ -148,6 +149,11 @@ for (const scheme of ["dark", "light"] as const) {
       await press("a のエフェクト");
       await expect(page.getByTestId("fxpanel")).toBeVisible();
       await expect(page.getByTestId("track-head").first()).toHaveClass(/selected/);
+
+      /* テンポのレーン（#216）は普段たたんであるので開く。 */
+      await openMenu(page, "プロジェクト");
+      await page.getByTestId("tempolane").click();
+      await expect(page.locator(".tl-label")).toHaveCount(1);
 
       const rows = await collect(page);
       for (const sel of TARGETS.filter((t) => !vp.skip.includes(t)))

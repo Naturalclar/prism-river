@@ -127,7 +127,7 @@ export function Deck({
         </button>
       </div>
 
-      <Clock bpm={snap.bpm} sig={snap.timeSig} display={snap.timeDisplay} tempoLocked={snap.tempoLocked} />
+      <Clock bpm={snap.bpm} tempo={snap.tempoMap} sig={snap.timeSig} display={snap.timeDisplay} tempoLocked={snap.tempoLocked} />
 
       <div className="pot">
         <label htmlFor="mVol">Master</label>
@@ -332,6 +332,31 @@ export function Deck({
             onClick={() => engine.setGridSnap(!snap.gridSnap)}
           >
             拍にスナップ {snap.gridSnap ? "ON" : "OFF"}
+          </button>
+          {/* テンポのレーン（#216）。ルーラーの下に開く。Deck 本体には足さない（幅が無い）。 */}
+          <button
+            role="menuitemcheckbox"
+            tabIndex={-1}
+            aria-checked={snap.tempoLane}
+            data-testid="tempolane"
+            title="ルーラーの下にテンポのレーンを出す。曲の途中でテンポを変える点を足したり動かしたりできる"
+            onClick={() => engine.toggleTempoLane()}
+          >
+            テンポのレーン {snap.tempoLane ? "ON" : "OFF"}
+          </button>
+          <button
+            role="menuitem"
+            tabIndex={-1}
+            data-testid="tempo-add"
+            disabled={snap.tempoLocked}
+            title={
+              snap.tempoLocked
+                ? "録音中はテンポを変えられません（録音を止めてから変えてください）"
+                : "再生位置（拍に吸着）にテンポの点を足す。テンポは今のまま。レーンが閉じていれば開く"
+            }
+            onClick={() => engine.addTempoPointAtPlayhead()}
+          >
+            再生位置にテンポの点を足す
           </button>
           {savedAt !== null && idle && (
             <button role="menuitem" tabIndex={-1} disabled={storeBusy} onClick={onRestore}>

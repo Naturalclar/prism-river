@@ -29,6 +29,12 @@ export type MidiSong = {
   format: number;
   /** 使われているチャンネル（昇順）。 */
   channels: number[];
+  /**
+   * ファイルのテンポの並び（#216）。位置は頭からの 4 分音符の数、`bpm` はそこからの
+   * テンポ（丸めていない生の値）。テンポのイベントが無いファイルは無い（SMF の既定は
+   * 120BPM）。空のプロジェクトに読み込んだときに、プロジェクトのテンポトラックにする。
+   */
+  tempos?: { beat: number; bpm: number }[];
 };
 
 /** 解析できない理由を伝えるための型。呼び出し側はこの message をそのまま出せる。 */
@@ -199,10 +205,8 @@ export function parseSmf(input: ArrayBuffer | Uint8Array): MidiSong {
     at = start + len;
   }
 
-  const tickToSec = makeTickToSec(
-    events.filter((e): e is Extract<RawEvent, { kind: "tempo" }> => e.kind === "tempo"),
-    tpqn,
-  );
+  const tempoEvents = events.filter((e): e is Extract<RawEvent, { kind: "tempo" }> => e.kind === "tempo");
+  const tickToSec = makeTickToSec(tempoEvents, tpqn);
 
   /* 同じ tick の中では program → note on の順に効かせたいので、種類でも並べる。 */
   const order = { tempo: 0, program: 1, off: 2, on: 3 } as const;
@@ -269,6 +273,9 @@ export function parseSmf(input: ArrayBuffer | Uint8Array): MidiSong {
     /* Set から起こした新しい配列なので、その場で並べてよい。 */
     // oxlint-disable-next-line no-array-sort
     channels: [...new Set(notes.map((n) => n.channel))].sort((x, y) => x - y),
+    ...(tempoEvents.length
+      ? { tempos: tempoEvents.map((e) => ({ beat: e.tick / tpqn, bpm: 60_000_000 / e.usPerQuarter })) }
+      : {}),
   };
 }
 

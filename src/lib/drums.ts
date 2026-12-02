@@ -55,6 +55,7 @@ import {
   timeSigLabel,
   type TimeSig,
 } from "./grid";
+import { constantBpm, localSec, type LocalTempo } from "./tempomap";
 
 /** 音色。増やすなら格子の行が増えるだけで、展開もレンダーも変わらない。 */
 export const DRUM_VOICES = ["kick", "snare", "hatClosed", "hatOpen"] as const;
@@ -126,8 +127,10 @@ export function storedBars(p: DrumPattern): number {
 }
 
 /** パターン全体の長さ（秒）。`bpm` はプロジェクトのテンポ。 */
-export function patternDuration(p: DrumPattern, bpm: number): number {
-  return stepsDuration(bpm, patternSteps(p));
+export function patternDuration(p: DrumPattern, tempo: number | LocalTempo): number {
+  const bpm = typeof tempo === "number" ? tempo : constantBpm(tempo);
+  /* 変わり目をまたぐパターン（#216）は、最後のステップの終わりまでを区間ごとに数える。 */
+  return bpm === null ? localSec(tempo as LocalTempo, patternSteps(p)) : stepsDuration(bpm, patternSteps(p));
 }
 
 const emptyRow = (n: number): boolean[] => Array.from({ length: n }, () => false);
@@ -457,14 +460,18 @@ export function applyPreset(p: DrumPattern, id: PresetId, sig: TimeSig): DrumPat
  * ループの仕組みを持たなくてよい（既存の「1トラック＝1 AudioBuffer」に乗る）。
  * `bpm` はプロジェクトのテンポ（#214）。
  */
-export function expandPattern(p: DrumPattern, bpm: number): DrumHit[] {
-  const step = stepSec(bpm);
+export function expandPattern(p: DrumPattern, tempo: number | LocalTempo): DrumHit[] {
+  const bpm = typeof tempo === "number" ? tempo : constantBpm(tempo);
+  /* テンポの変わり目をまたぐパターン（#216）は、パターンの頭から見たテンポトラックで
+     秒に開く。変わり目より後ろの打点は新しいテンポの間隔で並ぶ。 */
+  const step = bpm === null ? 0 : stepSec(bpm);
+  const at = (i: number) => (bpm === null ? localSec(tempo as LocalTempo, i) : i * step);
   const total = patternSteps(p);
   const hits: DrumHit[] = [];
   for (let i = 0; i < total; i++) {
     for (const voice of DRUM_VOICES) {
       const r = p.hits[voice];
-      if (r[i % r.length]) hits.push({ voice, atSec: i * step, velocity: 1 });
+      if (r[i % r.length]) hits.push({ voice, atSec: at(i), velocity: 1 });
     }
   }
   return hits;
