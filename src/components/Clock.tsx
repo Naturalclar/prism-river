@@ -22,7 +22,7 @@ import { Tempo } from "./Tempo";
  * （`/ 17.1.1`）で書くと「16 小節ぶん」なのか「17 小節目」なのか読み違えるうえ、
  * 小節表示のあいだも秒の手がかりが 1 つ残る。
  */
-export function Clock({ bpm, display }: { bpm: number; display: TimeDisplay }) {
+export function Clock({ bpm, display, tempoLocked }: { bpm: number; display: TimeDisplay; tempoLocked: boolean }) {
   const pos = useRef<HTMLButtonElement>(null);
   const len = useRef<HTMLElement>(null);
   const bars = display === "bars";
@@ -64,7 +64,7 @@ export function Clock({ bpm, display }: { bpm: number; display: TimeDisplay }) {
         {bars ? "1.1.1" : "00:00.00"}
       </button>
       <span className="clock-side">
-        <Tempo bpm={bpm} />
+        <Tempo bpm={bpm} locked={tempoLocked} />
         <i ref={len}>/ 00:00.00</i>
       </span>
     </div>

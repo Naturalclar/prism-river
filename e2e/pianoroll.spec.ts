@@ -317,8 +317,10 @@ test("ストレッチを掛けた打ち込みも、テンポを変えると掛�
   await expect(page.locator(".clock i")).toHaveText("/ 00:04.00", { timeout: 20_000 });
 
   await setTempo(page, 60);
+  /* 全長は作り直しが載る前から載った後の長さで出る（#215）ので、載ったことはログで待つ。 */
+  await expect(page.getByTestId("log")).toContainText("60BPM / 1小節", { timeout: 30_000 });
   /* 1小節 4 秒（60BPM）× ストレッチ 2 倍＝8 秒。 */
-  await expect(page.locator(".clock i")).toHaveText("/ 00:08.00", { timeout: 30_000 });
+  await expect(page.locator(".clock i")).toHaveText("/ 00:08.00");
   await expect(page.getByTestId("log")).not.toContainText("失敗");
   await expect(page.getByTestId("stretch-tempo-val")).toHaveText("0.50x");
   /* 格子の中身は変わらない。 */

@@ -40,6 +40,7 @@ import {
 } from "../lib/rectake";
 import { DEFAULT_TIME_DISPLAY, isTimeDisplay, meterOf, snapGridSec, type TimeDisplay } from "../lib/bars";
 import { DEFAULT_BPM, normalizeBpm } from "../lib/grid";
+import { beatMover, type BeatMemo } from "../lib/beatpos";
 import { normalizeMetronomeVol } from "../lib/metronome";
 import { Metronome, type ClickClock } from "./metronome";
 import { clampLoop, loopEnd, loopStart, makeLoop, type LoopRange } from "../lib/loop";
@@ -187,6 +188,10 @@ type Trash = {
     }
 );
 
+/** 2 つのループ区間が同じ値か（どちらも無い、も同じ）。 */
+const sameLoop = (a: LoopRange | null, b: LoopRange | null): boolean =>
+  a === b || (a !== null && b !== null && a.start === b.start && a.end === b.end);
+
 /**
  * テイクのバッファを差し替える（ストレッチの掛け直し・解除）。
  *
@@ -299,6 +304,27 @@ export class Engine {
   private masterVol = DEFAULT_MASTER_VOL;
   /** プロジェクトのテンポ（BPM・#210）。曲全体で 1 つ。拍子は 4/4 固定（変更は #219）。 */
   private bpm = DEFAULT_BPM;
+  /**
+   * 直前のテンポ変更で動かした位置の控え（#215）。テンポを何度変えても誤差を重ねず、
+   * 元のテンポへ戻したら元の位置へちょうど戻すためのもの（`lib/beatpos.ts`）。
+   * 保存はしない——読み込み直した後は、その時点の位置が新しい元の値になる。
+   */
+  private beatMemo: BeatMemo | null = null;
+  /**
+   * テンポの変更で切り詰められたループ区間の、切り詰める前の値（#215）。
+   *
+   * 音声は伸びないので、遅くすると区間が曲の終わりより先に出て、`touched()` が
+   * 全長で切り詰める（収まらなければ区間ごと消える）。切り詰めた値だけを次の変更で
+   * 動かすと、↓↑ のたびに区間が縮み、消えた区間は戻らない。`want` に切り詰める前の
+   * 区間（`bpm` のときの秒）を、`got` に切り詰めた結果を控えておき、次のテンポ変更の
+   * ときに区間がまだ `got` のままなら、`want` のほうを動かして切り詰め直す。
+   *
+   * ユーザーが区間を引き直す・解除する、新規・読み込みで捨てる。別の理由（トラックの
+   * 削除など）で区間が変わっていれば `got` と合わないので使われない。保存はしない。
+   * `beatMemo` には混ぜない——あちらは値で引くので、切り詰めた端（＝全長）と同じ値の
+   * 無関係な位置まで巻き込む。
+   */
+  private loopWanted: { want: LoopRange; got: LoopRange | null; bpm: number } | null = null;
   /* メトロノーム（#213）。ON / OFF と音量は端末の設定で、プロジェクトには載せない
      （`lib/store.ts` の metronomeOn のコメント）。新規プロジェクトでも戻さない。 */
   private metroOn = metronomeOn();
@@ -479,6 +505,7 @@ export class Engine {
       bouncing: this.bouncing,
       exporting: this.exporting,
       recording: this.rec !== null,
+      tempoLocked: this.tempoLocked(),
       openingMic: this.openingMic,
       recTakeId: this.take ? `${this.recSeq}-${this.recPassNo}` : null,
       recTrackId: this.take ? this.recLane : null,
@@ -962,6 +989,10 @@ export class Engine {
    * Track をまるごと取ってあるので、音量・パン・ソロ / ミュート・バス・トリム・
    * フェード・FX・ストレッチ・パターン・テイクはそのまま。外した配線だけ
    * 組み直す。戻せたら true。
+   *
+   * 消している間にテンポが変わっていても、位置は消したときの拍に戻る（#215）。
+   * 取ってある Track / テイクの `offset` は `setBpm` が一緒に動かしているので、
+   * ここでは何もしない。
    */
   restoreRemoved(): boolean {
     const s = this.trash;
@@ -1442,6 +1473,7 @@ export class Engine {
     this.halt(true);
     this.seekAt = 0;
     this.loop = null;
+    this.loopWanted = null;
     while (this.tracks.length) this.detach(this.tracks[0]);
     /* 前のプロジェクトのトラックを新しいプロジェクトへ戻せてしまわないように（#159）。 */
     this.trash = null;
@@ -1561,6 +1593,7 @@ export class Engine {
     this.halt(true);
     this.seekAt = 0;
     this.loop = null;
+    this.loopWanted = null;
     while (this.tracks.length) this.detach(this.tracks[0]);
     /* 読み込んだプロジェクトへ、前のプロジェクトのトラックを戻せないように（#159）。 */
     this.trash = null;
@@ -2569,37 +2602,103 @@ export class Engine {
    * プロジェクトのテンポを変える（#210）。範囲外は 40〜240 に丸め、数でない値は
    * 無視する。変わったら自動保存の対象にする（#104 のループ区間と同じ扱い）。
    *
-   * ドラム / 打ち込みはこのテンポで鳴るので、全部レンダーし直す（#214）。クリップの
-   * 長さ（`bars` 小節ぶん）も変わる。読み込んだ音声・録音・MIDI キーボードの録音
-   * （#56）・`.mid`（#46）は自分の時間を持っているので変えない。
+   * **位置は拍に付いて動く**（#215）。クリップの開始位置（`offset`。退避中のテイクと、
+   * 「元に戻す」用に取ってあるトラック / テイクも）・ループ区間・再生位置を、変える前の
+   * テンポでの拍の位置を保つように動かす（3 小節目の頭にあったものは 3 小節目の頭。
+   * `新しい秒 = 古い秒 × 古いBPM / 新しいBPM`）。動かすのは位置だけで、読み込んだ
+   * 音声・録音・MIDI キーボードの録音（#56）・`.mid`（#46）の中身と長さ、トリム、
+   * フェードは秒のまま変えない（速さも高さも変わらない）。
    *
-   * 作り直すものがあるときは `touched()` で締める: これから音が変わるので、今ある
-   * レンダー結果は古くなる。レンダーが終わるたびにもう一度 `touched()` が走る
-   * （`renderDrumsInto` / `renderRollInto`）。作り直すものが無ければ音は変わらない
-   * ので、レンダー結果は捨てずに `emit()` ＋保存の通知だけにする。
+   * ドラム / 打ち込みはこのテンポで鳴るので、全部レンダーし直す（#214）。こちらは
+   * クリップの長さ（`bars` 小節ぶん）も変わる。レンダーが載るまでの間も、全長は
+   * 載った後の長さで数える（`total()`）ので、ループ区間を古い全長で切り詰めない。
+   *
+   * 何かが動いた・作り直すものがあるときは `touched()` で締める（今あるレンダー結果は
+   * 古くなる）。作り直しはレンダーが終わるたびにもう一度 `touched()` が走る
+   * （`renderDrumsInto` / `renderRollInto`）。0 秒のクリップだけでループ区間も無い
+   * ときは何も動かず音も変わらないので、レンダー結果は捨てずに `emit()` ＋保存の
+   * 通知だけにする。
+   *
+   * 再生位置も拍に付ける（止めていれば、再生を押すと同じ小節から続く）。再生中は
+   * 組み直して、同じ拍から鳴らし続ける。組み直しは 1 回だけ: ドラム / 打ち込みが
+   * あれば、その作り直しが全部載った所（`rebuildAfterRetime`）で、無ければその場で。
+   * 音声は伸び縮みしないので、クリップの中で鳴っている場所は変わる（同じ拍に当たる
+   * 所へ飛ぶ）。
+   *
+   * **録音中は変えない。** 録音中は再生を組み直さない（#173）ので、クリップを動かしても
+   * 聴こえている伴奏は元の位置のままになり、録り始めの位置（秒で控えてある）に置く
+   * テイクが、聴いていた音からずれる。止めてからデコードが済むまでの間も同じ。
+   *
+   * 取り消し（Ctrl+Z）の対象ではない（取り消せるのは直前の削除だけ・#159）。元の
+   * テンポを入れ直せば、位置は元の値へちょうど戻る（`beatMemo`）。
    */
   setBpm(v: number): void {
     if (!Number.isFinite(v)) return;
     const next = normalizeBpm(v);
     if (next === this.bpm) return;
-    this.bpm = next;
-    /* #215 はここに入る: クリップの開始位置（`offset`、退避中のテイクも）とループ
-       区間を、変える前のテンポでの拍の位置を保つように動かす（3 小節目の頭に
-       あったものは 3 小節目の頭）。この PR では位置は秒のまま動かさず、下で
-       ドラム / 打ち込みの長さだけが変わる。
-
-       #215 への申し送り: `touched()` はループ区間を `total()` で切り詰める。下の
-       `touched()` の時点では `total()` はまだ**作り直す前の長さ**で、その後も
-       1 本載るたびの `touched()` が、途中の全長で切り詰める。一度切り詰めた区間は
-       戻らない（120 で 1〜4 秒の区間が、240 にすると 1〜2 秒になり、120 に戻しても
-       1〜2 秒のまま）。ループ区間を拍で動かすときは、切り詰めを全部の作り直しが
-       載った後（`rebuildAfterRetime` で待ちが無くなった所）に回すこと。 */
-    if (this.retimePatterns() > 0) {
-      this.touched();
+    if (this.tempoLocked()) {
+      /* 欄と TAP は録音中は押せなくしてある（`Snapshot.tempoLocked`）。ここは念のための
+         最後の砦。何も変えていないので、直前の削除の取り消しは終えない（`takeLocked` と同じ）。 */
+      this.report("録音中はテンポを変えられません。録音を止めてから変えてください。");
       return;
     }
-    this.emit();
-    this.notifyProjectChanged();
+    /* 再生位置は、クリップを動かす前の全長で読む。 */
+    const at = this.now();
+    const mover = beatMover(this.beatMemo, this.bpm, next);
+    let moved = false;
+    const shift = (sec: number): number => {
+      const to = mover.move(sec);
+      if (to !== sec) moved = true;
+      return to;
+    };
+    for (const t of this.tracks) for (const k of eachTake<Take>(t)) k.offset = shift(k.offset);
+    /* 前の変更で切り詰められた区間は、切り詰める前の値のほうを動かす（`loopWanted`）。 */
+    const held = this.loopWanted;
+    const from = held && held.bpm === this.bpm && sameLoop(this.loop, held.got) ? held.want : this.loop;
+    const want = from ? { start: shift(from.start), end: shift(from.end) } : null;
+    this.loop = want;
+    /* 消してあるものも一緒に動かす。戻したときに、消したときの拍の位置へ戻る（#159）。
+       音には効かないので `moved` には数えない。 */
+    if (this.trash?.kind === "track") {
+      for (const k of eachTake<Take>(this.trash.track)) k.offset = mover.move(k.offset);
+    } else if (this.trash) {
+      for (const { take } of this.trash.items) take.offset = mover.move(take.offset);
+    }
+    const seek = mover.move(at);
+    this.beatMemo = mover.memo;
+    this.bpm = next;
+    const retimed = this.retimePatterns() > 0;
+    /* 区間はここで全長に収める。下の `play()` はその場で `tick()` を回すので、区間の頭が
+       全長より先のまま鳴らし直すと、折り返し → 鳴らし直し → 折り返し…が止まらない
+       （`touched()` の切り詰めでは遅い）。 */
+    this.loop = clampLoop(want, this.total());
+    /* 音声は伸びないので、遅くすると再生位置の拍が曲の終わりより先になることがある。 */
+    this.seekAt = Math.min(this.total(), seek);
+    if (this.playing && retimed) {
+      /* 作り直しが載ったら全トラックぶんで 1 回組み直す（`rebuildAfterRetime`）ので、
+         ここでは組み直さない（2 回止まり直すことになる）。それまでは今鳴っている音が
+         そのまま続き、載った所で新しい位置・新しい長さの音へ 1 回で切り替わる。
+         再生位置の数え方だけ、いまこの瞬間から新しい秒に替える。鳴り出す前
+         （予約中）なら、鳴り出す時刻はそのまま。 */
+      this.startedAt = Math.max(this.startedAt, this.ctx?.currentTime ?? 0);
+      this.retimeRebuild = true;
+    } else if (this.playing) {
+      this.halt(true);
+      this.play();
+    }
+    /* プレイヘッドと時計の描き直しは、下の `touched()` / `emit()` に入っている。 */
+    if (moved || retimed) this.touched();
+    else {
+      this.emit();
+      this.notifyProjectChanged();
+    }
+    /* `touched()` が区間を全長で切り詰めていたら、切り詰める前の値を控える。 */
+    this.loopWanted = want && !sameLoop(this.loop, want) ? { want, got: this.loop, bpm: next } : null;
+  }
+
+  /** テンポを変えられない間か（録音中と、止めてからテイクが載るまで）。理由は `setBpm`。 */
+  private tempoLocked(): boolean {
+    return this.rec !== null || this.take !== null;
   }
 
   /**
@@ -3224,7 +3323,20 @@ export class Engine {
   /* ── トランスポート ────────────────────────────────────────────────── */
 
   total(): number {
-    return this.tracks.reduce((m, t) => Math.max(m, t.offset + (t.trimEnd - t.trimStart)), 0);
+    return this.tracks.reduce((m, t) => Math.max(m, t.offset + this.lengthOf(t)), 0);
+  }
+
+  /**
+   * クリップの長さ（秒）。テンポを変えた直後、ドラム / 打ち込みの作り直しが載るまでは、
+   * トリムが「前のテンポの秒数」のまま残っている（#214）。位置とループ区間はもう
+   * 新しいテンポの秒へ動いている（#215）ので、長さも載った後の値（尺は BPM に
+   * 反比例）で数える。古い長さのまま全長を出すと、遅くしたときに、動かしたばかりの
+   * ループ区間や再生位置が「全長の外」として切り詰められ、戻らなくなる。
+   * 保存（`projectMetaOf`）が同じ比率を先に掛けているのと同じ考え方。
+   */
+  private lengthOf(t: Track): number {
+    const len = t.trimEnd - t.trimStart;
+    return t.patternBpm === null || t.patternBpm === this.bpm ? len : rescaleSeconds(len, this.bpm, t.patternBpm);
   }
 
   now(): number {
@@ -3361,6 +3473,7 @@ export class Engine {
    */
   setLoop(a: number, b: number): LoopRange | null {
     this.cancelComparison();
+    this.loopWanted = null;
     this.loop = makeLoop(a, b, this.total());
     if (this.loop) {
       this.looping = true;
@@ -3374,6 +3487,8 @@ export class Engine {
 
   clearLoop(): void {
     this.cancelComparison();
+    /* テンポの変更で消えた区間（`loopWanted`）も、解除したら戻さない。 */
+    this.loopWanted = null;
     if (!this.loop) return;
     this.loop = null;
     this.say("ループ範囲を解除しました（全体を繰り返します）。");
@@ -3399,13 +3514,19 @@ export class Engine {
     const dur = this.total();
     /* ループ中で区間があれば、折り返しは全長ではなく区間の終わりで起きる（#88）。
        区間の外から再生を始めた場合は、区間の終わりを通過した時点で頭へ入る。 */
-    const end = this.looping ? loopEnd(this.loop, dur) : dur;
+    /* 区間の頭が全長より先にあるなら、区間は無いものとして全体を繰り返す。そのまま頭へ
+       折り返すと、折り返した先がもう終わりの先なので、下の `play()` → `tick()` が同じ
+       判定に戻ってきて止まらない（スタックがあふれる）。区間は編集のたびに全長へ
+       切り詰めている（`touched()`）ので普段は起きないが、切り詰める前に鳴らし直す
+       経路が 1 つでもあると固まるので、ここでも守る（#215 のレビュー指摘）。 */
+    const range = this.loop && this.loop.start < dur - 0.001 ? this.loop : null;
+    const end = this.looping ? loopEnd(range, dur) : dur;
     this.emitFrame();
     if (dur > 0 && t >= end - 0.001) {
       if (this.looping) {
         /* 折り返しを検出した時刻。再生はここから予約ぶん止まる。 */
         const wrapAt = this.ctx?.currentTime ?? 0;
-        this.seekAt = loopStart(this.loop);
+        this.seekAt = loopStart(range);
         this.halt(true);
         this.play();
         this.markRecPass(wrapAt);
