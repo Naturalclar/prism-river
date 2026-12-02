@@ -4,8 +4,6 @@ import type { Snapshot } from "../audio/engine";
 import {
   BARS_MAX,
   BARS_MIN,
-  BPM_MAX,
-  BPM_MIN,
   DRUM_VOICES,
   PRESET_IDS,
   PRESET_LABEL,
@@ -55,20 +53,11 @@ export function DrumPanel({ snap }: { snap: Snapshot }) {
         ))}
       </div>
 
-      <div className="head-pot">
-        <span>BPM</span>
-        <input
-          type="range"
-          min={BPM_MIN}
-          max={BPM_MAX}
-          step={1}
-          value={p.bpm}
-          data-testid="drum-bpm"
-          aria-label={`${t.name} の BPM`}
-          onChange={(e) => engine.setDrumBpm(t.id, e.currentTarget.valueAsNumber)}
-        />
-        <em>{p.bpm}</em>
-      </div>
+      {/* テンポはプロジェクトに 1 つだけ（#214）。ここでは変えられないので、
+          どのテンポで鳴っているかだけを見せる。変えるのは上の LCD。 */}
+      <small className="drum-note" data-testid="drum-tempo">
+        {snap.bpm} BPM（プロジェクトのテンポ）
+      </small>
 
       <div className="head-pot">
         <span>小節</span>

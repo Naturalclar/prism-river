@@ -175,8 +175,11 @@ for (const width of [1440, 390]) {
       // oxlint-disable-next-line no-await-in-loop
       await expect.poll(() => page.locator(".rack-list").evaluate((el) => el.scrollTop)).toBe(top);
       const head = page.getByTestId("track-head").nth(i);
+      /* 名前のボタン（#236）は除く。名前行は 14px で 24px の判定は取れない（行の高さを変えると
+         110px に収まらない）が、マウスではヘッダの空いた所を押しても同じく選べる（WCAG 2.5.8 の
+         「同じ機能の別の部品」の例外）。名前のボタンはキーボードで選ぶための入口。 */
       // oxlint-disable-next-line no-await-in-loop
-      buttons.push(...(await measureHits(head.locator("button"))));
+      buttons.push(...(await measureHits(head.locator("button:not(.head-name)"))));
       // oxlint-disable-next-line no-await-in-loop
       sliders.push(...(await measureHits(head.locator('input[type="range"]'))));
     }
