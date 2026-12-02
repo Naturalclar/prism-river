@@ -1,9 +1,9 @@
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, load, makeTone, menu, savedProject, setRange, test, type Page } from "./helpers";
+import { expect, load, makeTone, menu, savedProject, setRange, setTempo, test, type Page } from "./helpers";
 import { makeGarbage, putCopy } from "./fixture";
-import { buildZip } from "../src/lib/zip";
+import { buildZip, readZip } from "../src/lib/zip";
 
 /**
  * #81: プロジェクトを1ファイル（.prism・無圧縮 ZIP）に書き出す / 読み込む。
@@ -86,6 +86,83 @@ test("ドラムを含むプロジェクトが格子の中身ごと往復する",
   await page.getByRole("button", { name: "ドラム 1 のドラム", exact: true }).click();
   await expect(page.getByTestId("drum-kick-0")).toHaveAttribute("aria-pressed", "false");
   await expect(page.getByTestId("drum-kick-4")).toHaveAttribute("aria-pressed", "true");
+});
+
+/** .prism の中身を取り出す。パターンの JSON（audio/N.json）は文字列で読む。 */
+function prismEntries(path: string) {
+  const bytes = readFileSync(path);
+  return readZip(new Uint8Array(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength)));
+}
+
+const text = (data: Uint8Array) => new TextDecoder().decode(data);
+
+/* #214: パターンは自分の BPM を持たない。テンポは project.json の 1 か所だけ。 */
+test("90BPM のドラムと打ち込みが、テンポごと往復する。パターンには bpm を書かない", async ({ page }) => {
+  await setTempo(page, 90);
+  await menu(page, "追加", "ドラムを追加");
+  await menu(page, "追加", "打ち込みを追加");
+  await expect(page.locator(".clock i")).toHaveText("/ 00:05.33");
+
+  const prism = await exportPrism(page, "tempo90.prism");
+  const entries = prismEntries(prism);
+  const patterns = entries.filter((e) => e.name.startsWith("audio/")).map((e) => JSON.parse(text(e.data)));
+  expect(patterns).toHaveLength(2);
+  for (const p of patterns) expect(p).not.toHaveProperty("bpm");
+  expect(JSON.parse(text(entries.find((e) => e.name === "project.json")!.data)).bpm).toBe(90);
+
+  await wipeAndReload(page);
+  await expect(page.getByTestId("bpm")).toHaveValue("120");
+  await page.setInputFiles("[data-testid=picker]", prism);
+  await expect(page.getByTestId("track-head")).toHaveCount(2, { timeout: 10_000 });
+  await expect(page.getByTestId("bpm")).toHaveValue("90");
+  await expect(page.locator(".clock i")).toHaveText("/ 00:05.33");
+});
+
+test("パターンに bpm が残っている古い保存も読める。bpm は捨てて、プロジェクトのテンポで鳴らす（#214）", async ({ page }) => {
+  /* ロールを開いてもラックのヘッドを押せるよう、縦を広げておく。 */
+  await page.setViewportSize({ width: 1280, height: 1100 });
+  await menu(page, "追加", "ドラムを追加");
+  await menu(page, "追加", "打ち込みを追加");
+  await page.getByTestId("roll-60-8").click();
+  await expect(page.getByTestId("roll-60-8")).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByTestId("log")).toContainText("1音", { timeout: 10_000 });
+  const prism = await exportPrism(page, "fresh.prism");
+
+  /* #214 より前の形に書き直す: パターンごとに bpm（ここでは 60）を持ち、
+     プロジェクトのテンポ（#210）はまだ無い。 */
+  const old = prismEntries(prism).map((e) => {
+    if (e.name === "project.json") {
+      const { bpm: _bpm, ...meta } = JSON.parse(text(e.data));
+      return { name: e.name, data: new TextEncoder().encode(JSON.stringify(meta)) };
+    }
+    if (e.name.startsWith("audio/")) {
+      return { name: e.name, data: new TextEncoder().encode(JSON.stringify({ bpm: 60, ...JSON.parse(text(e.data)) })) };
+    }
+    return e;
+  });
+  const dir = mkdtempSync(join(tmpdir(), "prism-"));
+  const file = join(dir, "old-bpm.prism");
+  writeFileSync(file, buildZip(old));
+
+  await wipeAndReload(page);
+  await setTempo(page, 96);
+  await page.setInputFiles("[data-testid=picker]", putCopy("old-bpm.prism", file));
+  await expect(page.getByTestId("log")).toContainText("old-bpm.prism を開きました", { timeout: 10_000 });
+  await expect(page.getByTestId("track-head")).toHaveCount(2);
+  /* テンポの無い保存は 120。パターンの 60 は使わない（使えば 8 秒になる）。 */
+  await expect(page.getByTestId("bpm")).toHaveValue("120");
+  await expect(page.locator(".clock i")).toHaveText("/ 00:04.00");
+  await expect(page.getByTestId("log")).not.toContainText("失敗");
+
+  /* 中身は残っている。そのまま書き出しても、bpm はもう書かれない。 */
+  await page.getByRole("button", { name: "打ち込み 1 のロール", exact: true }).click();
+  await expect(page.getByTestId("roll-60-8")).toHaveAttribute("aria-pressed", "true");
+  await page.getByRole("button", { name: "ドラム 1 のドラム", exact: true }).click();
+  await expect(page.getByTestId("drum-kick-4")).toHaveAttribute("aria-pressed", "true");
+  const again = await exportPrism(page, "rewritten.prism");
+  for (const e of prismEntries(again).filter((x) => x.name.startsWith("audio/"))) {
+    expect(JSON.parse(text(e.data))).not.toHaveProperty("bpm");
+  }
 });
 
 test("壊れたファイル・新しい版のファイルは理由の分かる文言で断る", async ({ page }) => {

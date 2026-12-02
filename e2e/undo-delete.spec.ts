@@ -1,5 +1,5 @@
 import type { Locator } from "@playwright/test";
-import { expect, load, makeTone, menu, openMenu, peakMeter, setRange, test, wavWindowPeak, type Page } from "./helpers";
+import { expect, load, makeTone, menu, openMenu, peakMeter, setRange, setTempo, test, wavWindowPeak, type Page } from "./helpers";
 
 /**
  * #159: トラックの削除を取り消す。消した直後のログに「元に戻す」が出て、
@@ -134,7 +134,7 @@ test("編集待ちのあいだに消して戻したドラムも、そのあと�
   await page.getByTestId("drum-preset-empty").click();
   await expect(page.getByTestId("drum-kick-0")).toHaveAttribute("aria-pressed", "false");
   /* 長い音にしてストレッチを遅くし、その後ろに格子の編集を待たせる。 */
-  await setRange(page, '[data-testid="drum-bpm"]', 40);
+  await setTempo(page, 40);
   await setRange(page, '[data-testid="drum-bars"]', 4);
   await expect(page.getByTestId("log")).toContainText("40BPM / 4小節", { timeout: 15_000 });
 
