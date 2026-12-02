@@ -11,6 +11,11 @@ type Plan = { pair: PreparedPair; apply(): void; undo(): void; label: string };
 type Host = {
   tracks(): Track[];
   selection(): LoopRange | null;
+  /**
+   * ドラム / 打ち込みの作り直しが全部載るまで待つ（#270）。作り直しに失敗して古い音の
+   * ままなら `render_failed` で断る。
+   */
+  settle(): Promise<void>;
   render(candidate: Track[], range: LoopRange): Promise<PreparedPair>;
   listen(id: string, pair: PreparedPair, side: CompareSide): Promise<void>;
   stop(id: string): void;
@@ -94,6 +99,10 @@ export class MixPlans {
   /** `label` は、採用を履歴（#251）に積むときの表示名（「元に戻す: …」）。 */
   async prepare(revision: number, range: LoopRange, candidate: Track[], apply: () => void, undo: () => void,
     label = "ミックスの提案の採用") {
+    this.check(revision);
+    /* 作り直しが載れば編集の番号が進むので、待った後にもう一度見る。案（candidate）は
+       待つ前のトラックから作ってあり、古いテンポの音を指していることがある（#270）。 */
+    await this.host.settle();
     this.check(revision);
     const pair = await this.host.render(candidate, range);
     this.check(revision);
