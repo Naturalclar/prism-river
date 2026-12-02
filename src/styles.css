@@ -233,10 +233,52 @@ input[type=range]::-moz-range-thumb{
   left:min(0px, calc(50% - var(--hit) / 2)); right:min(0px, calc(50% - var(--hit) / 2));
 }
 
+/* レベルメーター（#242）。1 チャンネル＝1 本の帯（.lm-ch）で、濃い帯が RMS、薄い帯が今のピーク、
+   線がピークホールド。帯は transform で伸ばす（毎フレーム書くので、レイアウトを走らせない）。
+   目盛り（<s>）は帯を横切る細い切れ目で、0dB だけ明るい線にする。数字のラベルは置いていない——
+   トラックヘッダ（幅 6px の縦の帯）にも Deck（幅 40〜60px）にも、11px の字を並べる場所が無い。 */
+.lm{display:flex; gap:2px; border-radius:2px}
+.lm-h{flex-direction:column}
+.lm-v{flex-direction:row}
+.lm-ch{position:relative; display:block; flex:1 1 0; overflow:hidden; border-radius:2px; background:var(--line-strong)}
+.lm-h .lm-ch{flex:none; height:5px}
+.lm-ch i, .lm-ch s{position:absolute; display:block}
+.lm-ch i{inset:0}
+.lm-rms, .lm-peak{background:var(--good)}
+.lm-peak{opacity:.45}
+.lm-h .lm-rms, .lm-h .lm-peak{transform-origin:left center; transform:scaleX(0)}
+.lm-v .lm-rms, .lm-v .lm-peak{transform-origin:center bottom; transform:scaleY(0)}
+.lm-hold{opacity:0}
+.lm-h .lm-hold{border-right:2px solid var(--text); transform:translateX(-100%)}
+.lm-v .lm-hold{border-top:2px solid var(--text); transform:translateY(100%)}
+.lm-ch.held .lm-hold{opacity:1}
+/* いま 0dBFS を超えている間は帯ごと赤。超えた印（data-clip）は押すまで残す。 */
+.lm-ch.over .lm-rms, .lm-ch.over .lm-peak{background:var(--danger)}
+.lm[data-clip]{box-shadow:0 0 0 1px var(--panel), 0 0 0 2.5px var(--danger)}
+.lm-ch s{background:var(--panel); opacity:.75}
+.lm-h s{top:0; bottom:0; width:1px}
+.lm-v s{left:0; right:0; height:1px}
+.lm-ch s.zero{background:var(--text); opacity:1}
+/* 数字（リセットしてからの最大ピーク）。押すとリセットするボタンで、見た目は 16px の高さ、
+   当たり判定は ::before で上下へ広げて 24px（#158）。クリップしたら .tog.x と同じ赤の塗りにする。 */
+.lm-read{
+  position:relative; flex:none; height:16px; padding:0; border-radius:3px;
+  font-size:11px; line-height:16px; text-align:center; white-space:nowrap; color:var(--text-faint);
+}
+.lm-read::before{content:""; position:absolute; left:0; right:0; top:-4px; bottom:-4px}
+.lm-read:hover{color:var(--text)}
+.lm-read[data-clip]{background:var(--danger); color:var(--danger-ink)}
+.lm-read:focus-visible{outline-offset:0}
+/* マスター: 数字の下に L/R の帯。部品全体（数字 16 ＋ 間 2 ＋ 帯 12 ＝ 30px）が Deck の 38px に収まる。
+   当たり判定は帯の上まで伸ばし、メーターのどこを押してもリセットできるようにする。 */
 .meter{display:flex; flex-direction:column; gap:2px; width:60px}
-.meter span{height:5px; border-radius:2px; background:var(--line-strong); overflow:hidden}
-.meter span i{display:block; height:100%; width:0%; background:var(--good); transition:width .05s linear}
-.meter span i.hot{background:var(--danger)}
+.meter .lm-read{width:100%}
+.meter .lm-read::before{top:-4px; bottom:-14px}
+.meter .lm{pointer-events:none}
+/* バス: 名前（上の段）とフェーダーの間の隙間（#195 の 10px）に重ねる。押せない（リセットはマスターと一緒）。 */
+.buspot{position:relative}
+.lm-bus{position:absolute; left:0; right:0; top:18px; pointer-events:none}
+.lm-bus .lm-ch{height:4px}
 
 .spacer{flex:1 1 auto}
 .acts{display:flex; gap:8px; flex-wrap:wrap}
@@ -530,6 +572,11 @@ button.busname:hover, button.busname:focus-visible{text-decoration-style:solid; 
 .head-pot span{font-size:11px; letter-spacing:.08em; color:var(--text-faint); width:26px; flex:0 0 auto}
 .head-pot input{flex:1 1 auto; min-width:0}
 .head-pot em{font-style:normal; font-size:11px; color:var(--text-faint); width:30px; flex:0 0 auto; text-align:right}
+/* トラックのメーター（#242）。帯はヘッダの右の余白（10px）の中に縦に置くので、5 行の並び（#161）は
+   動かない。数字は PAN の行の右端——ヘッダに空いている行が無く、VOL の行は dB 表記（#241）が
+   入るので避けた。そのぶん PAN のスライダーが 40px 短くなる。 */
+.head .lm-track{position:absolute; right:2px; top:4px; bottom:5px; width:6px; pointer-events:none}
+.head-pot .lm-read{width:36px; margin-left:-2px}
 
 /* lane */
 .lane{
@@ -549,6 +596,10 @@ button.busname:hover, button.busname:focus-visible{text-decoration-style:solid; 
 .clip.rec canvas{position:absolute; left:0; top:0}
 /* 録り直し中（#164）: 前のテイクは鳴っていないので、薄くして下がらせる。 */
 .lane.retaking .clip:not(.rec){opacity:.35}
+/* 録音中の入力レベル（#242）。レーンの左端に貼り付け、横スクロールしても付いてくる。
+   録り直しではヘッダのメーターに出るので、ヘッダ列を開いている間は隠す。 */
+.lm-lane{position:sticky; left:4px; z-index:3; width:6px; height:98px; margin-top:6px; pointer-events:none}
+.stage:not(.rack-folded) .lane.retaking .lm-lane{display:none}
 .clip.dragging{cursor:grabbing; box-shadow:0 0 0 2px var(--accent)}
 .clip.selected{box-shadow:0 0 0 2px var(--accent)}
 /* スナップ点に吸着中（#66）。dragging より後ろに置いて枠色で上書きする。 */

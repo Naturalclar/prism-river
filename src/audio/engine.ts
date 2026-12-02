@@ -114,11 +114,13 @@ import {
   swapTake,
   takeAfterDrop,
 } from "../lib/takes";
+import type { MeterLevel } from "../lib/meter";
 import { clamp } from "../lib/time";
 import { MIN_CLIP, keepTrimOnResize, retimeTrim, trimEndTo, trimStartTo } from "../lib/trim";
 import { encodeWav } from "../lib/wav";
 import { deliverBlob, deliverWav, recordToWebm, renderMix, webmSupported } from "./bounce";
-import { connectRoom, insertFxChain, rms, scheduleFades } from "./graph";
+import { connectRoom, insertFxChain, scheduleFades } from "./graph";
+import { MeterTaps, meterAnalyser, readAnalyser } from "./meters";
 import { cloneFxChain, normalizeFxChain, type FxItem } from "../lib/fx";
 import { renderDrums } from "./drums";
 import { renderMidi } from "./midi";
@@ -273,12 +275,10 @@ export class Engine {
   private busNames: BusNames = defaultBusNames();
   /** プロジェクトを置き換えた回数（新規・読み込み・復元）。開いたままの改名の下書きを捨てる目印（#209）。 */
   private projectGen = 0;
-  private analyser: {
-    L: AnalyserNode;
-    R: AnalyserNode;
-    bL: Uint8Array<ArrayBuffer>;
-    bR: Uint8Array<ArrayBuffer>;
-  } | null = null;
+  /** マスターの L/R のメーター用。monitor の後ろ＝実際に出ていく音。 */
+  private analyser: { L: AnalyserNode; R: AnalyserNode } | null = null;
+  /** トラック別・バス別のメーターの枝（#242）。読まれたノードにだけ付く。 */
+  private taps = new MeterTaps();
 
   private tracks: Track[] = [];
   /** 録音セッション。マイクのストリームと入力レベル用のアナライザを持つ。 */
@@ -663,10 +663,8 @@ export class Engine {
     const master = ctx.createGain();
     master.gain.value = this.masterVol;
     const splitter = ctx.createChannelSplitter(2);
-    const aL = ctx.createAnalyser();
-    const aR = ctx.createAnalyser();
-    aL.fftSize = 256;
-    aR.fftSize = 256;
+    const aL = meterAnalyser(ctx);
+    const aR = meterAnalyser(ctx);
     const monitor = ctx.createGain();
     this.monitor = monitor;
     master.connect(monitor);
@@ -688,12 +686,7 @@ export class Engine {
 
     this.ctx = ctx;
     this.master = master;
-    this.analyser = {
-      L: aL,
-      R: aR,
-      bL: new Uint8Array(aL.fftSize),
-      bR: new Uint8Array(aR.fftSize),
-    };
+    this.analyser = { L: aL, R: aR };
 
     const lat = ctx.outputLatency || ctx.baseLatency;
     this.telemetry = {
@@ -2682,6 +2675,8 @@ export class Engine {
     }
     const dest = t.bus && this.busGain ? this.busGain[t.bus] : this.master;
     if (dest) t.pan.connect(dest);
+    /* 上の disconnect() はメーターの枝（#242）も外している。 */
+    this.taps.reattach(t.pan);
   }
 
   /** バスの割り当て。`null` で外して Master 直結に戻す。再生中も即座に効く。 */
@@ -3895,15 +3890,51 @@ export class Engine {
     this.raf = requestAnimationFrame(this.tick);
   };
 
-  /** L/R の RMS。0〜1。録音中はマイクの入力レベルも重ねる（無音録りに気づくため）。 */
-  levels(): [number, number] {
+  /* ── メーター（#242） ──────────────────────────────────────────────── */
+
+  /*
+   * どれも「いまの窓のピークと RMS（線形）」を返し、**鳴っていないときは null**
+   * （アナライザを読まない）。呼ぶのは `onFrame` の購読者で、React には流さない。
+   *
+   * 測るのはポスト＝実際に出ていく音だけ（本人判断）: トラックは pan の後ろ
+   * （バス / マスターへ出す音）、バスは busGain の後ろ、マスターは monitor の後ろ。
+   * ミュートやソロで鳴っていないトラックは、gain が 0 なので振れない。
+   */
+
+  /** マスターの L/R。録音の入力レベルは重ねない（録音先のトラックのメーターに出す）。 */
+  meterMaster(): [MeterLevel, MeterLevel] | null {
     const a = this.analyser;
-    const out: [number, number] = a ? [rms(a.L, a.bL), rms(a.R, a.bR)] : [0, 0];
-    if (this.rec) {
-      const v = rms(this.rec.analyser, this.rec.buf);
-      return [Math.max(out[0], v), Math.max(out[1], v)];
+    if (!a || !this.playing) return null;
+    return [readAnalyser(a.L), readAnalyser(a.R)];
+  }
+
+  meterBus(bus: BusId): MeterLevel | null {
+    if (!this.busGain || !this.playing) return null;
+    return this.taps.read(this.busGain[bus]);
+  }
+
+  /**
+   * トラックの出口。録り直しの録音先になっている間は、マイクの入力レベルを返す
+   * （無音録りに気づくため。録音先は録音が終わるまで鳴らさない＝#164 ので、
+   * 出口のレベルと混ざることはない）。
+   */
+  meterTrack(id: string): MeterLevel | null {
+    if (this.recLane === id) {
+      const input = this.meterRec();
+      if (input) return input;
     }
-    return out;
+    if (!this.playing) return null;
+    const t = this.find(id);
+    return t ? this.taps.read(t.pan) : null;
+  }
+
+  /**
+   * マイクの入力レベル。録音中だけ。新しいトラックに録っているとき（録音先の
+   * トラックがまだ無いとき）は、仮のレーンのメーターがこれを読む。再生していなくても
+   * 録音中は `recTick` がフレームを流す。
+   */
+  meterRec(): MeterLevel | null {
+    return this.rec && this.take ? readAnalyser(this.rec.analyser) : null;
   }
 
   /* ── 書き出し ──────────────────────────────────────────────────────── */

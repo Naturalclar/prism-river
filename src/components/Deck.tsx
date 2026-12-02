@@ -4,7 +4,7 @@ import { BUS_COLOR, BUS_IDS, type Snapshot } from "../audio/engine";
 import { BusName } from "./BusName";
 import { Clock } from "./Clock";
 import { DeckMenu } from "./DeckMenu";
-import { Meters } from "./Meters";
+import { BusMeter, MasterMeter } from "./LevelMeter";
 import { MetronomeKey } from "./MetronomeKey";
 
 const PLAY = "M3 2l11 6-11 6z";
@@ -140,7 +140,7 @@ export function Deck({
           value={snap.masterVol}
           onChange={(e) => engine.setMaster(e.currentTarget.valueAsNumber)}
         />
-        <Meters />
+        <MasterMeter />
       </div>
 
       {/* バスのサブミックス音量。トラック側の割り当てはヘッダのバス名のボタン。
@@ -153,6 +153,8 @@ export function Deck({
             <div className="busname-row">
               <BusName bus={b} name={snap.busNames[b]} projectGen={snap.projectGen} />
             </div>
+            {/* バスの出口（busGain の後ろ）のレベル（#242）。名前とフェーダーの間の隙間に重ねる。 */}
+            <BusMeter bus={b} />
             <input
               type="range"
               id={`busvol-${b}`}

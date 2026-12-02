@@ -16,6 +16,7 @@ const TARGETS = [
   ".head.selected .head-pot em",
   ".head:not(.selected) .head-pot span", // VOL / PAN（非選択）
   ".head:not(.selected) .head-pot em",
+  ".lm-read", // メーターの数字（#242。トラックヘッダと Deck のマスター）
   '.head .tog:not([aria-pressed="true"])', // S / M / FX / 移調（非選択時）
   '.head .bus-seg:not([aria-pressed="true"])',
   ".rack-top", // Tracks

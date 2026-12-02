@@ -3,6 +3,7 @@ import { engine } from "../audio/instance";
 import { BUS_COLOR, BUS_IDS, type Snapshot, type TrackView } from "../audio/engine";
 import { panLabel } from "../lib/time";
 import { semitoneLabel } from "../lib/stretch";
+import { TrackMeter } from "./LevelMeter";
 import { TrackName } from "./TrackName";
 
 export function TrackHead({
@@ -175,6 +176,8 @@ export function TrackHead({
           onChange={(e) => engine.setPan(t.id, e.currentTarget.valueAsNumber)}
         />
         <em>{panLabel(t.panv)}</em>
+        {/* 出口（pan の後ろ）のレベル（#242）。帯はヘッダの右端に縦に出る。 */}
+        <TrackMeter id={t.id} name={t.name} />
       </div>
     </div>
   );

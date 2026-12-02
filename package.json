@@ -16,6 +16,7 @@
     "test:e2e": "playwright test",
     "measure:long": "node scripts/measure-long.mjs",
     "measure:separate": "node scripts/measure-separate.mjs",
+    "measure:meters": "node scripts/measure-meters.mjs",
     "ogp": "node scripts/ogp/generate.mjs"
   },
   "dependencies": {
