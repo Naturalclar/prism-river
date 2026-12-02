@@ -232,7 +232,7 @@ export type Snapshot = {
   telemetry: Telemetry;
   message: string;
   /**
-   * ログの削除通知に「元に戻す」を添えるときの、消したものの呼び名。トラックなら
+   * 次に元に戻すのが削除のとき、ログに「元に戻す」を添えるための、消したものの呼び名。トラックなら
    * その名前（#159）、テイクなら「録音 1 のテイク 2」のような形（#188）。
    */
   restorable: string | null;
@@ -243,6 +243,10 @@ export type Snapshot = {
    * 出ているとき・取り消せないときは null。
    */
   undoNote: string | null;
+  /** 次に元に戻す編集の名前（「音量（ボーカル）」など・#251）。無ければ null。 */
+  undoLabel: string | null;
+  /** 次にやり直す編集の名前（#251）。無ければ null。 */
+  redoLabel: string | null;
   hasRender: boolean;
   auditioning: boolean;
   fxComparison: "preparing" | "A" | "B" | null;

@@ -411,7 +411,10 @@ test("並べ替えた順番が、リロード後も .prism の往復でも残る
   expect(await laneNames(page)).toEqual(["ordC", "ordB", "ordA"]);
 });
 
-test("トラックを削除 → 別のトラックを並べ替え → 「元に戻す」で、削除したトラックが壊れずに戻る", async ({ page }) => {
+/* #251 で期待値を変えた: 並べ替えも Undo / Redo の履歴に載る。以前は並べ替えの後も削除の
+   「元に戻す」が出たまま、消したときの番号へ戻していた。いまは Ctrl+Z が並べ替え → 削除の順に
+   戻すので、消したトラックは元の位置に、並べ替えた 3 本も元の順番に戻る。 */
+test("トラックを削除 → 別のトラックを並べ替え → Ctrl+Z を順に押すと、削除したトラックが元の位置へ壊れずに戻る", async ({ page }) => {
   await load(page, [
     makeTone("delA.wav", 440, 3),
     makeTone("delB.wav", 550, 3),
@@ -429,24 +432,27 @@ test("トラックを削除 → 別のトラックを並べ替え → 「元に�
   const undo = page.getByRole("button", { name: "delB の削除を元に戻す" });
   await expect(undo).toBeVisible();
 
-  /* 残りを並べ替える。ドラッグでもキーでも、「元に戻す」は消えない（通知は取り消しを終えない report()）。 */
+  /* 残りを並べ替える（ドラッグとキー）。次に戻るのは並べ替えなので、削除の「元に戻す」は引っ込む。 */
   await dragTo(page, "delD", "delA", 10);
   await page.mouse.up();
   await expect.poll(() => names(page)).toEqual(["delD", "delA", "delC"]);
-  await expect(undo).toBeVisible();
+  await expect(undo).toHaveCount(0);
   await heads(page).nth(2).locator(".head-name").click();
   await page.keyboard.press("Alt+ArrowUp");
   await expect.poll(() => names(page)).toEqual(["delD", "delC", "delA"]);
-  await expect(undo).toBeVisible();
-  /* ログの文は移動の通知に替わるが、削除の通知はボタンの脇に残る（#192）。 */
   await expect(page.getByTestId("log")).toContainText("delC を 2 番目へ移動しました");
-  await expect(page.getByTestId("log-undo-note")).toHaveText("delB を削除しました。");
 
-  /* 戻すと、消したときの番号（上から 2 本目）へ、設定も色もそのまま入る。
-     並べ替えた 3 本の順番は崩れない。 */
+  /* 並べ替えを 1 つずつ戻す。2 つ戻すと、次に戻るのが削除になってボタンが出る。 */
   await page.keyboard.press("Control+z");
-  await expect.poll(() => names(page)).toEqual(["delD", "delB", "delC", "delA"]);
-  expect(await laneNames(page)).toEqual(["delD", "delB", "delC", "delA"]);
+  await expect.poll(() => names(page)).toEqual(["delD", "delA", "delC"]);
+  await page.keyboard.press("Control+z");
+  await expect.poll(() => names(page)).toEqual(["delA", "delC", "delD"]);
+  await expect(undo).toBeVisible();
+
+  /* 戻すと、元の位置（上から 2 本目）へ、設定も色もそのまま入る。 */
+  await undo.click();
+  await expect.poll(() => names(page)).toEqual(["delA", "delB", "delC", "delD"]);
+  expect(await laneNames(page)).toEqual(["delA", "delB", "delC", "delD"]);
   await expect(page.getByLabel("delB の音量")).toHaveValue("0.5");
   await expect(page.getByLabel("delB のパン")).toHaveValue("0.4");
   await expect(page.getByRole("button", { name: "delB を「バス 2」へ" })).toHaveAttribute("aria-pressed", "true");
@@ -466,21 +472,36 @@ test("トラックを削除 → 別のトラックを並べ替え → 「元に�
   await expect(page.getByTestId("menu-export")).toBeFocused();
   await page.keyboard.press("Alt+ArrowDown");
   await expect(page.getByRole("menu")).toHaveCount(0);
-  await expect.poll(() => names(page)).toEqual(["delD", "delC", "delB", "delA"]);
+  await expect.poll(() => names(page)).toEqual(["delA", "delC", "delB", "delD"]);
   await expect
     .poll(async () => (await savedProject(page))?.tracks.map((t) => t.name), { timeout: 15_000 })
-    .toEqual(["delD", "delC", "delB", "delA"]);
+    .toEqual(["delA", "delC", "delB", "delD"]);
+
+  /* 戻したトラックの並べ替えも履歴に載る: 戻して、やり直すと同じ順。 */
+  await page.keyboard.press("Control+z");
+  await page.keyboard.press("Control+Shift+z");
+  await expect.poll(() => names(page)).toEqual(["delA", "delC", "delB", "delD"]);
 });
 
-test("末尾を消してから並べ替えて戻しても、末尾の番号に戻る", async ({ page }) => {
+/* #251 で期待値を変えた: 並べ替えも履歴に載るので、Ctrl+Z は並べ替え → 削除の順に戻し、
+   全部元の順番に戻る。やり直すと、削除 → 並べ替えの順にもう一度起きる。 */
+test("末尾を消してから並べ替えて戻すと、並べ替え → 削除の順に戻り、やり直しも同じ順", async ({ page }) => {
   await load3(page);
   await page.getByRole("button", { name: "ordC を削除", exact: true }).click();
   await expect(heads(page)).toHaveCount(2);
   await heads(page).nth(1).locator(".head-name").click();
   await page.keyboard.press("Alt+ArrowUp");
   await expect.poll(() => names(page)).toEqual(["ordB", "ordA"]);
+  await page.keyboard.press("Control+z");
+  await expect.poll(() => names(page)).toEqual(["ordA", "ordB"]);
   await page.getByRole("button", { name: "ordC の削除を元に戻す" }).click();
-  await expect.poll(() => names(page)).toEqual(["ordB", "ordA", "ordC"]);
+  await expect.poll(() => names(page)).toEqual(["ordA", "ordB", "ordC"]);
+  await page.keyboard.press("Control+Shift+z");
+  await page.keyboard.press("Control+Shift+z");
+  await expect.poll(() => names(page)).toEqual(["ordB", "ordA"]);
+  await page.keyboard.press("Control+z");
+  await page.keyboard.press("Control+z");
+  await expect.poll(() => names(page)).toEqual(["ordA", "ordB", "ordC"]);
 });
 
 test("録り直しの最中に並べ替えても、仮クリップは録音先のレーンに付いていく", async ({ page }) => {
