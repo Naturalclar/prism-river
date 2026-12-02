@@ -116,7 +116,9 @@ export function integratedLufs(channels: readonly Float32Array[], sampleRate: nu
   const blocks = new Float64Array(n);
   const per = step * STEPS_PER_BLOCK;
   for (let j = 0; j < n; j++) {
-    blocks[j] = (sums[j] + sums[j + 1] + sums[j + 2] + sums[j + 3]) / per;
+    let e = 0;
+    for (let k = 0; k < STEPS_PER_BLOCK; k++) e += sums[j + k];
+    blocks[j] = e / per;
   }
   const absolute = 10 ** ((ABSOLUTE_GATE_LUFS - OFFSET_DB) / 10);
   const mean = (floor: number) => {
@@ -141,10 +143,14 @@ export function integratedLufs(channels: readonly Float32Array[], sampleRate: nu
 /* トゥルーピーク用の補間フィルタ。4 倍に上げ、元のサンプルの間の 3 点（1/4, 2/4, 3/4）を
    それぞれ前後 12 サンプルから求める（BS.1770 Annex 2 と同じ 48 タップ相当）。
    係数は規格の表を写さず、Kaiser 窓を掛けた sinc から作る。
-   β=5 は通過域の誤差（±0.04dB 以内）と高域の落ち込みの釣り合いで選んだ: 窓を
-   きつくすると誤差は消えるが、0.4fs（44.1kHz なら 17.6kHz）で -1.4dB まで落ちて
-   高域のピークを低く読む。β=5 なら 0.35fs まで ±0.04dB、0.4fs で -0.65dB。
-   それより上（ナイキスト付近）のピークは低く読む——12 タップの限界。 */
+   β=5 は**補間フィルタのゲイン**の釣り合いで選んだ: 0.35fs まで ±0.04dB、0.4fs
+   （44.1kHz なら 17.6kHz）で -0.65dB。窓をきつくすると通過域の誤差は消えるが
+   0.4fs で -1.4dB（β=7）まで落ち、高域のピークを低く読む。
+
+   読み値の誤差はこれとは別に、4 倍の格子の粗さぶんがある（山が補間点の間に
+   落ちると届かない。BS.1770 の 4 倍方式そのものの限界）。0dBTP の正弦波を位相を
+   変えながら読むと、両方を合わせて最悪 fs/4 で -0.16dB、fs/3 で -0.27dB、0.4fs で
+   -0.44dB 低く読む。高く読む側は +0.04dB まで。0.4fs より上は保証しない。 */
 const OVERSAMPLE = 4;
 const TAPS = 12;
 const KAISER_BETA = 5;
@@ -202,20 +208,37 @@ function samplePeakLinear(channels: readonly Float32Array[]): number {
 /**
  * トゥルーピーク（線形）。DA 変換後の波形はサンプルの間でサンプル値より高く
  * 振れることがあり、そこでクリップする。4 倍に補間した点も含めた最大値を返す。
+ *
+ * バッファの外は**端のサンプルの値が続く**ものとして扱い、補間するのは最初の
+ * サンプルから最後のサンプルまでの間だけ。外を 0 で埋めると、波形の途中で切れた
+ * 信号（選択範囲の書き出しで音の途中を切ったとき）は端に段差ができ、その段差の
+ * 行き過ぎをピークとして読んでしまう（-6dBFS・110Hz の正弦波を山で切ると
+ * -5.0dBTP と、1dB 高く出ていた）。測りたいのはミックスの中身のピークで、
+ * 切り口のクリックではないので、段差を作らない側に倒してある。
  */
 function truePeakLinear(channels: readonly Float32Array[]): number {
   const half = TAPS / 2;
   let peak = samplePeakLinear(channels);
   for (const ch of channels) {
     const n = ch.length;
-    /* 端は 0 で埋めたものとして扱う（頭と尻の half サンプルぶん外へ出る）。 */
-    for (let i = -half; i < n + half - 1; i++) {
+    if (n < 2) continue;
+    const first = ch[0];
+    const last = ch[n - 1];
+    /* i と i+1 の間の 3 点を求める。窓が端からはみ出す所（頭と尻の half サンプル）
+       だけ添字を見て、大半を占める中ほどは分岐なしで回す。 */
+    for (let i = 0; i < n - 1; i++) {
       const from = i - half + 1;
-      const lo = Math.max(0, -from);
-      const hi = Math.min(TAPS, n - from);
+      const inside = from >= 0 && from + TAPS <= n;
       for (const taps of PHASES) {
         let acc = 0;
-        for (let k = lo; k < hi; k++) acc += ch[from + k] * taps[k];
+        if (inside) {
+          for (let k = 0; k < TAPS; k++) acc += ch[from + k] * taps[k];
+        } else {
+          for (let k = 0; k < TAPS; k++) {
+            const at = from + k;
+            acc += (at < 0 ? first : at >= n ? last : ch[at]) * taps[k];
+          }
+        }
         const v = Math.abs(acc);
         if (v > peak) peak = v;
       }
@@ -251,4 +274,21 @@ export function formatLoudness(l: Loudness): string {
   /* 0.4 秒に満たないか、全ブロックが -70 LUFS 未満。どちらも規格上「測定値なし」。 */
   const lufs = Number.isFinite(l.integrated) ? `${l.integrated.toFixed(1)} LUFS` : "LUFS は測定不能（無音か 0.4 秒未満）";
   return `${lufs} / ${peak}`;
+}
+
+/**
+ * 0dB を超えているときの一言。超えていなければ空文字。
+ *
+ * サンプルそのものが 0dBFS を超えていれば、WAV（16bit 整数）には収まらず頭が潰れる。
+ * その場合、降りてきたファイルのピークはここで測った値より低い。サンプルは収まって
+ * いてサンプルの間だけ超えているなら、ファイルは無傷で、歪むのは再生側。
+ */
+export function overshootNote(l: Loudness): string {
+  if (l.samplePeak > 0) {
+    return `サンプルピークが 0 dBFS を超えています（+${l.samplePeak.toFixed(1)} dB）— WAV では 0 dBFS で頭が潰れます。`;
+  }
+  if (l.truePeak > 0) {
+    return "サンプルの間のピークが 0 dBTP を超えています — 再生側や圧縮後に歪むことがあります。";
+  }
+  return "";
 }

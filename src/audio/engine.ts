@@ -24,7 +24,7 @@ import {
   type RollPattern,
 } from "../lib/pianoroll";
 import { MP3_KBPS } from "../lib/mp3";
-import { formatLoudness } from "../lib/loudness";
+import { formatLoudness, overshootNote } from "../lib/loudness";
 import { nextNumber } from "../lib/naming";
 import { computePeaks, type Peaks } from "../lib/peaks";
 import {
@@ -3461,14 +3461,19 @@ export class Engine {
     try {
       const { rendered: output, ms } = await this.renderMix(dur, range);
       const wav = encodeWav(output);
-      const loud = await this.loudnessNote(output);
       const rt = (dur / (ms / 1000)).toFixed(0);
       const size = (wav.size / 1048576).toFixed(1);
       this.report(
         `レンダー完了: ${output.duration.toFixed(2)}s / ${size}MB / 実時間の約${rt}倍速。保存を試みています …`,
       );
 
-      await deliverWav(wav, rt, size, (m) => this.report(m + loud), range ? "prism-river-selection.wav" : undefined);
+      let saved = "";
+      await deliverWav(wav, rt, size, (m) => {
+        saved = m;
+        this.report(m);
+      }, range ? "prism-river-selection.wav" : undefined);
+      /* 測るのは保存の後。書き出しの成否を計測に左右させない（#243）。 */
+      await this.appendLoudness(saved, output, "16bit に丸める前のミックス");
     } catch (err) {
       this.report(`書き出しに失敗しました: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
@@ -3520,20 +3525,17 @@ export class Engine {
       }
       this.report("webm 書き出し: まずミックスをレンダーしています …");
       const { rendered } = await this.renderMix(dur);
-      /* 実時間の録音を待つ間に測っておく（loudnessNote は reject しない）。 */
-      const measuring = this.loudnessNote(rendered, "ラウドネス（エンコード前）");
       const blob = await recordToWebm(ctx, rendered, (el, total) =>
         this.report(`webm 書き出し中（実時間）… ${el.toFixed(0)}s / ${total.toFixed(0)}s`),
       );
-      const loud = await measuring;
       const size = (blob.size / 1048576).toFixed(1);
       this.telemetry = { ...this.telemetry, webm: `${rendered.duration.toFixed(1)} s（実時間）` };
       const ok = await deliverBlob(blob, "prism-river-mix.webm");
-      this.report(
-        (ok
+      const saved = ok
           ? `webm を書き出しました: ${dur.toFixed(2)}s / ${size}MB（Opus・実時間の1.0倍。WAV の一括レンダーと違い実時間かかるのは仕様）。`
-          : `webm のレンダーは完了（${size}MB）。ただしこのビューではファイル保存が使えません。`) + loud,
-      );
+          : `webm のレンダーは完了（${size}MB）。ただしこのビューではファイル保存が使えません。`;
+      this.report(saved);
+      await this.appendLoudness(saved, rendered, "エンコード前のミックス");
     } catch (err) {
       this.report(`webm の書き出しに失敗しました: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
@@ -3557,20 +3559,19 @@ export class Engine {
     try {
       const { rendered, ms: renderMs } = await this.renderMix(dur);
       this.report("MP3 書き出し: WASM（LAME）でエンコード中 …");
-      /* エンコードと並べて測る（別の Worker。loudnessNote は reject しない）。 */
-      const measuring = this.loudnessNote(rendered, "ラウドネス（エンコード前）");
       const { bytes, ms: encodeMs } = await encodeMp3InWorker(rendered);
-      const loud = await measuring;
       const blob = new Blob([bytes], { type: "audio/mpeg" });
       const rt = (dur / (encodeMs / 1000)).toFixed(0);
       this.telemetry = { ...this.telemetry, mp3: `${encodeMs.toFixed(0)} ms（約${rt}倍速）` };
       const size = (blob.size / 1048576).toFixed(2);
       const ok = await deliverBlob(blob, "prism-river-mix.mp3");
-      this.report(
-        (ok
+      const saved = ok
           ? `MP3 を書き出しました: ${dur.toFixed(2)}s / ${size}MB（CBR ${MP3_KBPS}kbps）。レンダー ${renderMs.toFixed(0)}ms + エンコード ${encodeMs.toFixed(0)}ms — エンコードは実時間の約${rt}倍速。`
-          : `MP3 のエンコードは完了（${size}MB / 実時間の約${rt}倍速）。ただしこのビューではファイル保存が使えません。`) + loud,
-      );
+          : `MP3 のエンコードは完了（${size}MB / 実時間の約${rt}倍速）。ただしこのビューではファイル保存が使えません。`;
+      this.report(saved);
+      /* エンコードと並べず、済んでから測る: 並べると PCM のコピーが LAME 用と計測用で
+         同時に 2 本生き、長尺のピークメモリが 1 本ぶん増える。 */
+      await this.appendLoudness(saved, rendered, "エンコード前のミックス");
     } catch (err) {
       this.report(`MP3 の書き出しに失敗しました: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
@@ -3580,16 +3581,20 @@ export class Engine {
   }
 
   /**
-   * 書き出しのログに添えるラウドネスの一文（#243）。先頭に空白を付けて返すので、
-   * 完了の文の後ろにそのまま足せる。計測に失敗しても書き出しは止めない——
-   * 書き出したファイル自体は正しいので、添え書きだけを諦める。
+   * 書き出しの完了の文に、ラウドネスを添えて出し直す（#243）。**保存が済んでから呼ぶ**:
+   * 計測は Worker 任せなので、先に待つと Worker が黙ったときに保存まで止まる。
+   * 計測に失敗・時間切れしても書き出しは済んでいるので、添え書きだけを諦める。
+   * `what` は何を測った値か（WAV は 16bit に丸める前、MP3 / webm はエンコード前で、
+   * どれも降りてきたファイルそのものの値ではない）。
    */
-  private async loudnessNote(buf: AudioBuffer, label = "ラウドネス"): Promise<string> {
+  private async appendLoudness(saved: string, buf: AudioBuffer, what: string): Promise<void> {
     try {
       const { loudness } = await measureLoudnessInWorker(buf);
-      return ` ${label}: ${formatLoudness(loudness)}。`;
+      /* 待っている間に別の通知（自動保存の失敗など）が出ていたら、上書きしない。 */
+      if (this.message !== saved) return;
+      this.report(`${saved} ラウドネス（${what}）: ${formatLoudness(loudness)}。${overshootNote(loudness)}`);
     } catch {
-      return "";
+      /* 添え書きなしのまま。 */
     }
   }
 
@@ -3609,7 +3614,7 @@ export class Engine {
       const { loudness, ms } = await measureLoudnessInWorker(rendered);
       const rt = (rendered.duration / (ms / 1000)).toFixed(0);
       this.report(
-        `ミックスのラウドネス: ${formatLoudness(loudness)}（${rendered.duration.toFixed(2)}s を レンダー ${renderMs.toFixed(0)}ms + 計測 ${ms.toFixed(0)}ms — 計測は実時間の約${rt}倍速）。`,
+        `ミックスのラウドネス: ${formatLoudness(loudness)}（${rendered.duration.toFixed(2)}s を レンダー ${renderMs.toFixed(0)}ms + 計測 ${ms.toFixed(0)}ms — 計測は実時間の約${rt}倍速）。${overshootNote(loudness)}`,
       );
     } catch (err) {
       this.report(`ラウドネスの計測に失敗しました: ${err instanceof Error ? err.message : String(err)}`);

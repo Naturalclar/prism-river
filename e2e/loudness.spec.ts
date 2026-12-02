@@ -48,18 +48,74 @@ test("WAV の書き出しのログに、測るだけのときと同じ値が出�
 
   const download = page.waitForEvent("download");
   await menu(page, "書き出し", "WAV で書き出す");
-  const exported = await readLoudness(page, "書き出しました");
+  const exported = await readLoudness(page, "書き出しました.*ラウドネス（16bit に丸める前のミックス）");
   await download;
   expect(exported).toEqual(alone);
+
+  /* 2 本を既定の音量で足すと 0dBFS を超える。ログの値は丸める前のミックスのもので、
+     WAV では頭が潰れることを添える（ファイルを測り直すと TP はこれより低い）。 */
+  expect(exported.tp).toBeGreaterThan(0);
+  await expect(page.getByTestId("log")).toContainText("WAV では 0 dBFS で頭が潰れます");
 });
 
 test("MP3 の書き出しのログにもエンコード前のラウドネスが出る", async ({ page }) => {
   await load(page, [makeTone("loud3.wav", 440, 2)]);
   const download = page.waitForEvent("download");
   await menu(page, "書き出し", "MP3 で書き出す");
-  const exported = await readLoudness(page, "MP3 を書き出しました.*ラウドネス（エンコード前）");
+  const exported = await readLoudness(page, "MP3 を書き出しました.*ラウドネス（エンコード前のミックス）");
   await download;
   expect(exported.lufs).toBeLessThan(0);
+  /* 1 本だけなら 0dB を超えないので、注意書きは付かない。 */
+  expect(exported.tp).toBeLessThan(0);
+  await expect(page.getByTestId("log")).not.toContainText("超えています");
+});
+
+/* 計測は Worker 任せ。Worker が返事をしなくても、書き出しそのものは済むこと。
+   以前は WAV が保存の前に計測を待っていて、Worker が黙るとファイルが降りて来ず、
+   書き出しの項目が全部無効のままになった。 */
+test("計測の Worker が返事をしなくても書き出しは終わり、時間切れで項目が戻る", async ({ page }) => {
+  await page.addInitScript(() => {
+    const Real = window.Worker;
+    /* ラウドネスの Worker だけ、何も返さないものに差し替える。 */
+    window.Worker = class extends Real {
+      constructor(url: string | URL, options?: WorkerOptions) {
+        if (String(url).includes("loudness")) {
+          super(URL.createObjectURL(new Blob([""], { type: "text/javascript" })));
+        } else {
+          super(url, options);
+        }
+      }
+    };
+  });
+  await page.goto("/");
+  await load(page, [makeTone("mute.wav", 440, 1)]);
+  const log = page.getByTestId("log");
+  const wav = page.getByRole("menuitem", { name: "WAV で書き出す", exact: true });
+
+  /* WAV: 計測を待たずにファイルが降りてくる（時間切れの 5 秒より前）。 */
+  const wavFile = page.waitForEvent("download", { timeout: 3000 });
+  await menu(page, "書き出し", "WAV で書き出す");
+  expect((await wavFile).suggestedFilename()).toBe("prism-river-mix.wav");
+  await expect(log).toContainText("書き出しました");
+  /* 時間切れまでは排他を握ったまま。切れたら添え書きなしで戻る。 */
+  await openMenu(page, "書き出し");
+  await expect(wav).toBeEnabled({ timeout: 15_000 });
+  await expect(log).toContainText("書き出しました");
+  await expect(log).not.toContainText("LUFS");
+
+  /* MP3 も同じ形（保存してから測る）。 */
+  const mp3File = page.waitForEvent("download", { timeout: 5000 });
+  await page.getByRole("menuitem", { name: "MP3 で書き出す" }).click();
+  expect((await mp3File).suggestedFilename()).toBe("prism-river-mix.mp3");
+  await openMenu(page, "書き出し");
+  await expect(wav).toBeEnabled({ timeout: 15_000 });
+  await expect(log).toContainText("MP3 を書き出しました");
+
+  /* 測るだけのほうは、黙って終わらせず失敗として伝える。 */
+  await page.getByRole("menuitem", { name: "ラウドネスを測る", exact: true }).click();
+  await expect(log).toContainText("ラウドネスの計測に失敗しました", { timeout: 15_000 });
+  await openMenu(page, "書き出し");
+  await expect(wav).toBeEnabled();
 });
 
 test("トラックが無いときは測れず、測定中は書き出しを始められない", async ({ page }) => {
