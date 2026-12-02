@@ -75,15 +75,14 @@ test("クリップを小節線の近くまでドラッグして離すと、offse
   await expect(page.getByTestId("log")).toContainText("bar の開始位置: 2.00s");
   await expect.poll(offset(page, 0)).toBe(2);
 
-  /* しきい値の外は吸着しない: さらに +10px。左端は 2.0 秒の線から 10px、右端
-     （3.343 秒）は 3.5 秒の線から 11px で、どちらも 8px より遠い。 */
+  /* しきい値の外は吸着しない: さらに +10px。左端は 2.0 秒の線から 10px。 */
   expect(await dragClip(page, 0, "move", 10)).toBe(false);
   await expect.poll(offset(page, 0)).toBeCloseTo(2 + 10 / PPS, 6);
 
-  /* 右端を合わせることもできる: 右端（3.343 秒）を 3.5 秒の線の 3px 手前まで → 右端が
-     3.5 秒ちょうど（offset は 2.3 秒）。左端はどの線からも遠い。 */
-  expect(await dragClip(page, 0, "move", 8)).toBe(true);
-  await expect.poll(offset(page, 0)).toBeCloseTo(2.3, 9);
+  /* 格子に合わせるのは左端だけ: さらに +8px で右端（3.457 秒）が 3.5 秒の線の 3px 手前に
+     来るが、左端（2.257 秒）はどの線からも遠いので動かした位置のまま。 */
+  expect(await dragClip(page, 0, "move", 8)).toBe(false);
+  await expect.poll(offset(page, 0)).toBeCloseTo(2 + 18 / PPS, 6);
 });
 
 test("ルーラーが時間表示のままでも効き、格子はテンポに付いてくる", async ({ page }) => {
@@ -121,6 +120,19 @@ test("ルーラーをドラッグして作ったループ範囲の長さが、�
   await dragRuler(page, 105, 187);
   await expect.poll(async () => (await loop(page)())?.start).toBe(1.5);
   expect((await loop(page)())?.end).toBeCloseTo(187 / PPS, 6);
+});
+
+test("ループ範囲は全長より先の線には吸着せず、全長で止まる", async ({ page }) => {
+  /* 全長 3.45 秒（241.5px）。3.5 秒の線（245px）がそのすぐ先にある。 */
+  await load(page, [makeTone("tail.wav", 440, 3.45)]);
+  /* 終点は線の 1px 手前。端は全長までしか動かず、全長（クリップの終端）の方が線より近い。 */
+  await dragRuler(page, 74, 244);
+  await expect.poll(async () => (await loop(page)())?.start).toBe(1);
+  expect((await loop(page)())?.end).toBeCloseTo(3.45, 3);
+  const band = await page.getByTestId("loop-band").boundingBox();
+  const ruler = await page.getByTestId("ruler").boundingBox();
+  if (!band || !ruler) throw new Error("band not found");
+  expect(band.x + band.width - ruler.x).toBeLessThan(242.5);
 });
 
 test("ルーラーのクリック（シーク）は格子に吸着しない", async ({ page }) => {

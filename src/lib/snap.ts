@@ -78,10 +78,11 @@ export function snapEdge(
 /**
  * 格子の線に吸い付く幅を、線の間隔の何分の 1 までに抑えるか（#212）。
  *
- * ズームによっては格子の線が 6px おきまで詰まる。そこへ左右 8px（`SNAP_PX`）で
- * 吸い付かせると、どこに置いても必ずどれかの線に乗る＝常に格子へ丸めるのと同じに
- * なり、「しきい値の中だけ吸着する」という決めごとが崩れる。線と線の間の半分は
- * 必ず自由に置けるよう、片側の幅を間隔の 1/4 までにする。
+ * 格子はルーラーに見える一番細かい線で、4/4 では約 15.5px（ラベルの最小間隔 62px の
+ * 1/4）まで詰まる。そこへ左右 8px（`SNAP_PX`）で吸い付かせると、線と線の間のどこに
+ * 置いても必ずどちらかの線に乗る＝常に格子へ丸めるのと同じになり、「しきい値の中だけ
+ * 吸着する」という決めごとが崩れる。線の間隔が 32px より狭いズーム（15.5〜32px）では
+ * 片側の幅を間隔の 1/4 までにして、線と線の間の半分は必ず自由に置けるようにする。
  */
 const GRID_REACH_RATIO = 4;
 
@@ -92,18 +93,53 @@ export function gridReachSec(intervalSec: number, thresholdSec: number): number 
 
 /**
  * `at`（秒）から `reachSec` 以内にある格子の時刻を返す（#212）。格子は 0 秒から
- * `intervalSec` おき。見るのは `at` を挟む前後の 2 本だけで、曲全体は数えない。
+ * `intervalSec` おき。見るのは `at` に一番近い線とその両隣だけで、曲全体は数えない。
  *
- * 時刻は「番号 × 間隔」で出す（足し込むと長尺で誤差が積もり、小節の頭ちょうどに
- * 乗らなくなる）。間隔や幅が 0 以下・数でないときは空。
+ * 時刻は「線の番号 × 間隔」で出す（足し込むと長尺で誤差が積もる）。
+ * 注意（#219）: `intervalSec` 自体が「16 分の秒 × ステップ数」の積で、いまそれが
+ * 小節の頭ちょうど（`secAt` の値）と一致するのは、4/4 ではステップ数が 2 の累乗
+ * （1 / 4 / 16 / 32 …）で、掛け算の順序を変えても丸めが変わらないから。3/4 や 6/8 で
+ * 12 ステップのような刻みが入ると 1ulp ずれ得るので、そのときは間隔ではなく
+ * 「16 分の秒」と「ステップ数」を別々に受け取り、`番号 × ステップ数 × 16 分の秒` で出す。
+ *
+ * 間隔や幅が 0 以下・数でないときは空。
  */
 export function gridTargetsNear(at: number, intervalSec: number, reachSec: number): number[] {
   if (!Number.isFinite(at) || !(intervalSec > 0) || !(reachSec >= 0)) return [];
-  const lo = Math.max(0, Math.floor(at / intervalSec));
+  /* 0 秒より前の線は無い（Math.max は -0 も 0 にする）。 */
+  const k = Math.max(0, Math.round(at / intervalSec));
   const out: number[] = [];
-  for (const i of [lo, lo + 1]) {
+  for (const i of [k - 1, k, k + 1]) {
+    if (i < 0) continue;
     const p = i * intervalSec;
     if (Math.abs(at - p) <= reachSec) out.push(p);
   }
   return out;
+}
+
+/**
+ * クリップの移動のスナップ（#212）。相手によって、合わせる端が違う。
+ *
+ * - 他クリップの端と 0 秒（`edgeTargets`）: 自分の**左端・右端の両方**が候補（`snapOffset`）。
+ *   「前のクリップの終わりに自分の頭を付ける」「次のクリップの頭に自分の尻を付ける」の
+ *   どちらもやりたい
+ * - 拍の格子（`gridTargets`・左端の近くの線）: **左端だけ**（Logic と同じ）。右端も格子に
+ *   合わせると、長さが格子の整数倍でないクリップでは左端用と右端用の吸着する幅が互い違いに
+ *   並び、どこへ動かしてもどちらかに捕まって半端な刻みで跳ぶ。線と線の間に自由に置ける
+ *   幅が無くなり、Shift の無いタッチ操作では逃げ場が無い
+ *
+ * 両方がしきい値内なら、動かす量の小さい方（近い方）。同じなら今までのスナップ（端）。
+ */
+export function snapMove(
+  offset: number,
+  duration: number,
+  edgeTargets: readonly number[],
+  gridTargets: readonly number[],
+  thresholdSec: number,
+): SnapResult {
+  const edge = snapOffset(offset, duration, edgeTargets, thresholdSec);
+  const grid = snapEdge(offset, gridTargets, thresholdSec);
+  if (grid.snapped === null) return edge;
+  if (edge.snapped !== null && Math.abs(edge.offset - offset) <= Math.abs(grid.at - offset)) return edge;
+  return { offset: grid.at, snapped: grid.snapped };
 }

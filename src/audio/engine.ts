@@ -39,7 +39,7 @@ import {
 import { DEFAULT_TIME_DISPLAY, isTimeDisplay, meterOf, snapGridSec, type TimeDisplay } from "../lib/bars";
 import { DEFAULT_BPM, normalizeBpm } from "../lib/grid";
 import { clampLoop, loopEnd, loopStart, makeLoop, type LoopRange } from "../lib/loop";
-import { gridReachSec, gridTargetsNear, SNAP_PX, snapEdge, snapOffset } from "../lib/snap";
+import { gridReachSec, gridTargetsNear, SNAP_PX, snapEdge, snapMove } from "../lib/snap";
 import { isProjectFileName, packProject, PROJECT_FILE_NAME, unpackProject } from "../lib/projectfile";
 import {
   isIdentity,
@@ -2512,12 +2512,13 @@ export class Engine {
       return { offset: raw, snapped: false };
     }
     /* しきい値はピクセルで持つ。ズームインするほど精密になる。 */
-    const dur = t.trimEnd - t.trimStart;
-    /* 格子は左端・右端それぞれの近くの線を足す（どちらの端を合わせてもよい）。 */
-    const r = snapOffset(
+    /* 他クリップの端と 0 秒には左右どちらの端も、拍の格子には左端だけを合わせる
+       （理由は snapMove）。 */
+    const r = snapMove(
       raw,
-      dur,
-      [...this.snapTargets(t), ...this.gridTargets(raw, raw + dur)],
+      t.trimEnd - t.trimStart,
+      this.snapTargets(t),
+      this.gridTargets(raw),
       SNAP_PX / this.pxPerSec,
     );
     t.offset = r.offset;
@@ -2539,17 +2540,17 @@ export class Engine {
 
   /**
    * 拍の格子（#212）のうち、`at`（動かしている端・タイムライン上の秒）の近くにある線。
-   * `snapTargets` の候補に足して、同じ `snapOffset` / `snapEdge` に通す——格子と
-   * クリップの端が両方しきい値内なら、近い方が勝つ。
+   * トリムとループ範囲は `snapTargets` の候補に足して同じ `snapEdge` に通し、移動は
+   * 左端だけを合わせる（`snapMove`）。格子とクリップの端が両方しきい値内なら、近い方が勝つ。
    *
    * 細かさはズームで決まる（`snapGridSec`: ルーラーの小節表示に見える一番細かい線）。
    * ルーラーが時間表示でも効く。スナップ OFF のときは空。
    */
-  private gridTargets(...at: number[]): number[] {
+  private gridTargets(at: number): number[] {
     if (!this.gridSnap) return [];
     const interval = snapGridSec(this.pxPerSec, meterOf(this.bpm));
     const reach = gridReachSec(interval, SNAP_PX / this.pxPerSec);
-    return at.flatMap((a) => gridTargetsNear(a, interval, reach));
+    return gridTargetsNear(at, interval, reach);
   }
 
   /** ドラッグを離したときに呼ぶ。ここで初めて React と再生を組み直す。 */
@@ -3155,17 +3156,16 @@ export class Engine {
 
   /**
    * ルーラーのドラッグ中に端を吸着させる（#84 のトリムと同じスナップ点。拍の格子
-   * （#212）も同じ）。格子の線は全長より先にもあるが、区間は全長を超えられないので
-   * そこには吸着させない（仮表示が、確定後の区間より先へ伸びて見えてしまう）。
+   * （#212）も同じ）。格子の線は全長より先にもあるが、そこへ吸着することはない——
+   * `sec` は全長までに丸めてあり、全長（＝一番後ろのクリップの終端）自身がスナップ点
+   * なので、その先の線より必ず全長の方が近い。
    * ドラッグ中は React を挟まず DOM を直に書くので、その手前の一点計算だけを
    * Engine から借りる形にしてある。
    */
   snapTime(sec: number, snap = true): number {
     const at = Math.max(0, Math.min(this.total(), sec));
     if (!snap) return at;
-    const total = this.total();
-    const grid = this.gridTargets(at).filter((p) => p <= total);
-    return snapEdge(at, [...this.snapTargets(null), ...grid], SNAP_PX / this.pxPerSec).at;
+    return snapEdge(at, [...this.snapTargets(null), ...this.gridTargets(at)], SNAP_PX / this.pxPerSec).at;
   }
 
   private tick = (): void => {

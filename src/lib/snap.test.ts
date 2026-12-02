@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { beatSec, meterOf, snapGridSec } from "./bars";
-import { gridReachSec, gridTargetsNear, SNAP_PX, snapEdge, snapOffset } from "./snap";
+import { gridReachSec, gridTargetsNear, SNAP_PX, snapEdge, snapMove, snapOffset } from "./snap";
 
 /* しきい値 0.1s（既定ズーム 70px/s で約 7px 相当）で見る。 */
 const TH = 0.1;
@@ -127,46 +127,109 @@ describe("拍の格子へのスナップ（120BPM・既定ズーム 70px/s）", 
   const TH_PX = SNAP_PX / PPS; /* ≒ 0.114s */
   const interval = snapGridSec(PPS, m);
   const reach = gridReachSec(interval, TH_PX);
-  /** Engine と同じ組み立て: クリップの端（edges）に、動かしている端の近くの格子を足す。 */
-  const targets = (edges: number[], ...at: number[]) => [
-    ...edges,
-    ...at.flatMap((a) => gridTargetsNear(a, interval, reach)),
-  ];
+  /** Engine と同じ組み立て: 動かしている端の近くの格子の線。 */
+  const grid = (at: number) => gridTargetsNear(at, interval, reach);
+  /** 移動。edges は他クリップの端と 0 秒。 */
+  const move = (offset: number, duration: number, edges: number[]) =>
+    snapMove(offset, duration, edges, grid(offset), TH_PX);
 
   it("このズームの格子は拍（0.5s）", () => {
     expect(interval).toBeCloseTo(0.5, 12);
   });
 
   it("移動: 1.03s は 1.0s（拍の頭）に吸着する", () => {
-    expect(snapOffset(1.03, 3, targets([0], 1.03, 4.03), TH_PX)).toEqual({ offset: 1, snapped: 1 });
+    expect(move(1.03, 3, [0])).toEqual({ offset: 1, snapped: 1 });
   });
 
   it("移動: しきい値の外（1.2s）は吸着しない", () => {
-    expect(snapOffset(1.2, 3.1, targets([0], 1.2, 4.3), TH_PX)).toEqual({ offset: 1.2, snapped: null });
+    expect(move(1.2, 3.1, [0])).toEqual({ offset: 1.2, snapped: null });
   });
 
-  it("移動: 右端が拍に近ければ、右端を拍に合わせる", () => {
-    /* 長さ 0.8s・左端 1.24s（拍から遠い）・右端 2.04s → 右端を 2.0s に。 */
-    const r = snapOffset(1.24, 0.8, targets([0], 1.24, 2.04), TH_PX);
-    expect(r.offset).toBeCloseTo(1.2, 12);
-    expect(r.snapped).toBe(2);
+  it("移動: 格子に合わせるのは左端だけ（右端が拍に近くても動かない）", () => {
+    /* 長さ 0.8s・左端 1.24s（拍から遠い）・右端 2.04s（2.0s の線のすぐ隣）。 */
+    expect(move(1.24, 0.8, [0])).toEqual({ offset: 1.24, snapped: null });
+  });
+
+  it("移動: 他クリップの端には、今までどおり右端も合う", () => {
+    /* 右端 2.04s を、他クリップの端 2.07s に。左端はどの線からも遠い。 */
+    const r = move(1.24, 0.8, [0, 2.07]);
+    expect(r.offset).toBeCloseTo(1.27, 12);
+    expect(r.snapped).toBe(2.07);
   });
 
   it("移動: 格子とクリップの端が両方しきい値内なら近い方", () => {
     /* クリップの端 1.06・格子 1.0。1.04 からは端（0.02）が近く、1.02 からは格子（0.02）が近い。 */
-    expect(snapOffset(1.04, 3.1, targets([0, 1.06], 1.04, 4.14), TH_PX).offset).toBe(1.06);
-    expect(snapOffset(1.02, 3.1, targets([0, 1.06], 1.02, 4.12), TH_PX).offset).toBe(1);
+    expect(move(1.04, 3.1, [0, 1.06]).offset).toBe(1.06);
+    expect(move(1.02, 3.1, [0, 1.06]).offset).toBe(1);
+    /* 右端合わせ（端）と左端合わせ（格子）の競合も、動かす量の小さい方。
+       左端 1.05（格子 1.0 まで 0.05）・右端 1.85（端 1.87 まで 0.02）→ 端。 */
+    expect(move(1.05, 0.8, [0, 1.87]).offset).toBeCloseTo(1.07, 12);
+    expect(move(1.01, 0.8, [0, 1.87]).offset).toBe(1);
   });
 
   it("トリム / ループ範囲: 端が拍に吸着し、外なら素通し、競合は近い方", () => {
-    expect(snapEdge(1.03, targets([0], 1.03), TH_PX)).toEqual({ at: 1, snapped: 1 });
-    expect(snapEdge(1.2, targets([0], 1.2), TH_PX)).toEqual({ at: 1.2, snapped: null });
-    expect(snapEdge(1.04, targets([0, 1.06], 1.04), TH_PX).at).toBe(1.06);
-    expect(snapEdge(1.02, targets([0, 1.06], 1.02), TH_PX).at).toBe(1);
+    const edge = (at: number, edges: number[]) => snapEdge(at, [...edges, ...grid(at)], TH_PX);
+    expect(edge(1.03, [0])).toEqual({ at: 1, snapped: 1 });
+    expect(edge(1.2, [0])).toEqual({ at: 1.2, snapped: null });
+    expect(edge(1.04, [0, 1.06]).at).toBe(1.06);
+    expect(edge(1.02, [0, 1.06]).at).toBe(1);
+  });
+
+  it("ループ範囲: 全長より先の線には吸着しない（全長＝クリップの終端の方が必ず近い）", () => {
+    /* 全長 3.45s。3.5s の線は 3.5px 先にあるが、端は全長までしか動かず、全長もスナップ点。 */
+    const total = 3.45;
+    expect(grid(total)).toEqual([3.5]);
+    for (let px = 0; px < 8; px++) {
+      const at = total - px / PPS;
+      expect(snapEdge(at, [0, total, ...grid(at)], TH_PX).at, `${px}px 手前`).toBe(total);
+    }
+    /* もっと手前まで見ても、全長を超える位置にはならない。 */
+    for (let px = 8; px < 40; px++) {
+      const at = total - px / PPS;
+      expect(snapEdge(at, [0, total, ...grid(at)], TH_PX).at, `${px}px 手前`).toBeLessThanOrEqual(total);
+    }
   });
 
   it("格子を足さなければ（スナップ OFF）、クリップの端にだけ吸着する", () => {
-    expect(snapOffset(1.03, 3, [0], TH_PX)).toEqual({ offset: 1.03, snapped: null });
-    expect(snapOffset(1.04, 3, [0, 1.06], TH_PX).offset).toBe(1.06);
+    expect(snapMove(1.03, 3, [0], [], TH_PX)).toEqual({ offset: 1.03, snapped: null });
+    expect(snapMove(1.04, 3, [0, 1.06], [], TH_PX).offset).toBe(1.06);
+  });
+});
+
+describe("移動: 線と線の間に、自由に置ける幅が残る", () => {
+  const m = meterOf(120);
+
+  /** 格子の線 2 本の間を 1px ずつ動かし、吸着しなかった位置の割合を返す。 */
+  const freeRatio = (pps: number, duration: number) => {
+    const th = SNAP_PX / pps;
+    const interval = snapGridSec(pps, m);
+    const reach = gridReachSec(interval, th);
+    /* 0 秒（唯一の「端」）から十分離れた、線と線の間。クリップの両端とも 0 秒に届かない。 */
+    const from = Math.ceil((duration + 4) / interval) * interval;
+    const n = Math.round(interval * pps);
+    let free = 0;
+    for (let px = 0; px < n; px++) {
+      const at = from + px / pps;
+      const r = snapMove(at, duration, [0], gridTargetsNear(at, interval, reach), th);
+      if (r.snapped === null) free++;
+      /* 吸着したなら、左端が線の上にある（右端合わせで半端な位置へ跳ばない）。 */
+      else expect(Math.abs(r.offset / interval - Math.round(r.offset / interval)), `${pps}px/s ${px}px`).toBeLessThan(1e-9);
+    }
+    return free / n;
+  };
+
+  it("長さが格子の整数倍でないクリップでも、どのズームでも半分ほどは吸着しない", () => {
+    /* 右端も格子に合わせていたときは、1.25s のクリップで 70px/s は 35 か所中 31、
+       40 / 200 / 8px/s は全部が吸着していた。1px 刻みの端数ぶんだけ 5 割を割ることを許す。 */
+    for (const pps of [8, 15, 30, 40, 70, 100, 124, 200, 400]) {
+      for (const duration of [1.25, 0.7, 3.3, 7.77]) {
+        expect(freeRatio(pps, duration), `${pps}px/s ${duration}s`).toBeGreaterThanOrEqual(0.45);
+      }
+    }
+  });
+
+  it("既定ズーム（拍 = 35px）は左右 8px ずつだけ吸着する", () => {
+    /* 35 か所のうち 0〜8px と 27〜34px の 17 か所が吸着、18 か所が自由。 */
+    expect(freeRatio(70, 1.25)).toBeCloseTo(18 / 35, 9);
   });
 });

@@ -316,15 +316,11 @@ test("最小ズームの数 px のクリップでも、移動・トリム・フ�
   expect(await hitAt(page, b.x + 6.5, lowY)).toBe("grip-r");
   expect(await hitAt(page, midX, lowY)).toBe("clip");
 
-  /* 真ん中の下側を掴めば移動になる。見たいのは「掴めて、動かした分だけ動く」ことなので、
-     Shift でスナップを切る。このズームでは拍の格子（#212）が 4 秒おき・しきい値 8px が
-     1 秒ぶんあり、切らないと右端（3 秒）が 4 秒の線に吸着して 3.00s になる。 */
-  await page.keyboard.down("Shift");
+  /* 真ん中の下側を掴めば移動になる。 */
   await page.mouse.move(midX, lowY);
   await page.mouse.down();
   await page.mouse.move(midX + 16, lowY, { steps: 4 });
   await page.mouse.up();
-  await page.keyboard.up("Shift");
   await expect(page.getByTestId("log")).toContainText("tiny の開始位置: 2.00s");
 });
 
