@@ -2614,6 +2614,8 @@ export class Engine {
     this.cancelComparison();
     this.stopAudition();
     if (this.playing) this.halt();
+    /* 録音だけが進んでいた（#232）なら、プレイヘッドは録り始める前の位置へ戻る
+       （`seekAt` は録音中に動かさない）。emit() がその場で描き直す。 */
     else this.emit();
   }
 
@@ -3643,39 +3645,34 @@ export class Engine {
   }
 
   /**
-   * クリックを積む時計: オーディオ時計の `at` にタイムラインの `pos` を通る。
-   * 鳴らさないとき（OFF・再生も録音もしていない）は null。
+   * クリックを積む時計。トランスポートの時計（`clock()`）そのもので、鳴らさないとき
+   * （OFF・再生も録音もしていない）は null。
    *
-   * - 再生中は、聴いている音と同じ時計（`play()` が予約した `startedAt` と `seekAt`）。
-   *   ループの折り返しやシークは `halt` → `play` で予約し直すので、この2つが変わり、
-   *   それを見てクリックも積み直される。
-   * - 再生していない録音（トラックが 0 本・再生位置が末尾・曲の終わりを越えた）は、
-   *   `play()` が何も始めないので再生の時計が無い（`now()` は進まない）。このときは
-   *   録音の時計を使う: 仮クリップを置く位置 `take.at` と、そこに着く時刻 `recT0`。
-   *   録ったテイクはこの位置に置かれるので、クリックは小節線の上に録れる。
+   * ループの折り返しやシークは `halt` → `play` で予約し直すので時計の値が変わり、
+   * それを見てクリックも積み直される。再生から録り始めた録音が曲の終わりを越えると
+   * 録音の時計に替わるが、値は同じなので積み直しは起きない（`clock()` のコメント）。
+   * 録ったテイクは録音の時計の位置に置かれるので、クリックは小節線の上に録れる。
    */
   private clickClock(): ClickClock | null {
     const ctx = this.ctx;
     if (!this.metroOn || !ctx) return null;
-    /* 止める操作をしてから停止イベントが届くまでの間（`rec` はまだ残っている）は、
-       もう録っていないものとして扱う。ここで積むと、止めた直後に 1 つ鳴る。 */
-    const recording = this.rec !== null && this.take !== null && this.rec.recorder.state === "recording";
+    const c = this.clock();
+    if (!c) return null;
     /* 拍の数え方は小節・拍の表示（#211）と同じ所から取る。拍は拍子の分母の音符（#219）。 */
     const { beatsPerBar, stepsPerBeat } = this.meter();
     /* テンポトラック（#216）は並びのまま渡す（同じ並びのあいだは同じ配列なので、予約を
        積み直すかどうかの比べ方は数と同じ）。点が 1 つなら今までどおり数。 */
-    const base = { ctx, bpm: isSingle(this.tempo) ? this.tempo[0].bpm : this.tempo, beatsPerBar, stepsPerBeat };
-    if (this.playing) {
-      const dur = this.total();
-      /* 録音は曲の終わりを越えても同じ時計で続く（#147）ので、そこで切らない。
-         ループ中は区間の終わりまで——その先は次の周の頭として積み直す。 */
-      const end = this.looping ? loopEnd(this.loop, dur) : recording ? Number.POSITIVE_INFINITY : dur;
-      return { ...base, at: this.startedAt, pos: this.seekAt, end };
-    }
-    if (recording && this.take) {
-      return { ...base, at: this.recT0, pos: this.take.at, end: Number.POSITIVE_INFINITY };
-    }
-    return null;
+    const bpm = isSingle(this.tempo) ? this.tempo[0].bpm : this.tempo;
+    /* 終わり: 録音は曲の終わりを越えても同じ時計で続く（#147）ので、録音中は切らない。
+       ループ中は区間の終わりまで——その先は次の周の頭として積み直す。 */
+    const end = !this.playing
+      ? Number.POSITIVE_INFINITY
+      : this.looping
+        ? loopEnd(this.loop, this.total())
+        : this.recRolling()
+          ? Number.POSITIVE_INFINITY
+          : this.total();
+    return { ctx, bpm, beatsPerBar, stepsPerBeat, at: c.at, pos: c.pos, end };
   }
 
   /**
@@ -4351,17 +4348,59 @@ export class Engine {
     return s.trimEnd - s.trimStart;
   }
 
+  /**
+   * いまマイク録音が回っているか。止める操作をしてから停止イベントが届くまでの間
+   * （`rec` はまだ残っている）は、もう録っていないものとして扱う——`stop()` を呼んだ
+   * 時点で recorder は inactive になる。
+   */
+  private recRolling(): boolean {
+    return this.rec !== null && this.take !== null && this.rec.recorder.state === "recording";
+  }
+
+  /**
+   * トランスポートの時計: オーディオ時計の `at` にタイムラインの `pos` を通る。
+   * 止まっているときは null。プレイヘッド・時計（`now()`）とメトロノーム
+   * （`clickClock()`）は、どちらもこれを読む（時計は 1 つ・#232）。
+   *
+   * - 再生中は、聴いている音と同じ時計（`play()` が予約した `startedAt` と `seekAt`）。
+   * - 再生していない録音（トラックが 0 本・再生位置が末尾・曲の終わりを越えた）は、
+   *   `play()` が何も始めないので再生の時計が無い。このときは録音の時計を使う:
+   *   仮クリップを置く位置 `take.at` と、そこに着く時刻 `recT0`。録ったテイクは
+   *   この位置に置かれるので、プレイヘッドは「いま録っている所」を指す。
+   *   再生から録り始めた録音では、この 2 つは再生の時計と同じ値になる
+   *   （`startRecording` の lead、`markRecPass`）——曲の終わりで再生が止まっても、
+   *   位置は飛ばずにそのまま進む。
+   */
+  private clock(): { at: number; pos: number } | null {
+    if (this.playing) return { at: this.startedAt, pos: this.seekAt };
+    if (this.take && this.recRolling()) return { at: this.recT0, pos: this.take.at };
+    return null;
+  }
+
   now(): number {
-    if (!this.playing || !this.ctx) return this.seekAt;
+    const c = this.ctx ? this.clock() : null;
+    if (!c || !this.ctx) return this.seekAt;
     /* play() は音を少し先（startedAt）に予約するので、鳴り出すまでの間は
        currentTime - startedAt が負になる。そのまま返すとプレイヘッドが seekAt より
        手前（ズーム最大で十数 px 左、0 秒からなら表示範囲の外）に描かれ、追従（#154）
        が見ている位置もぶれる。鳴り出すまでは seekAt に留める。 */
-    return Math.min(this.total(), this.seekAt + Math.max(0, this.ctx.currentTime - this.startedAt));
+    const at = c.pos + Math.max(0, this.ctx.currentTime - c.at);
+    /* 録音だけが進んでいるあいだは全長で切らない。曲（トラック）の終わりを越えて
+       録っている所まで進む。全長（`total()`）は録音中も曲の長さのまま——シーク・
+       ループ区間・書き出し・`tick()` の終端がそれを見ている（#232）。 */
+    return this.playing ? Math.min(this.total(), at) : at;
   }
 
   isPlaying(): boolean {
     return this.playing;
+  }
+
+  /**
+   * トランスポートが進んでいるか（再生中か、録音だけが進んでいる）。プレイヘッドへの
+   * 追従（#154）はこちらを見る。再生ボタンの表示は `isPlaying()`（＝`playing`）のまま。
+   */
+  isRolling(): boolean {
+    return this.clock() !== null;
   }
 
   private stopSrc(t: Track): void {
@@ -4457,6 +4496,12 @@ export class Engine {
     this.emitFrame();
   }
 
+  /*
+   * 録音中のシークは録音を区切らない。テイクは録り始めた位置（`take.at`）から切れ目なく
+   * 置かれる。再生しながらの録音では、再生だけがシーク先へ飛ぶ（今までどおり）。
+   * 録音だけが進んでいるあいだ（#232）は、プレイヘッドは録音の時計のまま「いま録っている
+   * 所」を指し続け、シーク先は `seekAt` に入るだけ——録音を止めると、そこへ戻る。
+   */
   seek(sec: number): void {
     this.cancelComparison();
     if (!this.playing) for (const t of this.tracks) this.clearRoom(t);
@@ -4568,6 +4613,9 @@ export class Engine {
         this.markRecPass(wrapAt);
         return;
       }
+      /* 録音中なら、ここから先の位置は録音の時計で進む（`clock()`・#232）。再生の時計と
+         同じ値なので、プレイヘッドと時計は飛ばずに曲の終わりを越えていく。`seekAt` は
+         録音を止めたときに戻る位置（今までどおり頭・#147）。 */
       this.halt(false, true);
       this.seekAt = 0;
       this.emitFrame();
