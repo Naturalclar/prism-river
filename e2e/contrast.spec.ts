@@ -162,11 +162,22 @@ for (const scheme of ["dark", "light"] as const) {
       const calls = () => page.evaluate(() => (window as unknown as RulerLog).rulerText);
       await expect.poll(async () => (await calls()).length).toBeGreaterThan(0);
       const panel = await page.evaluate(() => getComputedStyle(document.body).getPropertyValue("--panel").trim());
-      for (const c of await calls()) {
-        const px = Number(c.font.match(/([\d.]+)px/)?.[1] ?? 0);
-        expect(px, `ルーラーの font: ${c.font}`).toBeGreaterThanOrEqual(MIN_FONT_PX);
-        expect(contrast(c.fill, [panel]), `ルーラーの色 ${c.fill} on ${panel}`).toBeGreaterThanOrEqual(MIN_CONTRAST);
-      }
+      const checkRuler = async () => {
+        for (const c of await calls()) {
+          const px = Number(c.font.match(/([\d.]+)px/)?.[1] ?? 0);
+          expect(px, `ルーラーの font: ${c.font}`).toBeGreaterThanOrEqual(MIN_FONT_PX);
+          expect(contrast(c.fill, [panel]), `ルーラーの色 ${c.fill} on ${panel}`).toBeGreaterThanOrEqual(MIN_CONTRAST);
+        }
+      };
+      await checkRuler();
+      /* 小節・拍の目盛り（#211）も同じ基準。時計の位置を押して切り替え、描き直しを待って見る。 */
+      await page.evaluate(() => {
+        (window as unknown as RulerLog).rulerText = [];
+      });
+      await page.getByTestId("clock-pos").evaluate((b) => (b as HTMLElement).click());
+      await expect(page.getByTestId("clock-pos")).toHaveAttribute("aria-pressed", "true");
+      await expect.poll(async () => (await calls()).length).toBeGreaterThan(0);
+      await checkRuler();
     });
   }
 }

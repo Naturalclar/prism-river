@@ -11,6 +11,7 @@
  * `ProjectMeta` + `Blob[]` だけで、ストレージの都合はこのモジュールに閉じる。
  */
 
+import { isTimeDisplay, type TimeDisplay } from "./bars";
 import { normalizeBpm } from "./grid";
 
 /**
@@ -181,6 +182,8 @@ export type ProjectMeta = {
   loop?: { start: number; end: number } | null;
   /** プロジェクトのテンポ（#210）。無印（テンポ導入前の保存）は 120。 */
   bpm?: number;
+  /** ルーラーと時計の表示（#211）。無印（小節表示の導入前の保存）は時間表示。 */
+  timeDisplay?: TimeDisplay;
   tracks: TrackMeta[];
 };
 
@@ -327,6 +330,10 @@ export function decodeMeta(json: string | null): ProjectMeta | null {
     ...(isLoop(m.loop) ? { loop: m.loop } : {}),
     /* 範囲外の値は読むときに 40〜240 へ丸める。無い保存は 120。 */
     bpm: normalizeBpm(m.bpm),
+    /* 小節表示の導入前の保存には無い（#211）。知らない値も捨てて既定（時間表示）で読む:
+       見え方だけの設定なので、あとの版が増やした値のせいで古い版がプロジェクトごと
+       読めなくなるのは釣り合わない。 */
+    ...(isTimeDisplay(m.timeDisplay) ? { timeDisplay: m.timeDisplay } : {}),
     /* JSON.parse 直後の自前オブジェクトなので、fx の補完はその場に書いてよい。 */
     tracks: m.tracks.map((t) => Object.assign(t, { fx: isFxMeta(t.fx) ? t.fx : defaultFxMeta() })),
   };
@@ -336,6 +343,7 @@ export function decodeMeta(json: string | null): ProjectMeta | null {
 
 const META_KEY = "prism-river.project";
 const AUTO_KEY = "prism-river.autosave";
+const RACK_KEY = "prism-river.rack";
 const DB_NAME = "prism-river";
 const DB_STORE = "audio";
 const PROJECT_STORE = "project";
@@ -360,6 +368,29 @@ export function setAutoSaveOn(on: boolean): void {
     localStorage.setItem(AUTO_KEY, on ? "on" : "off");
   } catch {
     /* 保存できないだけなので、この設定も諦めてよい。 */
+  }
+}
+
+/**
+ * ヘッダ列（.rack）を開いておくか（#225）。この端末の表示の好みで、プロジェクトの
+ * 中身ではないので Engine のスナップショットにも保存データにも入れない。
+ * 自分で開け閉めしたことが無ければ null（画面の幅で決める）。
+ */
+export function rackOpenSaved(): boolean | null {
+  try {
+    const v = localStorage.getItem(RACK_KEY);
+    return v === "open" ? true : v === "closed" ? false : null;
+  } catch {
+    /* localStorage が使えない環境（プライベートモード等）では、毎回幅で決める。 */
+    return null;
+  }
+}
+
+export function setRackOpenSaved(open: boolean): void {
+  try {
+    localStorage.setItem(RACK_KEY, open ? "open" : "closed");
+  } catch {
+    /* 覚えられないだけで、いまの開け閉めは効いている。 */
   }
 }
 
