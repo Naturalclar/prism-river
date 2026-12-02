@@ -36,6 +36,7 @@ import {
   type RecPass,
   type RecTake,
 } from "../lib/rectake";
+import { DEFAULT_TIME_DISPLAY, isTimeDisplay, type TimeDisplay } from "../lib/bars";
 import { DEFAULT_BPM, normalizeBpm } from "../lib/grid";
 import { clampLoop, loopEnd, loopStart, makeLoop, type LoopRange } from "../lib/loop";
 import { SNAP_PX, snapEdge, snapOffset } from "../lib/snap";
@@ -288,6 +289,8 @@ export class Engine {
   private masterVol = DEFAULT_MASTER_VOL;
   /** プロジェクトのテンポ（BPM・#210）。曲全体で 1 つ。拍子は 4/4 固定（変更は #219）。 */
   private bpm = DEFAULT_BPM;
+  /** ルーラーと時計を小節・拍で出すか、分・秒で出すか（#211）。2 つで共通の 1 つの設定。 */
+  private timeDisplay: TimeDisplay = DEFAULT_TIME_DISPLAY;
   private lastRender: AudioBuffer | null = null;
   private mixRevision = 0;
   private listeningPlan: string | null = null;
@@ -430,6 +433,7 @@ export class Engine {
       loop: this.loop ? { ...this.loop } : null,
       duration: this.total(),
       bpm: this.bpm,
+      timeDisplay: this.timeDisplay,
       masterVol: this.masterVol,
       busVol: { ...this.busVol },
       busNames: { ...this.busNames },
@@ -1328,7 +1332,7 @@ export class Engine {
   exportProject(): { meta: ProjectMeta; blobs: Blob[] } | null {
     if (!this.tracks.length) return null;
     return {
-      meta: projectMetaOf(this.tracks, this.masterVol, this.pxPerSec, this.busVol, this.busNames, this.loop, this.bpm),
+      meta: projectMetaOf(this.tracks, this.masterVol, this.pxPerSec, this.busVol, this.busNames, this.loop, this.bpm, this.timeDisplay),
       blobs: projectBlobsOf(this.tracks),
     };
   }
@@ -1421,6 +1425,7 @@ export class Engine {
     if (this.master) this.master.gain.value = this.masterVol;
     this.pxPerSec = DEFAULT_PX_PER_SEC;
     this.bpm = DEFAULT_BPM;
+    this.timeDisplay = DEFAULT_TIME_DISPLAY;
     this.balance();
     this.refreshTelemetry();
     this.touched();
@@ -1573,6 +1578,8 @@ export class Engine {
     if (this.master) this.master.gain.value = this.masterVol;
     this.pxPerSec = clamp(meta.pxPerSec, 8, 400);
     this.bpm = restoredBpm;
+    /* 小節表示の導入前の保存には無い。その場合は時間表示（#211）。 */
+    this.timeDisplay = meta.timeDisplay ?? DEFAULT_TIME_DISPLAY;
     /* 区間は復元したトラックの全長に合わせて読み直す（#88）。 */
     this.loop = clampLoop(meta.loop ?? null, this.total());
     this.balance();
@@ -2554,6 +2561,18 @@ export class Engine {
       this.touched();
       return;
     }
+    this.emit();
+    this.notifyProjectChanged();
+  }
+
+  /**
+   * ルーラーと時計の表示を 小節・拍 / 時間 で切り替える（#211）。プロジェクトと
+   * 一緒に保存する。見え方だけの設定で、音もクリップの位置も変わらないので、
+   * テンポと同じくレンダー結果は捨てない（`emit()` ＋保存の通知）。
+   */
+  setTimeDisplay(v: TimeDisplay): void {
+    if (!isTimeDisplay(v) || v === this.timeDisplay) return;
+    this.timeDisplay = v;
     this.emit();
     this.notifyProjectChanged();
   }
