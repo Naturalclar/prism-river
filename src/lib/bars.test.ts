@@ -1,0 +1,213 @@
+import { describe, expect, it } from "vitest";
+import {
+  barRulerLabel,
+  barSec,
+  beatSec,
+  formatBars,
+  isBarStart,
+  isTimeDisplay,
+  meterOf,
+  pickBarRulerStep,
+  posAt,
+  secAt,
+  sixteenthSec,
+  stepsPerBar,
+} from "./bars";
+import { BPM_MAX, BPM_MIN, stepSec } from "./grid";
+
+describe("meterOf / 長さ", () => {
+  it("120BPM・4/4 は 16 分 0.125s、1 拍 0.5s、1 小節 2s", () => {
+    const m = meterOf(120);
+    expect(m).toEqual({ bpm: 120, beatsPerBar: 4, stepsPerBeat: 4 });
+    expect(sixteenthSec(m)).toBeCloseTo(0.125, 12);
+    expect(beatSec(m)).toBeCloseTo(0.5, 12);
+    expect(barSec(m)).toBeCloseTo(2, 12);
+    expect(stepsPerBar(m)).toBe(16);
+  });
+
+  it("16 分の長さはドラム / ピアノロールの格子（grid.ts）と同じ", () => {
+    for (const bpm of [40, 90, 120, 133.33, 240]) expect(sixteenthSec(meterOf(bpm))).toBeCloseTo(stepSec(bpm), 12);
+  });
+
+  it("拍子を変えると小節の長さだけが変わる（#219 で差し替える所）", () => {
+    const m = { bpm: 120, beatsPerBar: 3, stepsPerBeat: 4 };
+    expect(beatSec(m)).toBeCloseTo(0.5, 12);
+    expect(barSec(m)).toBeCloseTo(1.5, 12);
+    expect(formatBars(1.5, m)).toBe("2.1.1");
+    expect(formatBars(1.25, m)).toBe("1.3.3");
+  });
+});
+
+describe("posAt / formatBars", () => {
+  const m = meterOf(120);
+
+  it("0 秒は 1.1.1、120BPM の 2.0 秒は 2.1.1", () => {
+    expect(formatBars(0, m)).toBe("1.1.1");
+    expect(formatBars(2, m)).toBe("2.1.1");
+    expect(posAt(2, m)).toEqual({ bar: 2, beat: 1, sixteenth: 1 });
+  });
+
+  it("120BPM の 32 秒は 17.1.1", () => {
+    expect(formatBars(32, m)).toBe("17.1.1");
+  });
+
+  it("拍と 16 分が進む", () => {
+    expect(formatBars(0.5, m)).toBe("1.2.1");
+    expect(formatBars(0.625, m)).toBe("1.2.2");
+    expect(formatBars(1.875, m)).toBe("1.4.4");
+  });
+
+  it("16 分の途中は切り捨てる（次の 16 分に届くまで番号は進まない）", () => {
+    expect(formatBars(0.124, m)).toBe("1.1.1");
+    expect(formatBars(1.999, m)).toBe("1.4.4");
+  });
+
+  it("負値・NaN・無限大は曲の頭", () => {
+    expect(formatBars(-1, m)).toBe("1.1.1");
+    expect(formatBars(Number.NaN, m)).toBe("1.1.1");
+    expect(formatBars(Number.POSITIVE_INFINITY, m)).toBe("1.1.1");
+  });
+
+  it("90BPM: 1 小節は 2.666…s。割り切れない境界でも前の 16 分に落ちない", () => {
+    const m90 = meterOf(90);
+    expect(barSec(m90)).toBeCloseTo(8 / 3, 12);
+    expect(formatBars(8 / 3, m90)).toBe("2.1.1");
+    expect(formatBars(2.6666, m90)).toBe("1.4.4");
+    expect(formatBars(2, m90)).toBe("1.4.1");
+    /* 1 ステップずつ足していった秒（誤差が積もる）でも、番号が 1 つずつ進む。 */
+    let t = 0;
+    for (let i = 0; i < 16 * 200; i++) {
+      const p = posAt(t, m90);
+      expect((p.bar - 1) * 16 + (p.beat - 1) * 4 + (p.sixteenth - 1)).toBe(i);
+      t += sixteenthSec(m90);
+    }
+  });
+});
+
+describe("secAt", () => {
+  it("小節の頭・拍・16 分の秒を返す", () => {
+    const m = meterOf(120);
+    expect(secAt(m, 1)).toBe(0);
+    expect(secAt(m, 2)).toBeCloseTo(2, 12);
+    expect(secAt(m, 17)).toBeCloseTo(32, 12);
+    expect(secAt(m, 1, 2)).toBeCloseTo(0.5, 12);
+    expect(secAt(m, 1, 4, 4)).toBeCloseTo(1.875, 12);
+    expect(secAt(m, 0)).toBe(0);
+  });
+
+  it("位置 → 秒 → 位置で元に戻る（割り切れないテンポでも）", () => {
+    for (const bpm of [40, 61, 90, 92.5, 120, 133.33, 174, 240]) {
+      const m = meterOf(bpm);
+      for (const bar of [1, 2, 17, 100, 999])
+        for (let beat = 1; beat <= 4; beat++)
+          for (let sixteenth = 1; sixteenth <= 4; sixteenth++)
+            expect(posAt(secAt(m, bar, beat, sixteenth), m), `${bpm} ${bar}.${beat}.${sixteenth}`).toEqual({
+              bar,
+              beat,
+              sixteenth,
+            });
+    }
+  });
+
+  it("秒 → 位置 → 秒は、その秒が入っている 16 分の頭へ戻る", () => {
+    const m = meterOf(90);
+    for (const t of [0, 0.1, 1.234, 2.7, 59.99, 600]) {
+      const p = posAt(t, m);
+      const back = secAt(m, p.bar, p.beat, p.sixteenth);
+      expect(back).toBeLessThanOrEqual(t + 1e-9);
+      expect(t - back).toBeLessThan(sixteenthSec(m));
+    }
+  });
+});
+
+describe("pickBarRulerStep", () => {
+  const m = meterOf(120);
+  /* 120BPM: 16 分 = 0.125s、拍 = 0.5s、小節 = 2s。 */
+
+  it("ズームに応じて 16 分 → 拍 → 1 / 2 / 4 / 8 小節おきになる", () => {
+    expect(pickBarRulerStep(500, m)).toEqual({ major: 1, minor: 0 });
+    expect(pickBarRulerStep(400, m)).toEqual({ major: 4, minor: 1 });
+    expect(pickBarRulerStep(124, m)).toEqual({ major: 4, minor: 1 });
+    expect(pickBarRulerStep(123, m)).toEqual({ major: 16, minor: 4 });
+    expect(pickBarRulerStep(70, m)).toEqual({ major: 16, minor: 4 });
+    expect(pickBarRulerStep(31, m)).toEqual({ major: 16, minor: 4 });
+    expect(pickBarRulerStep(30, m)).toEqual({ major: 32, minor: 16 });
+    expect(pickBarRulerStep(15, m)).toEqual({ major: 64, minor: 32 });
+    expect(pickBarRulerStep(8, m)).toEqual({ major: 64, minor: 32 });
+    expect(pickBarRulerStep(4, m)).toEqual({ major: 128, minor: 64 });
+  });
+
+  it("どのテンポ・どのズームでも、ラベルは 62px 以上離れ、それより細かい刻みでは足りない", () => {
+    for (const bpm of [BPM_MIN, 61, 90, 120, 174, BPM_MAX]) {
+      const mm = meterOf(bpm);
+      const px16 = (pps: number) => sixteenthSec(mm) * pps;
+      for (let pps = 8; pps <= 400; pps++) {
+        const { major, minor } = pickBarRulerStep(pps, mm);
+        const where = `${bpm}BPM ${pps}px/s`;
+        expect(major * px16(pps), where).toBeGreaterThanOrEqual(62);
+        /* 1 段細かい刻み（＝補助線の候補）では 62px に足りない＝選んだのが最小。 */
+        if (major > 1) {
+          const finer = major > 16 ? major / 2 : major === 16 ? 4 : 1;
+          expect(finer * px16(pps), where).toBeLessThan(62);
+        }
+        /* 補助線はラベルの刻みを割り切り、帯にならない間隔がある。 */
+        if (minor) {
+          expect(major % minor, where).toBe(0);
+          expect(minor * px16(pps), where).toBeGreaterThanOrEqual(6);
+        }
+        /* 1 小節より粗い刻みは必ず小節の頭に乗る。 */
+        if (major >= 16) expect(major % 16, where).toBe(0);
+      }
+    }
+  });
+
+  it("ラベルの文字幅（11px 等幅 ≒ 6.6px/字）が次のラベルに届かない", () => {
+    for (const bpm of [BPM_MIN, 120, BPM_MAX]) {
+      const mm = meterOf(bpm);
+      for (const pps of [8, 30, 70, 124, 400]) {
+        const { major } = pickBarRulerStep(pps, mm);
+        const gap = major * sixteenthSec(mm) * pps;
+        /* 3 時間ぶんの位置まで見る。 */
+        const last = Math.floor((3 * 3600) / sixteenthSec(mm) / major) * major;
+        for (const step of [0, major, major * 3, last])
+          expect(barRulerLabel(step, mm).length * 6.6 + 4, `${bpm} ${pps} ${step}`).toBeLessThan(gap);
+      }
+    }
+  });
+
+  it("pxPerSec が 0 や NaN でも止まる", () => {
+    expect(pickBarRulerStep(0, m).major).toBeGreaterThan(0);
+    expect(pickBarRulerStep(Number.NaN, m).major).toBeGreaterThan(0);
+  });
+});
+
+describe("barRulerLabel / isBarStart", () => {
+  const m = meterOf(120);
+
+  it("小節の頭は小節番号だけ、拍の頭は 小節.拍、それ以外は 小節.拍.16分", () => {
+    expect(barRulerLabel(0, m)).toBe("1");
+    expect(barRulerLabel(16, m)).toBe("2");
+    expect(barRulerLabel(16 * 16, m)).toBe("17");
+    expect(barRulerLabel(4, m)).toBe("1.2");
+    expect(barRulerLabel(28, m)).toBe("2.4");
+    expect(barRulerLabel(1, m)).toBe("1.1.2");
+    expect(barRulerLabel(31, m)).toBe("2.4.4");
+  });
+
+  it("小節の頭だけ true", () => {
+    expect(isBarStart(0, m)).toBe(true);
+    expect(isBarStart(32, m)).toBe(true);
+    expect(isBarStart(4, m)).toBe(false);
+    expect(isBarStart(17, m)).toBe(false);
+  });
+});
+
+describe("isTimeDisplay", () => {
+  it("bars / time だけを通す", () => {
+    expect(isTimeDisplay("bars")).toBe(true);
+    expect(isTimeDisplay("time")).toBe(true);
+    expect(isTimeDisplay("beats")).toBe(false);
+    expect(isTimeDisplay(undefined)).toBe(false);
+    expect(isTimeDisplay(null)).toBe(false);
+  });
+});

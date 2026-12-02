@@ -1,6 +1,14 @@
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { engine } from "../audio/instance";
 import type { LoopRange } from "../lib/loop";
+import {
+  barRulerLabel,
+  isBarStart,
+  meterOf,
+  pickBarRulerStep,
+  sixteenthSec,
+  type TimeDisplay,
+} from "../lib/bars";
 import { clamp, pickRulerStep, rulerLabel, rulerSubdivisions } from "../lib/time";
 import { Tiles } from "./Tiles";
 
@@ -12,10 +20,16 @@ export function Ruler({
   width,
   pxPerSec,
   loop,
+  bpm,
+  display,
 }: {
   width: number;
   pxPerSec: number;
   loop: LoopRange | null;
+  /** プロジェクトのテンポ。小節表示の目盛りの間隔を決める（#211）。 */
+  bpm: number;
+  /** 目盛りを小節・拍で描くか、分・秒で描くか。時計と共通の設定。 */
+  display: TimeDisplay;
 }) {
   /* 目盛りの色はテーマ由来なので、切り替わったら世代を上げてタイルを描き直させる。 */
   const [themeGen, setThemeGen] = useState(0);
@@ -35,12 +49,16 @@ export function Ruler({
     const css = getComputedStyle(document.body);
     const faint = css.getPropertyValue("--text-faint").trim();
     const line = css.getPropertyValue("--line-strong").trim();
-    const step = pickRulerStep(pxPerSec);
-    const subs = rulerSubdivisions(step);
 
     /* 目盛りは読む数値なので、DOM 側の補助テキストと同じ最小 11px にそろえる（#155）。 */
     g.font = '500 11px "IBM Plex Mono", monospace';
     g.textBaseline = "alphabetic";
+    if (display === "bars") {
+      paintBars(g, x0, tw, faint, line);
+      return;
+    }
+    const step = pickRulerStep(pxPerSec);
+    const subs = rulerSubdivisions(step);
     /* タイル左端にかかる前のラベル（幅 60px ほど）も描けるよう 80px ぶん戻って始める。 */
     const i0 = Math.max(0, Math.floor((x0 - 80) / (step * pxPerSec)));
     for (let i = i0; i * step * pxPerSec <= x0 + tw; i++) {
@@ -65,6 +83,42 @@ export function Ruler({
         g.lineTo(xx, H);
         g.stroke();
         g.globalAlpha = 1;
+      }
+    }
+  };
+
+  /**
+   * 小節・拍の目盛り（#211）。ラベル付きの線のうち小節の頭は上まで伸ばして強く、
+   * 拍・16 分の頭は時間表示の目盛りと同じ高さ、補助線は短く薄く描く。
+   * 位置は「ステップ番号 × 1 ステップの秒」で毎回出す（足し込むと長尺で誤差が積もる）。
+   */
+  const paintBars = (g: CanvasRenderingContext2D, x0: number, tw: number, faint: string, line: string) => {
+    const meter = meterOf(bpm);
+    const { major, minor } = pickBarRulerStep(pxPerSec, meter);
+    const px = sixteenthSec(meter) * pxPerSec;
+    const xAt = (step: number) => Math.round(step * px) + 0.5;
+    const stroke = (x: number, top: number, alpha: number) => {
+      g.strokeStyle = line;
+      g.globalAlpha = alpha;
+      g.beginPath();
+      g.moveTo(x, top);
+      g.lineTo(x, H);
+      g.stroke();
+      g.globalAlpha = 1;
+    };
+    /* タイル左端にかかる前のラベルも描けるよう 80px ぶん戻って始める（時間表示と同じ）。 */
+    const i0 = Math.max(0, Math.floor((x0 - 80) / (major * px)));
+    for (let i = i0; i * major * px <= x0 + tw; i++) {
+      const step = i * major;
+      const x = xAt(step);
+      stroke(x, isBarStart(step, meter) ? 4 : 18, 1);
+      g.fillStyle = faint;
+      g.fillText(barRulerLabel(step, meter), x + 4, 14);
+      if (!minor) continue;
+      for (let s = step + minor; s < step + major; s += minor) {
+        const xx = xAt(s);
+        if (xx > width) break;
+        stroke(xx, 24, 0.5);
       }
     }
   };
@@ -137,7 +191,7 @@ export function Ruler({
         restore();
       }}
     >
-      <Tiles width={width} height={H} paint={paint} deps={[width, pxPerSec, themeGen]} />
+      <Tiles width={width} height={H} paint={paint} deps={[width, pxPerSec, themeGen, bpm, display]} />
 
       {/* 帯はドラッグ中も出るので、区間が無いときは display:none で置いておく。 */}
       <div
