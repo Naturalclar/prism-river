@@ -160,10 +160,15 @@ test("ルーラーで決めた位置を、時計は小節表示と時間表示�
   await expect(pos(page)).toHaveText("2.1.1");
   /* 動いたあとの位置も名前に出る（数字は DOM に直に書いている）。 */
   await expect(pos(page)).toHaveAccessibleName("位置 2.1.1");
-  /* 止まったままテンポを変えても、その場で読み替わる（60BPM の 2 秒は 1 小節目の 3 拍目）。 */
+  /* 止まったままテンポを変えると、再生位置は拍に付いて動く（#215）: 2 小節目の頭のまま、
+     秒では 2 秒 → 4 秒。 */
   await typeBpm(page, "60");
-  await expect(pos(page)).toHaveText("1.3.1");
+  await expect(pos(page)).toHaveText("2.1.1");
+  await pos(page).click();
+  await expect(pos(page)).toHaveText("00:04.00");
+  await pos(page).click();
   await typeBpm(page, "120");
+  await expect(pos(page)).toHaveText("2.1.1");
 
   /* 小節表示のままでも、ルーラーのクリックは今までどおりその秒へシークする。 */
   await page.mouse.click(ruler.x + 70 * 3.25, ruler.y + ruler.height / 2);

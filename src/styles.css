@@ -128,7 +128,7 @@ button{font:inherit; color:inherit; background:none; border:none; cursor:pointer
   white-space:nowrap; text-decoration:underline dotted var(--text-faint); text-underline-offset:2px;
 }
 .timesig::before{content:""; position:absolute; top:0; bottom:-13px; left:min(0px, calc(50% - 12px)); right:min(0px, calc(50% - 12px))}
-@media (hover:hover){ .timesig:hover{color:var(--accent)} }
+@media (hover:hover){ .timesig:not(:disabled):hover{color:var(--accent)} }
 .timesig[aria-expanded="true"]{color:var(--accent)}
 /* 拍子を選ぶ箱。見た目は右クリックメニューと同じ .ctxmenu。 */
 .ctxmenu.timesig-pop{padding:8px 10px; gap:6px; font-family:"IBM Plex Sans","Hiragino Sans","Noto Sans JP",system-ui,sans-serif; letter-spacing:0}
@@ -157,6 +157,9 @@ button{font:inherit; color:inherit; background:none; border:none; cursor:pointer
   text-align:right; cursor:ns-resize; appearance:textfield; -moz-appearance:textfield;
 }
 .tempo input:focus{cursor:text}
+/* 録音中は変えられない（#215）。他の押せないボタンと同じ薄さ。 */
+.tempo input:disabled,.tap:disabled,.timesig:disabled{opacity:.38; cursor:not-allowed}
+.tap:disabled:hover{border-color:var(--line-strong)}
 .tempo input::-webkit-inner-spin-button,.tempo input::-webkit-outer-spin-button{appearance:none; margin:0}
 .tempo span{color:var(--text-faint); font-size:11px; line-height:12px; letter-spacing:.08em}
 /* 叩いている途中の見込み（#217）。まだプロジェクトに入っていない値だと分かるように。 */

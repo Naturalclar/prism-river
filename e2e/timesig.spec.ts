@@ -578,12 +578,15 @@ test("拍子を変えた直後（組み直しの前）に保存されたもの�
   await onlyKickAt(page, 0, 3);
   await expect.poll(async () => (await savedProject(page))?.tracks[0]?.trimEnd, { timeout: 15_000 }).toBeCloseTo(4, 2);
 
-  /* 組み直しを止めておく。画面の格子とクリップは 4/4 のまま、拍子だけ 3/4 になる。 */
+  /* 組み直しを止めておく。画面の格子は 4/4 のまま、拍子だけ 3/4 になる。全長は、組み直しが
+     載った後の長さ（4.50 秒）を先に出す（ループ区間の切り詰めや保存と食い違わせない）。 */
   await stallRenders(page, 8000);
   await setTimeSig(page, 3, 4);
   await waitSavedSig(page, 3, 4);
   await expect(kickRow(page)).toHaveCount(16);
-  await expect(page.locator(".clock i")).toHaveText("/ 00:04.00");
+  await expect(page.locator(".clock i")).toHaveText("/ 00:04.50");
+  /* 途中の保存も、載った後のトリムで書かれている。 */
+  expect((await savedProject(page))?.tracks[0].trimEnd).toBeCloseTo(4.5, 3);
 
   /* 組み直しが載る前に閉じる。読み戻すと格子は 3 小節（36 列）で、クリップも 4.50 秒。 */
   await page.reload();
@@ -667,6 +670,99 @@ test("テンポと拍子を続けて変えても、最後のテンポ・拍子�
   await page.reload();
   await expect(page.getByTestId("track-head")).toHaveCount(2, { timeout: 15_000 });
   await expect(page.locator(".clock i")).toHaveText("/ 00:06.00");
+});
+
+test("打ち込みの小節数を減らしても音は消えず、戻せる", async ({ page }) => {
+  await menu(page, "追加", "打ち込みを追加");
+  await setRange(page, "[data-testid=roll-bars]", 2);
+  const row = page.locator('[data-testid^="roll-60-"]');
+  await expect(row).toHaveCount(32);
+  await page.getByTestId("roll-60-20").click();
+  await expect(page.getByTestId("roll-60-20")).toHaveAttribute("aria-pressed", "true");
+  await setRange(page, "[data-testid=roll-bars]", 1);
+  await expect(row).toHaveCount(16);
+  await expect(page.locator(".clock i")).toHaveText("/ 00:02.00");
+  await setRange(page, "[data-testid=roll-bars]", 2);
+  await expect(row).toHaveCount(32);
+  await expect(page.getByTestId("roll-60-20")).toHaveAttribute("aria-pressed", "true");
+  /* クリアは取ってある分も捨てる。 */
+  await setRange(page, "[data-testid=roll-bars]", 1);
+  await page.getByTestId("roll-clear").click();
+  await setRange(page, "[data-testid=roll-bars]", 2);
+  await expect(row).toHaveCount(32);
+  await expect(page.getByTestId("roll-60-20")).toHaveAttribute("aria-pressed", "false");
+});
+
+/* ── ループ区間・録音 ──────────────────────────────────────────────────── */
+
+test("伸びた小節に引いたループ区間は、4/4 に戻すと消え、3/4 に戻すとまた出る。再生中でも止まらない", async ({ page }) => {
+  await menu(page, "追加", "ドラムを追加");
+  await page.getByRole("button", { name: "ドラムを閉じる" }).click();
+  await setTimeSig(page, 3, 4);
+  await expect(page.locator(".clock i")).toHaveText("/ 00:04.50");
+
+  /* 4.0〜4.5 秒（3/4 で伸びた分）にループ区間を引く。70px/s・格子は拍（0.5 秒）。 */
+  const r = (await page.getByTestId("ruler").boundingBox())!;
+  const y = r.y + r.height / 2;
+  await page.mouse.move(r.x + 281, y);
+  await page.mouse.down();
+  await page.mouse.move(r.x + 314, y, { steps: 6 });
+  await page.mouse.up();
+  const loop = async () => (await savedProject(page))?.loop ?? null;
+  await expect.poll(loop, { timeout: 15_000 }).toEqual({ start: 4, end: 4.5 });
+  await expect(page.getByRole("button", { name: "ループ", exact: true })).toHaveAttribute("aria-pressed", "true");
+
+  /* 区間の中を繰り返し鳴らしている間に 4/4 へ戻す。全長は 4.00 秒になり、区間は全長の
+     外に出る。折り返しが止まらなくなったり例外が出たりしない（ページのエラーは fixture が見る）。 */
+  /* 区間のすぐ手前（3.86 秒）から鳴らし、区間に入って折り返すのを待つ。帯の上は押さない
+     （× に当たると区間を解除してしまう）。 */
+  await page.getByTestId("ruler").click({ position: { x: 270, y: 6 } });
+  await page.getByRole("button", { name: "再生", exact: true }).click();
+  await expect(page.getByRole("button", { name: "一時停止", exact: true })).toBeVisible();
+  await page.waitForTimeout(900);
+  expect(await pos(page).textContent()).toMatch(/^00:04\.[0-4]\d$/);
+  await expect(page.getByTestId("loop-band")).toBeVisible();
+  await setTimeSig(page, 4, 4);
+  await expect(page.locator(".clock i")).toHaveText("/ 00:04.00");
+  await expect(page.getByTestId("loop-band")).toBeHidden();
+  await expect.poll(loop, { timeout: 15_000 }).toBeNull();
+  /* 区間が無くなったので全体ループとして鳴り続け、位置は全長の中にある。 */
+  await page.waitForTimeout(600);
+  await expect(page.getByRole("button", { name: "一時停止", exact: true })).toBeVisible();
+  const at = await pos(page).textContent();
+  expect(at).toMatch(/^00:0[0-3]\.\d\d$/);
+
+  /* 3/4 に戻すと、同じ区間がまた出る。 */
+  await setTimeSig(page, 3, 4);
+  await expect(page.locator(".clock i")).toHaveText("/ 00:04.50");
+  await expect(page.getByTestId("loop-band")).toBeVisible();
+  await expect.poll(loop, { timeout: 15_000 }).toEqual({ start: 4, end: 4.5 });
+  await page.getByRole("button", { name: "一時停止", exact: true }).click();
+
+  /* 自分で解除した区間は、拍子を行き来しても戻らない。 */
+  await page.getByTestId("loop-clear").click();
+  await setTimeSig(page, 4, 4);
+  await setTimeSig(page, 3, 4);
+  await expect(page.getByTestId("loop-band")).toBeHidden();
+});
+
+test("録音中は拍子のボタンも押せない（テンポと同じ）", async ({ page }) => {
+  await load(page, [makeTone("sig-rec.wav", 440, 8)]);
+  await expect(sig(page)).toBeEnabled();
+  /* 箱を開いたまま録り始めると、箱は閉じる。 */
+  await sig(page).click();
+  await expect(pop(page)).toBeVisible();
+  await page.getByRole("button", { name: "マイクから録音", exact: true }).evaluate((b) => (b as HTMLElement).click());
+  await expect(page.getByTestId("log")).toContainText("録音中");
+  await expect(sig(page)).toBeDisabled();
+  await expect(sig(page)).toHaveAttribute("title", /録音中は拍子を変えられません/);
+  await expect(pop(page)).toHaveCount(0);
+  await expect(sig(page)).toHaveText("4/4");
+
+  await page.getByRole("button", { name: "録音を停止", exact: true }).click();
+  await expect(page.getByTestId("track-head")).toHaveCount(2, { timeout: 15_000 });
+  await expect(sig(page)).toBeEnabled();
+  await setTimeSig(page, 3, 4);
 });
 
 /* ── 保存 ─────────────────────────────────────────────────────────────── */

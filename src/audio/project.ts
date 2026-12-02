@@ -1,5 +1,8 @@
 import type { TimeDisplay } from "../lib/bars";
-import type { TimeSig } from "../lib/grid";
+import { patternSteps, reshapedSteps } from "../lib/drums";
+import { stepsPerBarOf, type TimeSig } from "../lib/grid";
+import { reshapedRollSteps, rollSteps } from "../lib/pianoroll";
+import { keepTrimOnResize, type TrimFade } from "../lib/trim";
 import type { LoopRange } from "../lib/loop";
 import { rescaleSeconds } from "../lib/stretch";
 import { PROJECT_VERSION, type BusNames, type BusVols, type ProjectMeta, type TakeMeta } from "../lib/store";
@@ -26,6 +29,38 @@ function takeMetaOf(k: Take): TakeMeta {
 }
 
 /**
+ * ドラム / 打ち込みのトリムとフェードの、**作り直しが載った後の値**（#214 / #219）。
+ *
+ * テンポや拍子を変えた直後、作り直しのレンダーが載るまでは、トラックのトリムと
+ * フェードが「前のテンポの秒数・前の拍子の長さ」のまま残っている。その間も、全長
+ * （`Engine.total()`）・ループ区間の切り詰め・途中の保存（`projectMetaOf`）は載った後の
+ * 値で数えないと食い違う（新しいテンポ＋古い秒数の保存、まだ伸びていない全長で
+ * 切り詰められて戻らないループ区間）。先読みはここ 1 か所で行い、両方が同じ値を使う。
+ *
+ * - テンポだけが変わる: 尺は BPM に反比例。作り直しが掛けるのと同じ比率を掛ける
+ * - 拍子で格子の長さも変わる: 載せるときと同じ `keepTrimOnResize`（秒のまま保ち、右端まで
+ *   使っていたクリップは新しい右端まで）
+ * 待っている編集（格子を押した・小節数を変えた）までは先読みしない。作り直しを
+ * 待っていないトラックと、読み込んだ音声・録音は今の値のまま。
+ */
+export function settledTrim(t: Track, bpm: number, timeSig: TimeSig): TrimFade {
+  const now = { trimStart: t.trimStart, trimEnd: t.trimEnd, fadeIn: t.fadeIn, fadeOut: t.fadeOut };
+  if (t.patternBpm === null) return now;
+  const per = stepsPerBarOf(timeSig);
+  const from = t.drums ? patternSteps(t.drums) : t.roll ? rollSteps(t.roll) : 0;
+  const to = t.drums ? reshapedSteps(t.drums, per) : t.roll ? reshapedRollSteps(t.roll, per) : 0;
+  const scale = t.patternBpm / bpm;
+  if (from === to || from === 0) {
+    if (t.patternBpm === bpm) return now;
+    const sec = (v: number) => rescaleSeconds(v, bpm, t.patternBpm ?? bpm);
+    return { trimStart: sec(now.trimStart), trimEnd: sec(now.trimEnd), fadeIn: sec(now.fadeIn), fadeOut: sec(now.fadeOut) };
+  }
+  /* 今のバッファの長さ（ストレッチ込み）に、テンポの比とステップ数の比を掛けたものが載る。 */
+  const duration = t.buf.duration;
+  return keepTrimOnResize(now, duration, (duration * scale * to) / from, scale);
+}
+
+/**
  * 保存する音声の並び。「トラック順、その中でテイク順」で、読む側は
  * `lib/store.ts` の `blobSrcNames()` / `takeBlobRanges()` で同じ順を見る。
  */
@@ -48,13 +83,12 @@ export function projectMetaOf(
   timeDisplay: TimeDisplay,
   timeSig: TimeSig,
 ): ProjectMeta {
-  /* テンポを変えた直後、ドラム / 打ち込みの作り直しが終わるまでは、トラックの
-     トリムとフェードが「前のテンポの秒数」のまま残っている（#214）。そのまま書くと
-     「新しいテンポ＋古い秒数」という食い違った保存になり、読み戻すとクリップが
-     途中で切れる（読んだ側には、秒数が古いと知る手がかりが無い）。作り直しが
-     掛ける比率（尺は BPM に反比例）を先に掛けて、いつ書いても辻褄の合う値にする。 */
-  const sec = (t: Track, v: number) =>
-    t.patternBpm === null || t.patternBpm === bpm ? v : rescaleSeconds(v, bpm, t.patternBpm);
+  /* テンポや拍子を変えた直後、ドラム / 打ち込みの作り直しが終わるまでは、トラックの
+     トリムとフェードが前の値のまま残っている（#214 / #219）。そのまま書くと「新しい
+     テンポ・拍子＋古い秒数」という食い違った保存になり、読み戻すとクリップが途中で
+     切れる。載った後の値（`settledTrim`）を書いて、いつ書いても辻褄の合う保存にする。 */
+  const settled = new Map(tracks.map((t) => [t, settledTrim(t, bpm, timeSig)]));
+  const sec = (t: Track, key: keyof TrimFade) => settled.get(t)?.[key] ?? t[key];
   return {
     version: PROJECT_VERSION,
     savedAt: Date.now(),
@@ -75,10 +109,10 @@ export function projectMetaOf(
       mute: t.mute,
       solo: t.solo,
       offset: t.offset,
-      trimStart: sec(t, t.trimStart),
-      trimEnd: sec(t, t.trimEnd),
-      fadeIn: sec(t, t.fadeIn),
-      fadeOut: sec(t, t.fadeOut),
+      trimStart: sec(t, "trimStart"),
+      trimEnd: sec(t, "trimEnd"),
+      fadeIn: sec(t, "fadeIn"),
+      fadeOut: sec(t, "fadeOut"),
       fx: { room: t.fx.room, eq: { ...t.fx.eq }, comp: { ...t.fx.comp } },
       color: t.color,
       bus: t.bus,

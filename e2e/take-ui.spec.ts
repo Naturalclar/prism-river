@@ -1,4 +1,4 @@
-import { expect, menu, peakMeter, savedProject, test, wavWindowHz, type Page } from "./helpers";
+import { expect, menu, peakMeter, savedProject, setTempo, test, wavWindowHz, type Page } from "./helpers";
 import { shortTakes, threeTakes } from "./take-fixture";
 
 /**
@@ -411,6 +411,57 @@ test("クリップを動かすと、テイクの表示もドラッグ中から�
 });
 
 /* 右クリックメニューは、クリップの外へはみ出した表示の上でも同じトラックのものが出る。 */
+/* #215: テンポを変えると開始位置が拍に付いて動く。使っていないテイクと、消して
+   取ってあるテイクも一緒に動かないと、切り替えた・戻したときに別の小節へ落ちる。 */
+const takeOffsets = async (page: Page) => {
+  const t = (await savedProject(page))?.tracks[0];
+  return t ? (t.takes ?? []).map((k) => (k ? k.offset : t.offset)) : null;
+};
+
+test("使っていないテイクもテンポに付いて動き、切り替えても同じ小節にある（#215）", async ({ page }) => {
+  /* 3 テイクとも 1.0 秒（120BPM の 1 小節目の 3 拍目）から。 */
+  await page.setInputFiles("[data-testid=picker]", await shortTakes("ui-tempo-takes.prism"));
+  await expect(page.getByTestId("track-head")).toHaveCount(1, { timeout: 10_000 });
+  await expect.poll(() => takeOffsets(page), { timeout: 15_000 }).toEqual([1, 1, 1]);
+  const x120 = (await page.getByTestId("clip").boundingBox())?.x ?? 0;
+
+  /* 120 → 60: 同じ拍は 2.0 秒。使っていない 2 つも動く。 */
+  await setTempo(page, 60);
+  await expect.poll(() => takeOffsets(page), { timeout: 15_000 }).toEqual([2, 2, 2]);
+  const x60 = (await page.getByTestId("clip").boundingBox())?.x ?? 0;
+  expect(x60 - x120).toBeCloseTo(70, 0);
+
+  /* 切り替えたテイクも同じ場所に居る。 */
+  await badge(page).click();
+  await page.getByTestId("take-pick-1").click();
+  await expect(badge(page)).toHaveText(/テイク 1 \/ 3/);
+  expect((await page.getByTestId("clip").boundingBox())?.x).toBeCloseTo(x60, 1);
+  await expect.poll(async () => (await savedProject(page))?.tracks[0].offset, { timeout: 15_000 }).toBe(2);
+
+  /* 戻すと、どのテイクも元の位置にちょうど戻る。 */
+  await setTempo(page, 120);
+  await expect.poll(() => takeOffsets(page), { timeout: 15_000 }).toEqual([1, 1, 1]);
+});
+
+test("消したテイクは、テンポを変えたあとに戻しても同じ小節に戻る（#215）", async ({ page }) => {
+  noDialogs(page);
+  await page.setInputFiles("[data-testid=picker]", await shortTakes("ui-tempo-undo.prism"));
+  await expect(page.getByTestId("track-head")).toHaveCount(1, { timeout: 10_000 });
+  await badge(page).click();
+  await page.getByTestId("take-del-others").click();
+  await expect(badge(page)).toHaveCount(0);
+  await expect.poll(() => takeOffsets(page), { timeout: 15_000 }).toEqual([]);
+
+  /* テンポの変更はログに何も書かないので、取り消しは終わらない。 */
+  await setTempo(page, 60);
+  await expect.poll(async () => (await savedProject(page))?.tracks[0].offset, { timeout: 15_000 }).toBe(2);
+  await expect(undoButton(page)).toBeVisible();
+  await undo(page);
+  await expect(badge(page)).toHaveText(/テイク 2 \/ 3/);
+  /* 戻したテイクも 2.0 秒（消したときと同じ拍）。1.0 秒のまま戻ってはいない。 */
+  await expect.poll(() => takeOffsets(page), { timeout: 15_000 }).toEqual([2, 2, 2]);
+});
+
 test("テイクの表示の上で右クリックしても、そのトラックのメニューが出る", async ({ page }) => {
   await page.setInputFiles("[data-testid=picker]", await shortTakes("ui-short-ctx.prism"));
   await expect(page.getByTestId("track-head")).toHaveCount(1, { timeout: 10_000 });

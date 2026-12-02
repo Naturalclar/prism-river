@@ -5,7 +5,6 @@ import {
   barsLimit,
   barsToHold,
   clampNum,
-  spanOf,
   stepSec,
   stepsDuration,
 } from "./grid";
@@ -59,8 +58,11 @@ export type RollPattern = {
   /** この格子が 1 小節を何ステップとして組んであるか（#219）。拍子の正本は Engine。 */
   stepsPerBar: number;
   /**
-   * 中身のある長さ（ステップ数）。ふつうは格子の全長と同じで、拍子を変えて格子が次の
-   * 小節まで伸びたときだけ、伸ばす前の長さを覚えている（`lib/grid.ts` の `spanOf`）。
+   * 中身のある長さ（ステップ数）。ふつうは格子の全長と同じ。違うのは 2 つの場合:
+   * - 拍子を変えて格子が次の小節まで伸びたとき: 伸ばす前の長さを覚えていて、格子より短い
+   *   （拍子を戻すと元の小節数に戻る）
+   * - 小節数のスライダーで減らしたとき: 格子の外に出た音を消さずに取ってあり、格子より
+   *   長い（戻せば音も戻る）。鳴るのは格子の中だけ
    */
   span: number;
   /** 格子の表示位置。音そのものは `notes[].midi` が正本。 */
@@ -88,66 +90,92 @@ export function rollDuration(p: RollPattern, bpm: number): number {
 }
 
 /**
+ * `span` として受け取れる値に直す。最後の小節に掛かるか、それより先（スライダーで減らして
+ * 取ってある分）の整数だけが正当で、それ以外（無い・古い保存・小節を増やした後）は
+ * 格子の全長にする。
+ */
+function rollSpanOf(span: unknown, bars: number, stepsPerBar: number): number {
+  const total = bars * stepsPerBar;
+  const ok =
+    typeof span === "number" &&
+    Number.isInteger(span) &&
+    span > total - stepsPerBar &&
+    span <= barsLimit(stepsPerBar) * stepsPerBar;
+  return ok ? span : total;
+}
+
+/**
  * 編集のあとで `span` を合わせる。伸びた格子（`span` より先）に音を置いたら、その音の
  * **頭の次のステップ**までを中身として覚える（拍子を戻したときに切り捨てない）。音を
- * 消しても縮めない——長さを縮めるのは小節数のスライダーだけ。
+ * 消しても縮めない——長さを決め直すのは小節数のスライダーだけ。
  *
  * 音の終わりでは測らない。格子の右端をはみ出す長さの音（16 ステップの小節の 15 列目に
  * 置いた長さ 8）は端で切って鳴らしているので、終わりで測ると、拍子を変えて格子が
  * 伸びただけで中身が増えたことになり、拍子を戻しても元の小節数に戻らない。
  */
 function withSpan(p: RollPattern): RollPattern {
-  const total = rollSteps(p);
-  const end = Math.max(0, ...p.notes.filter((n) => n.step < total).map((n) => n.step + 1));
-  const next = spanOf(Math.max(p.span, end), p.bars, p.stepsPerBar);
+  const end = Math.max(0, ...p.notes.map((n) => n.step + 1));
+  const next = rollSpanOf(Math.max(p.span, end), p.bars, p.stepsPerBar);
   return next === p.span ? p : { ...p, span: next };
 }
 
 /**
- * その音が鳴る長さ（ステップ数）。中身の終わり（`span`）で切る。ふつうは格子の右端と
- * 同じ。拍子の変更で格子が伸びているときも、伸びる前の右端で切れたまま（伸びた分は
- * 無音で、音が長くなったりしない）。格子の表示（続きのセル）もこれに合わせる。
+ * その音が鳴る長さ（ステップ数）。中身の終わり（`span`）と格子の右端の手前のほうで切る。
+ * ふつうはどちらも同じ。拍子の変更で格子が伸びているときも、伸びる前の右端で切れたまま
+ * （伸びた分は無音で、音が長くなったりしない）。格子の外の音は 0。格子の表示（続きの
+ * セル）もこれに合わせる。
  */
 export function soundingLen(p: RollPattern, n: RollNote): number {
-  return Math.max(0, Math.min(n.len, p.span - n.step));
+  return Math.max(0, Math.min(n.len, Math.min(p.span, rollSteps(p)) - n.step));
 }
 
 /**
  * 拍子が変わったとき、格子を新しい 1 小節のステップ数に組み直す（#219）。
  *
  * ノートは頭から数えた 16 分の位置（`step`）のまま動かさない。変わるのは小節の
- * 区切りだけで、中身（`span`）が入りきる小節数まで格子を伸ばす（4/4 の 1 小節 ＝ 16
+ * 区切りだけで、鳴っている長さが入りきる小節数まで格子を伸ばす（4/4 の 1 小節 ＝ 16
  * ステップは、3/4 では 2 小節 ＝ 24 ステップ）。音は 1 つも消えない。`span` は持ち越す
- * ので、4/4 へ戻すと元の 1 小節に戻る。同じステップ数なら同じオブジェクトを返す。
+ * ので、4/4 へ戻すと元の 1 小節に戻る。スライダーで減らして取ってある音も持ち越す。
+ * 同じステップ数なら同じオブジェクトを返す。
  */
 export function reshapeRoll(p: RollPattern, stepsPerBar: number): RollPattern {
   if (p.stepsPerBar === stepsPerBar) return p;
-  const bars = barsToHold(p.span, stepsPerBar);
-  const total = bars * stepsPerBar;
-  /* `barsToHold` が上限（`PATTERN_STEPS_MAX`）で頭打ちになったときだけ、外の音が落ちる。 */
-  return {
-    ...p,
-    bars,
-    stepsPerBar,
-    span: Math.min(p.span, total),
-    notes: p.notes.filter((n) => n.step < total),
-  };
+  const bars = barsToHold(Math.min(p.span, rollSteps(p)), stepsPerBar);
+  /* 取っておける長さ。上限（`PATTERN_STEPS_MAX`）で頭打ちになったときだけ、外の音が落ちる。 */
+  const room = barsToHold(p.span, stepsPerBar) * stepsPerBar;
+  const next = { ...p, bars, stepsPerBar, notes: p.notes.filter((n) => n.step < room) };
+  return { ...next, span: rollSpanOf(Math.min(p.span, room), bars, stepsPerBar) };
 }
 
-/** そのロールで選べる小節数の上限。拍子の変更で `BARS_MAX` を超えたぶんはそのまま持てる。 */
-export function rollBarsMax(p: RollPattern): number {
-  return Math.max(BARS_MAX, Math.floor(p.bars));
+/** `reshapeRoll` した後の格子のステップ数。組み直しが載る前に長さを先読みするのに使う。 */
+export function reshapedRollSteps(p: RollPattern, stepsPerBar: number): number {
+  if (p.stepsPerBar === stepsPerBar) return rollSteps(p);
+  return barsToHold(Math.min(p.span, rollSteps(p)), stepsPerBar) * stepsPerBar;
 }
 
 /**
- * 小節数を変える。格子が横に伸び縮みするので、縮めると外に出た音は消える。
- * 選んだ小節数ちょうどが新しい中身の長さ（`span`）になる。
+ * そのロールで選べる小節数の上限。拍子の変更で `BARS_MAX` を超えたぶんはそのまま持てる。
+ * 減らしても、取ってある音が入る小節数までは戻せる。
+ */
+export function rollBarsMax(p: RollPattern): number {
+  return Math.max(BARS_MAX, Math.floor(p.bars), Math.ceil(p.span / p.stepsPerBar));
+}
+
+/**
+ * 小節数を変える。格子が横に伸び縮みする。**減らしても音は消さない**（スライダーは
+ * 動かすたびに確定するので、通り過ぎた値で消えると戻せない）。格子の外に出た音は
+ * 鳴らさずに取っておき、戻せば音も戻る。取ってある分より先へ増やすと、選んだ小節数
+ * ちょうどが新しい中身の長さ（`span`）になる。
  */
 export function setRollBars(p: RollPattern, bars: number): RollPattern {
   const next = clampNum(Math.round(bars), BARS_MIN, rollBarsMax(p));
   if (!Number.isFinite(next) || next === p.bars) return p;
-  const total = next * p.stepsPerBar;
-  return { ...p, bars: next, span: total, notes: p.notes.filter((n) => n.step < total) };
+  return { ...p, bars: next, span: rollSpanOf(p.span, next, p.stepsPerBar) };
+}
+
+/** 音を全部消す。スライダーで減らして取ってあった分も捨てる。 */
+export function clearRollNotes(p: RollPattern): RollPattern {
+  return { ...p, notes: [], span: rollSpanOf(Math.min(p.span, rollSteps(p)), p.bars, p.stepsPerBar) };
 }
 
 /** 格子の行（0 が一番下）を MIDI ノート番号に直す。 */
@@ -199,7 +227,7 @@ export function toggleRollNote(p: RollPattern, step: number, midi: number, len: 
   const notes = toggleNote(p.notes, step, midi, len);
   const placed = notes.some((n) => n.step === step && n.midi === midi) && step < rollSteps(p);
   const end = placed ? Math.min(rollSteps(p), step + len) : 0;
-  return withSpan({ ...p, span: spanOf(Math.max(p.span, end), p.bars, p.stepsPerBar), notes });
+  return withSpan({ ...p, span: rollSpanOf(Math.max(p.span, end), p.bars, p.stepsPerBar), notes });
 }
 
 /**
@@ -208,7 +236,6 @@ export function toggleRollNote(p: RollPattern, step: number, midi: number, len: 
  */
 export function toMidiSong(p: RollPattern, bpm: number): MidiSong {
   const sec = stepSec(bpm);
-  const total = rollSteps(p);
   /* 内蔵シンセの同時発音数の見積もり（audio/midi.ts）はノートが開始順に
      並んでいることを前提にしているので、ここで必ず揃えてから渡す。
      複製してから並べるので、元の notes は書き換わらない。 */
@@ -216,7 +243,7 @@ export function toMidiSong(p: RollPattern, bpm: number): MidiSong {
   const ordered = [...p.notes].sort(byPosition);
   return {
     notes: ordered
-      .filter((n) => n.step < total && n.step < p.span)
+      .filter((n) => soundingLen(p, n) > 0)
       .map((n) => ({
         startSec: n.step * sec,
         /* 格子の右端をはみ出す音は端で切る（`soundingLen`。拍子の変更で伸びた分へは伸ばさない）。 */
@@ -283,11 +310,13 @@ export function decodeRoll(json: string): RollPattern | null {
   if (typeof per !== "number" || !Number.isInteger(per) || per < 1 || per > STEPS_PER_WHOLE * 8) return null;
   /* 小節数は画面で選べる 4 までとは限らない（拍子の変更で伸びる・`barsLimit`）。 */
   const bars = clampNum(Math.round(p.bars), BARS_MIN, barsLimit(per));
-  const total = per * bars;
+  const span = rollSpanOf(p.span, bars, per);
+  /* 格子の外でも、取ってある分（`span` まで）の音は残す。 */
+  const total = Math.max(per * bars, span);
   return withSpan({
     bars,
     stepsPerBar: per,
-    span: spanOf(p.span, bars, per),
+    span,
     octave: clampNum(Math.round(p.octave), OCTAVE_MIN, OCTAVE_MAX),
     program: clampNum(Math.round(p.program), 0, 127),
     /* 範囲外のノートは捨てる。鳴らないのに格子から消せない音が残るのを避ける。 */

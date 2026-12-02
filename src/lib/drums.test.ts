@@ -13,6 +13,7 @@ import {
   presetHits,
   presetIdsFor,
   reshapeDrums,
+  reshapedSteps,
   reshapeCuts,
   setPatternBars,
   shapeOf,
@@ -468,6 +469,16 @@ describe("setPatternBars（#219）", () => {
     expect(p).toEqual(six);
     expect(reshapeDrums(setPatternBars(six, 1), 16).bars).toBe(1);
     expect(hitSteps(setPatternBars(reshapeDrums(setPatternBars(six, 1), 16), 4))).toEqual(hitSteps(src));
+  });
+
+  it("組み直した後の長さを、組み直さずに先読みできる", () => {
+    const src: DrumPattern = { ...emptyPattern(4), hits: preset("eight") };
+    const six = reshapeDrums(src, 12);
+    for (const per of [8, 12, 14, 16, 20]) {
+      for (const q of [src, six, setPatternBars(six, 5), setPatternBars(src, 1)]) {
+        expect(reshapedSteps(q, per), `${q.stepsPerBar}×${q.bars} → ${per}`).toBe(patternSteps(reshapeDrums(q, per)));
+      }
+    }
   });
 
   it("取っておいた小節があるあいだの編集でも、行は切らない。プリセットを当てたら捨てる", () => {

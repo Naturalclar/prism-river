@@ -127,7 +127,7 @@ export function Deck({
         </button>
       </div>
 
-      <Clock bpm={snap.bpm} sig={snap.timeSig} display={snap.timeDisplay} />
+      <Clock bpm={snap.bpm} sig={snap.timeSig} display={snap.timeDisplay} tempoLocked={snap.tempoLocked} />
 
       <div className="pot">
         <label htmlFor="mVol">Master</label>

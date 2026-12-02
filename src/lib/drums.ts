@@ -257,6 +257,12 @@ export function reshapeDrums(p: DrumPattern, stepsPerBar: number): DrumPattern {
   );
 }
 
+/** `reshapeDrums` した後の格子のステップ数。組み直しが載る前に長さを先読みするのに使う。 */
+export function reshapedSteps(p: DrumPattern, stepsPerBar: number): number {
+  if (p.stepsPerBar === stepsPerBar) return patternSteps(p);
+  return barsToHold(Math.min(p.span, patternSteps(p)), stepsPerBar) * stepsPerBar;
+}
+
 /**
  * そのパターンで選べる小節数の上限。拍子の変更で `BARS_MAX` を超えたぶんはそのまま
  * 持てる。減らしても、行が持っている小節数までは戻せる。

@@ -28,7 +28,17 @@ import { TimeSigKey } from "./TimeSigKey";
  * テンポと TAP で埋まっていて、下段は全長だけで余っていた。下段は上段が決めた列の幅の
  * 中に収める（LCD を広げない）。位置の `小節.拍.16分` は拍子に従う。
  */
-export function Clock({ bpm, sig, display }: { bpm: number; sig: TimeSig; display: TimeDisplay }) {
+export function Clock({
+  bpm,
+  sig,
+  display,
+  tempoLocked,
+}: {
+  bpm: number;
+  sig: TimeSig;
+  display: TimeDisplay;
+  tempoLocked: boolean;
+}) {
   const pos = useRef<HTMLButtonElement>(null);
   const len = useRef<HTMLSpanElement>(null);
   const bars = display === "bars";
@@ -70,9 +80,9 @@ export function Clock({ bpm, sig, display }: { bpm: number; sig: TimeSig; displa
         {bars ? "1.1.1" : "00:00.00"}
       </button>
       <span className="clock-side">
-        <Tempo bpm={bpm} />
+        <Tempo bpm={bpm} locked={tempoLocked} />
         <span className="clock-under">
-          <TimeSigKey sig={sig} />
+          <TimeSigKey sig={sig} locked={tempoLocked} />
           {/* 全長。「/ 」は読み上げと文字列（`/ 00:04.00`）には残し、画面には出さない:
               拍子と全長を行の左右に分けて置くので区切りは要らず、2 文字ぶんの幅が空く。 */}
           <i>

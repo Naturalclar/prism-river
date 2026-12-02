@@ -246,6 +246,11 @@ export type Snapshot = {
   /** WAV / webm / MP3 のどれかが走っている。書き出しは同時に1つだけ（#51）。 */
   exporting: boolean;
   recording: boolean;
+  /**
+   * テンポを変えられない間（#215）。マイク録音中と、止めてからテイクが載るまで。
+   * テンポの欄と TAP を押せなくする（理由は `Engine.setBpm`）。
+   */
+  tempoLocked: boolean;
   openingMic: boolean;
   /**
    * 仮クリップの番号（録音の通し番号と、その中の周）。次の録音や、サイクル

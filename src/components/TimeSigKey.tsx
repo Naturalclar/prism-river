@@ -25,9 +25,14 @@ const NUMS = Array.from({ length: TIME_SIG_NUM_MAX - TIME_SIG_NUM_MIN + 1 }, (_,
  * まま選べ、390px 幅でも場所を取らない。選んだ時点でそのまま反映する（確定ボタンは
  * 置かない。テンポの ↑↓ と同じ）。
  *
+ * 録音中（`locked`）は押せない（テンポの欄・TAP と同じ・#215）。開いていた箱も閉じる。
+ *
  * 正本は Engine（`snap.timeSig`）。ここが持つのは開閉だけ。
  */
-export function TimeSigKey({ sig }: { sig: TimeSig }) {
+/** 録音中にボタンへ出す説明（テンポの欄と同じ言い方）。 */
+const LOCKED_TITLE = "録音中は拍子を変えられません（録音を止めてから変えてください）";
+
+export function TimeSigKey({ sig, locked }: { sig: TimeSig; locked: boolean }) {
   const [open, setOpen] = useState(false);
   const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
   const wrap = useRef<HTMLSpanElement>(null);
@@ -71,6 +76,11 @@ export function TimeSigKey({ sig }: { sig: TimeSig }) {
     };
   }, [open]);
 
+  /* 開いている間に録音が始まったら閉じる（R キーで録り始められる）。 */
+  useEffect(() => {
+    if (locked) setOpen(false);
+  }, [locked]);
+
   const label = timeSigLabel(sig);
 
   return (
@@ -94,7 +104,8 @@ export function TimeSigKey({ sig }: { sig: TimeSig }) {
         aria-haspopup="dialog"
         aria-expanded={open}
         aria-controls={open ? `${id}-pop` : undefined}
-        title="拍子（押して分子と分母を選ぶ）"
+        disabled={locked}
+        title={locked ? LOCKED_TITLE : "拍子（押して分子と分母を選ぶ）"}
         onClick={() => setOpen((o) => !o)}
         onKeyDown={(e) => {
           if (e.key === "ArrowDown" && !open) {
@@ -108,7 +119,7 @@ export function TimeSigKey({ sig }: { sig: TimeSig }) {
       >
         {label}
       </button>
-      {open && (
+      {open && !locked && (
         <div
           ref={box}
           id={`${id}-pop`}
