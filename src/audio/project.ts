@@ -1,4 +1,5 @@
 import type { TimeDisplay } from "../lib/bars";
+import type { TimeSig } from "../lib/grid";
 import type { LoopRange } from "../lib/loop";
 import { rescaleSeconds } from "../lib/stretch";
 import { PROJECT_VERSION, type BusNames, type BusVols, type ProjectMeta, type TakeMeta } from "../lib/store";
@@ -45,6 +46,7 @@ export function projectMetaOf(
   loop: LoopRange | null,
   bpm: number,
   timeDisplay: TimeDisplay,
+  timeSig: TimeSig,
 ): ProjectMeta {
   /* テンポを変えた直後、ドラム / 打ち込みの作り直しが終わるまでは、トラックの
      トリムとフェードが「前のテンポの秒数」のまま残っている（#214）。そのまま書くと
@@ -63,6 +65,7 @@ export function projectMetaOf(
     loop: loop ? { ...loop } : null,
     bpm,
     timeDisplay,
+    timeSig: { ...timeSig },
     tracks: tracks.map((t) => ({
       id: t.id,
       name: t.name,

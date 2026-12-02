@@ -1,11 +1,12 @@
 import { useState, type CSSProperties } from "react";
 import { engine } from "../audio/instance";
 import type { Snapshot } from "../audio/engine";
-import { BARS_MAX, BARS_MIN } from "../lib/grid";
+import { BARS_MIN, groupStepsOf } from "../lib/grid";
 import {
   isBlackKey,
   midiForRow,
   noteName,
+  rollBarsMax,
   rollSteps,
   NOTE_LENGTHS,
   OCTAVE_MAX,
@@ -29,6 +30,10 @@ export function RollPanel({ snap }: { snap: Snapshot }) {
   if (!t?.roll) return null;
   const p = t.roll;
   const steps = rollSteps(p);
+  /* 小節と拍の区切りは拍子に従う（#219）。6/8 などの複合拍子は 3 拍ごと。 */
+  const group = groupStepsOf(snap.timeSig);
+  const mark = (step: number) =>
+    `${step % p.stepsPerBar === 0 ? " bar" : ""}${step % p.stepsPerBar % group === 0 ? " beat" : ""}`;
   /* 上から下へ高い音→低い音。格子の行番号は下が 0。 */
   const rows = Array.from({ length: ROLL_ROWS }, (_, i) => ROLL_ROWS - 1 - i);
 
@@ -61,7 +66,7 @@ export function RollPanel({ snap }: { snap: Snapshot }) {
                 return (
                   <button
                     key={step}
-                    className={`roll-cell${on ? " on" : held ? " held" : ""}${step % 4 === 0 ? " beat" : ""}`}
+                    className={`roll-cell${on ? " on" : held ? " held" : ""}${mark(step)}`}
                     aria-pressed={on}
                     data-testid={`roll-${midi}-${step}`}
                     aria-label={`${noteName(midi)} ステップ${step + 1}`}
@@ -120,7 +125,7 @@ export function RollPanel({ snap }: { snap: Snapshot }) {
           <input
             type="range"
             min={BARS_MIN}
-            max={BARS_MAX}
+            max={rollBarsMax(p)}
             step={1}
             value={p.bars}
             data-testid="roll-bars"

@@ -13,6 +13,7 @@ import {
   secAt,
   sixteenthSec,
   snapGridSec,
+  snapGridSteps,
   stepsPerBar,
 } from "./bars";
 import { BPM_MAX, BPM_MIN, stepSec } from "./grid";
@@ -32,7 +33,8 @@ describe("meterOf / 長さ", () => {
   });
 
   it("拍子を変えると小節の長さだけが変わる（#219 で差し替える所）", () => {
-    const m = { bpm: 120, beatsPerBar: 3, stepsPerBeat: 4 };
+    const m = meterOf(120, { num: 3, den: 4 });
+    expect(m).toEqual({ bpm: 120, beatsPerBar: 3, stepsPerBeat: 4 });
     expect(beatSec(m)).toBeCloseTo(0.5, 12);
     expect(barSec(m)).toBeCloseTo(1.5, 12);
     expect(formatBars(1.5, m)).toBe("2.1.1");
@@ -130,16 +132,18 @@ describe("secAt", () => {
     }
   });
 
-  it("4/4 以外の Meter の秒数: 拍は 60/bpm、小節は拍数ぶん、1 ステップは拍を等分", () => {
-    const m = { bpm: 120, beatsPerBar: 6, stepsPerBeat: 2 };
-    expect(beatSec(m)).toBeCloseTo(0.5, 12);
-    expect(sixteenthSec(m)).toBeCloseTo(0.25, 12);
-    expect(barSec(m)).toBeCloseTo(3, 12);
+  it("6/8 の秒数: 1 ステップは 16 分のまま、拍は 8 分（2 ステップ）、小節は 6 拍（#219）", () => {
+    /* BPM は 4 分音符の数のまま。120BPM の 8 分は 0.25 秒、6/8 の 1 小節は 1.5 秒。 */
+    const m = meterOf(120, { num: 6, den: 8 });
+    expect(m).toEqual({ bpm: 120, beatsPerBar: 6, stepsPerBeat: 2 });
+    expect(beatSec(m)).toBeCloseTo(0.25, 12);
+    expect(sixteenthSec(m)).toBeCloseTo(0.125, 12);
+    expect(barSec(m)).toBeCloseTo(1.5, 12);
     expect(stepsPerBar(m)).toBe(12);
-    /* 2 小節目の 4 拍目の裏 = 3 + 3 × 0.5 + 0.25。 */
-    expect(secAt(m, 2, 4, 2)).toBeCloseTo(4.75, 12);
-    expect(secAt(m, 1, 6)).toBeCloseTo(2.5, 12);
-    expect(formatBars(4.75, m)).toBe("2.4.2");
+    /* 2 小節目の 4 拍目の裏 = 1.5 + 3 × 0.25 + 0.125。 */
+    expect(secAt(m, 2, 4, 2)).toBeCloseTo(2.375, 12);
+    expect(secAt(m, 1, 6)).toBeCloseTo(1.25, 12);
+    expect(formatBars(2.375, m)).toBe("2.4.2");
     expect(barRulerLabel(12, m)).toBe("2");
     expect(barRulerLabel(14, m)).toBe("2.2");
     expect(barRulerLabel(15, m)).toBe("2.2.2");
@@ -282,5 +286,176 @@ describe("snapGridSec（スナップの格子・#212）", () => {
         expect(snapGridSec(pps, mm), `${bpm}BPM ${pps}px/s`).toBeCloseTo((minor || major) * sixteenthSec(mm), 12);
       }
     }
+  });
+});
+
+/* ── 拍子（#219） ─────────────────────────────────────────────────────── */
+
+const sig = (num: number, den: number) => ({ num, den });
+
+describe("拍子ごとの小節・拍（#219）", () => {
+  it("meterOf は拍子を省くと 4/4。拍は分母の音符", () => {
+    expect(meterOf(120)).toEqual(meterOf(120, sig(4, 4)));
+    expect(meterOf(96, sig(7, 8))).toEqual({ bpm: 96, beatsPerBar: 7, stepsPerBeat: 2 });
+    expect(meterOf(96, sig(5, 16))).toEqual({ bpm: 96, beatsPerBar: 5, stepsPerBeat: 1 });
+    expect(meterOf(96, sig(2, 2))).toEqual({ bpm: 96, beatsPerBar: 2, stepsPerBeat: 8 });
+  });
+
+  it("1 小節のステップ数: 4/4 → 16、3/4 → 12、6/8 → 12、7/8 → 14、5/4 → 20", () => {
+    expect(stepsPerBar(meterOf(120, sig(4, 4)))).toBe(16);
+    expect(stepsPerBar(meterOf(120, sig(3, 4)))).toBe(12);
+    expect(stepsPerBar(meterOf(120, sig(6, 8)))).toBe(12);
+    expect(stepsPerBar(meterOf(120, sig(7, 8)))).toBe(14);
+    expect(stepsPerBar(meterOf(120, sig(5, 4)))).toBe(20);
+  });
+
+  it("16 分の秒は拍子で変わらない（BPM は 4 分音符の数のまま）", () => {
+    for (const s of [sig(3, 4), sig(6, 8), sig(7, 8), sig(5, 4), sig(2, 2), sig(9, 16)]) {
+      expect(sixteenthSec(meterOf(120, s))).toBe(0.125);
+      expect(sixteenthSec(meterOf(90, s))).toBe(stepSec(90));
+    }
+  });
+
+  it("120BPM・3/4: 1.5 秒は 2.1.1", () => {
+    const m = meterOf(120, sig(3, 4));
+    expect(formatBars(0, m)).toBe("1.1.1");
+    expect(formatBars(1.5, m)).toBe("2.1.1");
+    expect(formatBars(1.49, m)).toBe("1.3.4");
+    expect(formatBars(3, m)).toBe("3.1.1");
+    expect(secAt(m, 2)).toBe(1.5);
+    expect(secAt(m, 17)).toBe(24);
+  });
+
+  it("120BPM・6/8: 小節は 1.5 秒、拍は 8 分で 6 つ、3 つ目の欄は 1〜2", () => {
+    const m = meterOf(120, sig(6, 8));
+    expect(barSec(m)).toBe(1.5);
+    expect(beatSec(m)).toBe(0.25);
+    expect(formatBars(1.5, m)).toBe("2.1.1");
+    expect(formatBars(1.25, m)).toBe("1.6.1");
+    expect(formatBars(1.375, m)).toBe("1.6.2");
+    expect(formatBars(0.75, m)).toBe("1.4.1");
+  });
+
+  it("7/8 と 5/4", () => {
+    const seven = meterOf(120, sig(7, 8));
+    expect(barSec(seven)).toBe(1.75);
+    expect(formatBars(1.75, seven)).toBe("2.1.1");
+    expect(formatBars(1.5, seven)).toBe("1.7.1");
+    const five = meterOf(120, sig(5, 4));
+    expect(barSec(five)).toBe(2.5);
+    expect(formatBars(2.5, five)).toBe("2.1.1");
+    expect(formatBars(2, five)).toBe("1.5.1");
+  });
+
+  it("分母が 16 の拍子は 1 拍が 16 分そのものなので、3 つ目の欄はいつも 1", () => {
+    const m = meterOf(120, sig(5, 16));
+    expect(formatBars(0, m)).toBe("1.1.1");
+    expect(formatBars(0.125, m)).toBe("1.2.1");
+    expect(formatBars(0.5, m)).toBe("1.5.1");
+    expect(formatBars(0.625, m)).toBe("2.1.1");
+    for (let step = 0; step < 40; step++) expect(posAt(step * 0.125, m).sixteenth).toBe(1);
+  });
+
+  it("分母が 2 の拍子は 1 拍が 2 分音符で、3 つ目の欄は 1〜8", () => {
+    const m = meterOf(120, sig(3, 2));
+    expect(barSec(m)).toBe(3);
+    expect(formatBars(0.875, m)).toBe("1.1.8");
+    expect(formatBars(1, m)).toBe("1.2.1");
+    expect(formatBars(3, m)).toBe("2.1.1");
+  });
+
+  it("選べるどの拍子でも、位置 → 秒 → 位置で元に戻る", () => {
+    for (const bpm of [BPM_MIN, 90, 120, 133.33, BPM_MAX]) {
+      for (let num = 1; num <= 16; num++) {
+        for (const den of [2, 4, 8, 16]) {
+          const m = meterOf(bpm, sig(num, den));
+          for (const bar of [1, 2, 17, 300]) {
+            for (const beat of [1, m.beatsPerBar]) {
+              for (const sixteenth of [1, m.stepsPerBeat]) {
+                expect(posAt(secAt(m, bar, beat, sixteenth), m), `${bpm} ${num}/${den} ${bar}.${beat}.${sixteenth}`).toEqual({
+                  bar,
+                  beat,
+                  sixteenth,
+                });
+              }
+            }
+          }
+        }
+      }
+    }
+  });
+
+  it("選べるどの拍子でも、秒 → 位置 → 秒は、その秒が入っている 16 分の頭へ戻る", () => {
+    for (const s of [sig(3, 4), sig(6, 8), sig(7, 8), sig(5, 4), sig(11, 16), sig(3, 2)]) {
+      const m = meterOf(93, s);
+      for (const t of [0, 0.1, 1.234, 2.7, 59.99, 600]) {
+        const p = posAt(t, m);
+        const back = secAt(m, p.bar, p.beat, p.sixteenth);
+        expect(back).toBeLessThanOrEqual(t + 1e-9);
+        expect(t - back).toBeLessThan(sixteenthSec(m));
+      }
+    }
+  });
+
+  it("ルーラーのラベルと線は拍子に従う", () => {
+    const m = meterOf(120, sig(3, 4));
+    expect(barRulerLabel(0, m)).toBe("1");
+    expect(barRulerLabel(12, m)).toBe("2");
+    expect(barRulerLabel(16, m)).toBe("2.2");
+    expect(barRulerLabel(17, m)).toBe("2.2.2");
+    expect(isBarStart(12, m)).toBe(true);
+    expect(isBarStart(16, m)).toBe(false);
+    expect(isBeatStart(16, m)).toBe(true);
+  });
+
+  it("ルーラーの刻み: 3/4 は 16 分 → 拍（4）→ 小節（12）→ 2 小節（24）…", () => {
+    const m = meterOf(120, sig(3, 4));
+    expect(pickBarRulerStep(500, m)).toEqual({ major: 1, minor: 0 });
+    expect(pickBarRulerStep(200, m)).toEqual({ major: 4, minor: 1 });
+    /* 70px/s: 拍は 35px、小節は 105px。4/4 の小節線（140px おき）の 3/4 の間隔。 */
+    expect(pickBarRulerStep(70, m)).toEqual({ major: 12, minor: 4 });
+    expect(pickBarRulerStep(30, m)).toEqual({ major: 24, minor: 12 });
+    expect(pickBarRulerStep(8, m)).toEqual({ major: 96, minor: 48 });
+  });
+
+  it("ルーラーの刻み: 拍と 16 分、拍と小節が同じ長さの拍子では、同じ刻みを 2 度並べない", () => {
+    /* 5/16: 拍 = 16 分。 */
+    const sixteen = meterOf(120, sig(5, 16));
+    expect(pickBarRulerStep(500, sixteen)).toEqual({ major: 1, minor: 0 });
+    expect(pickBarRulerStep(200, sixteen)).toEqual({ major: 5, minor: 1 });
+    expect(pickBarRulerStep(70, sixteen)).toEqual({ major: 10, minor: 5 });
+    /* 1/4: 拍 = 小節。 */
+    const one = meterOf(120, sig(1, 4));
+    expect(pickBarRulerStep(200, one)).toEqual({ major: 4, minor: 1 });
+    expect(pickBarRulerStep(70, one)).toEqual({ major: 8, minor: 4 });
+    /* 1/16: 16 分 = 拍 = 小節。 */
+    const tiny = meterOf(120, sig(1, 16));
+    expect(pickBarRulerStep(500, tiny)).toEqual({ major: 1, minor: 0 });
+    expect(pickBarRulerStep(70, tiny)).toEqual({ major: 8, minor: 4 });
+  });
+
+  it("どの拍子でも、ラベル付きの線は補助線の整数倍の位置にあり、補助線より粗い", () => {
+    for (let num = 1; num <= 16; num++) {
+      for (const den of [2, 4, 8, 16]) {
+        const m = meterOf(120, sig(num, den));
+        for (let pps = 8; pps <= 400; pps += 13) {
+          const { major, minor } = pickBarRulerStep(pps, m);
+          expect(Number.isInteger(major) && major >= 1, `${num}/${den} ${pps}`).toBe(true);
+          if (minor) {
+            expect(major % minor, `${num}/${den} ${pps}`).toBe(0);
+            expect(major, `${num}/${den} ${pps}`).toBeGreaterThan(minor);
+          }
+          expect(snapGridSteps(pps, m)).toBe(minor || major);
+        }
+      }
+    }
+  });
+
+  it("スナップの格子は、3/4・70px/s では拍（0.5 秒）、ズームアウトすると小節（1.5 秒）", () => {
+    const m = meterOf(120, sig(3, 4));
+    expect(snapGridSteps(70, m)).toBe(4);
+    expect(snapGridSec(70, m)).toBe(0.5);
+    expect(snapGridSteps(30, m)).toBe(12);
+    expect(snapGridSec(30, m)).toBe(1.5);
   });
 });

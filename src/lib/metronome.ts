@@ -5,15 +5,13 @@
  * 数えると、途中から再生したときやループの折り返しで小節線とずれていく。
  * オーディオ時計への予約と発音は `src/audio/metronome.ts`。
  *
- * 拍子は今は 4/4 固定（#219 で変わる）。1 小節の拍数は必ず引数で受け、ここの
- * 既定値を 1 か所替えれば済むようにしてある。
+ * 鳴らす拍は拍子の分母の音符（#219）。4/4 は 4 分で 4 回、6/8 は 8 分で 6 回、
+ * 高い音は小節の頭の 1 回だけ。1 小節の拍数と 1 拍のステップ数は `lib/bars.ts` の
+ * `meterOf` が出した値を引数で受ける（ここでは拍子を決めない）。省いたときは 4/4。
  */
-import { clampBpm } from "./grid";
+import { clampBpm, stepSec } from "./grid";
 
-/** 1 小節の拍数の既定（4/4）。 */
-export const BEATS_PER_BAR = 4;
-
-/** 1 拍の長さ（秒）。120BPM なら 0.5。 */
+/** 4 分音符 1 つの長さ（秒）。120BPM なら 0.5。 */
 export function beatSec(bpm: number): number {
   return 60 / clampBpm(bpm);
 }
@@ -39,13 +37,25 @@ const MAX_CLICKS = 4096;
  * タイムラインの `[fromSec, toSec)` に入る拍。`fromSec` ちょうどの拍は含み、
  * `toSec` ちょうどの拍は含まない（ループの終わり＝次の周の頭で、二度鳴らさない）。
  */
-export function clicksIn(bpm: number, fromSec: number, toSec: number, beatsPerBar = BEATS_PER_BAR): Click[] {
+export function clicksIn(
+  bpm: number,
+  fromSec: number,
+  toSec: number,
+  /** 1 小節の拍数（拍子の分子）。 */
+  beatsPerBar = 4,
+  /** 1 拍のステップ（16 分音符）数。4 分の拍なら 4、8 分なら 2。 */
+  stepsPerBeat = 4,
+): Click[] {
   if (!Number.isFinite(bpm) || !Number.isFinite(fromSec) || !Number.isFinite(toSec)) return [];
-  const beat = beatSec(bpm);
+  const step = stepSec(bpm);
+  const span = Math.max(1, Math.floor(stepsPerBeat));
+  const beat = span * step;
   const per = Math.max(1, Math.floor(beatsPerBar));
   const out: Click[] = [];
   for (let i = Math.max(0, Math.ceil((fromSec - EDGE) / beat)); out.length < MAX_CLICKS; i++) {
-    const at = i * beat;
+    /* 「頭からのステップ番号 × 16 分の秒」。ルーラーの拍の線（`lib/bars.ts` の `secAt`）と
+       同じ式なので、どの拍子でもクリックは線の上にビット単位で乗る。 */
+    const at = i * span * step;
     if (at >= toSec - EDGE) break;
     out.push({ at, beat: i, accent: i % per === 0 });
   }
@@ -79,6 +89,8 @@ export type ClickAnchor = {
   end: number;
   bpm: number;
   beatsPerBar: number;
+  /** 1 拍のステップ（16 分音符）数（#219）。 */
+  stepsPerBeat: number;
 };
 
 /** 時計が替わったとき、タイムラインのどこから積み始めるか。`now` はオーディオ時計。 */
@@ -112,7 +124,7 @@ export function planClicks(
   if (!(to > cursor)) return { clicks: [], cursor };
   const late = now - a.at <= START_GRACE ? START_GRACE : LATE_LIMIT;
   const clicks: PlannedClick[] = [];
-  for (const k of clicksIn(a.bpm, cursor, to, a.beatsPerBar)) {
+  for (const k of clicksIn(a.bpm, cursor, to, a.beatsPerBar, a.stepsPerBeat)) {
     const when = a.at + (k.at - a.pos);
     if (now - when > late) continue;
     /* 再生を始めた直後にテンポを変えると、起点から積み直す（`START_GRACE`）。起点の

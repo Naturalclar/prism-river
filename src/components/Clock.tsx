@@ -1,8 +1,10 @@
 import { useEffect, useRef } from "react";
 import { engine } from "../audio/instance";
 import { formatBars, meterOf, type TimeDisplay } from "../lib/bars";
+import type { TimeSig } from "../lib/grid";
 import { formatTime } from "../lib/time";
 import { Tempo } from "./Tempo";
+import { TimeSigKey } from "./TimeSigKey";
 
 /**
  * 現在位置と全長、プロジェクトのテンポ（#210）。Logic Pro の LCD に当たる。
@@ -21,15 +23,18 @@ import { Tempo } from "./Tempo";
  * aria-describedby）の側に置く。全長はどちらの表示でも時間のまま——全長を位置の形
  * （`/ 17.1.1`）で書くと「16 小節ぶん」なのか「17 小節目」なのか読み違えるうえ、
  * 小節表示のあいだも秒の手がかりが 1 つ残る。
+ *
+ * 拍子（#219）は右の列の下段、全長の前に置く（`4/4  / 00:04.00`）。上段はテンポと
+ * TAP で埋まっていて、下段は全長だけで余っていた。位置の `小節.拍.16分` は拍子に従う。
  */
-export function Clock({ bpm, display }: { bpm: number; display: TimeDisplay }) {
+export function Clock({ bpm, sig, display }: { bpm: number; sig: TimeSig; display: TimeDisplay }) {
   const pos = useRef<HTMLButtonElement>(null);
   const len = useRef<HTMLElement>(null);
   const bars = display === "bars";
   const help = bars ? "小節.拍.16分で表示中。押すと時間表示" : "分:秒で表示中。押すと小節・拍の表示";
 
   useEffect(() => {
-    const meter = meterOf(bpm);
+    const meter = meterOf(bpm, sig);
     const paint = () => {
       const now = engine.now();
       if (pos.current) pos.current.textContent = bars ? formatBars(now, meter) : formatTime(now);
@@ -38,7 +43,7 @@ export function Clock({ bpm, display }: { bpm: number; display: TimeDisplay }) {
     /* 止まっている間はフレームが来ない。テンポや表示を変えたその場で書き直す。 */
     paint();
     return engine.onFrame(paint);
-  }, [bpm, bars]);
+  }, [bpm, bars, sig]);
 
   return (
     <div className="clock mono">
@@ -65,7 +70,10 @@ export function Clock({ bpm, display }: { bpm: number; display: TimeDisplay }) {
       </button>
       <span className="clock-side">
         <Tempo bpm={bpm} />
-        <i ref={len}>/ 00:00.00</i>
+        <span className="clock-under">
+          <TimeSigKey sig={sig} />
+          <i ref={len}>/ 00:00.00</i>
+        </span>
       </span>
     </div>
   );

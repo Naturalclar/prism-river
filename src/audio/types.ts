@@ -5,6 +5,7 @@ import type { RollPattern } from "../lib/pianoroll";
 import type { BusId, BusNames, BusVols } from "../lib/store";
 import type { LoopRange } from "../lib/loop";
 import type { TimeDisplay } from "../lib/bars";
+import type { TimeSig } from "../lib/grid";
 import type { StretchParams } from "../lib/stretch";
 import type { TakeHost } from "../lib/takes";
 
@@ -200,6 +201,8 @@ export type Snapshot = {
   duration: number;
   /** プロジェクトのテンポ（BPM・#210）。正本は Engine で、ここは表示用の写し。 */
   bpm: number;
+  /** プロジェクトの拍子（#219）。正本は Engine。変わるたびに新しいオブジェクトになる。 */
+  timeSig: TimeSig;
   /** メトロノーム（#213）が ON か。端末の設定で、プロジェクトには載らない。 */
   metronome: boolean;
   /** メトロノームだけの音量（0〜1）。 */

@@ -60,7 +60,7 @@ export class Metronome {
 
   /**
    * 時計を読み直して、予約を合わせる。時計が変わっていれば（シーク・停止・ループの
-   * 折り返し・テンポ変更・再生の組み直し）まだ鳴っていない予約を捨てて積み直し、
+   * 折り返し・テンポや拍子の変更・再生の組み直し）まだ鳴っていない予約を捨てて積み直し、
    * 同じなら続きだけを積む。何度呼んでもよい。
    */
   sync = (): void => {
@@ -74,7 +74,7 @@ export class Metronome {
     }
     const now = c.ctx.currentTime;
     const p = this.last;
-    if (!p || p.ctx !== c.ctx || p.at !== c.at || p.pos !== c.pos || p.bpm !== c.bpm || p.beatsPerBar !== c.beatsPerBar) {
+    if (!p || p.ctx !== c.ctx || p.at !== c.at || p.pos !== c.pos || p.bpm !== c.bpm || p.beatsPerBar !== c.beatsPerBar || p.stepsPerBeat !== c.stepsPerBeat) {
       this.cancel(now);
       this.cursor = clickCursor(c, now);
     } else if (c.end < p.end) {

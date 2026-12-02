@@ -6,10 +6,14 @@ import {
   isBlackKey,
   midiForRow,
   noteName,
+  reshapeRoll,
+  rollBarsMax,
   rollDuration,
   rollSteps,
+  setRollBars,
   toMidiSong,
   toggleNote,
+  toggleRollNote,
   ROLL_BASE_MIDI,
 } from "./pianoroll";
 
@@ -153,19 +157,166 @@ describe("decodeRoll", () => {
 
   it("範囲外の値はクランプ、格子の外のノートは捨てる", () => {
     const wild = {
-      ...emptyRoll(42),
+      ...emptyRoll(9999),
       octave: 9,
       program: 999,
       notes: [
         { step: 0, midi: 60, len: 1 },
-        /* 1小節=16ステップに収まらない位置。 */
-        { step: 999, midi: 60, len: 1 },
+        /* 格子（上限の 64 小節 = 1024 ステップ）に収まらない位置。 */
+        { step: 1024, midi: 60, len: 1 },
       ],
     };
     const got = decodeRoll(JSON.stringify(wild));
-    expect(got?.bars).toBe(4);
+    /* 上限は拍子の変更で伸びうる長さまで（#219・4/4 は 64 小節）。画面で選べる 4 を
+       超えた小節数も正当な保存なので、4 には丸めない。 */
+    expect(got?.bars).toBe(64);
     expect(got?.octave).toBe(2);
     expect(got?.program).toBe(127);
     expect(got?.notes).toEqual([{ step: 0, midi: 60, len: 1 }]);
+  });
+});
+
+/* ── 拍子（#219） ─────────────────────────────────────────────────────── */
+
+describe("拍子ごとの格子（#219）", () => {
+  it("3/4 の 1 小節は 12 ステップ、6/8 も 12、7/8 は 14、5/4 は 20", () => {
+    expect(rollSteps(emptyRoll(1, 12))).toBe(12);
+    expect(rollSteps(emptyRoll(2, 14))).toBe(28);
+    expect(rollSteps(emptyRoll(1, 20))).toBe(20);
+    /* 120BPM・3/4 の 2 小節は 3 秒。 */
+    expect(rollDuration(emptyRoll(2, 12), 120)).toBe(3);
+  });
+
+  it("秒に開くと、尺は拍子の小節ぶん。格子の右端をはみ出す音は端で切る", () => {
+    const p = { ...emptyRoll(1, 12), notes: [{ step: 10, midi: 60, len: 4 }] };
+    const song = toMidiSong(p, 120);
+    expect(song.durationSec).toBe(1.5);
+    expect(song.notes[0].startSec).toBe(1.25);
+    expect(song.notes[0].durSec).toBe(0.25);
+  });
+});
+
+describe("reshapeRoll: 拍子を変えてもノートは 16 分の位置のまま（#219）", () => {
+  const src = {
+    ...emptyRoll(2),
+    program: 16,
+    octave: 1,
+    notes: [
+      { step: 0, midi: 60, len: 2 },
+      { step: 13, midi: 64, len: 4 },
+      { step: 31, midi: 67, len: 1 },
+    ],
+  };
+
+  it("4/4 の 2 小節（32 ステップ）を 3/4 にすると 3 小節（36 ステップ）。ノートは 1 つも動かない", () => {
+    const got = reshapeRoll(src, 12);
+    expect(got.bars).toBe(3);
+    expect(got.stepsPerBar).toBe(12);
+    expect(rollSteps(got)).toBe(36);
+    expect(got.notes).toEqual(src.notes);
+    expect(got.program).toBe(16);
+    expect(got.octave).toBe(1);
+  });
+
+  it("秒に開いても、鳴る時刻と長さは変わらない（伸びるのは尻の無音だけ）", () => {
+    const got = reshapeRoll(src, 12);
+    expect(toMidiSong(got, 120).notes).toEqual(toMidiSong(src, 120).notes);
+    expect(toMidiSong(src, 120).durationSec).toBe(4);
+    expect(toMidiSong(got, 120).durationSec).toBe(4.5);
+  });
+
+  it("いろいろな拍子へ変えても、どのノートも同じステップに残る", () => {
+    for (const per of [1, 2, 4, 8, 12, 14, 16, 20, 24, 128]) {
+      const got = reshapeRoll(src, per);
+      expect(got.notes, `→ ${per}`).toEqual(src.notes);
+      expect(got.bars, `→ ${per}`).toBe(Math.ceil(32 / per));
+      /* 行って戻ると、元のロールそのもの（切り上げた分を覚えていて積み重ねない）。 */
+      expect(got.span, `→ ${per}`).toBe(32);
+      expect(reshapeRoll(got, 16), `→ ${per} → 16`).toEqual(src);
+    }
+  });
+
+  it("同じステップ数の拍子（3/4 ↔ 6/8）では同じオブジェクトを返す", () => {
+    const p = emptyRoll(2, 12);
+    expect(reshapeRoll(p, 12)).toBe(p);
+  });
+
+  it("伸びた分に音を置いたら、その終わりまでが中身になり、拍子を戻しても消えない", () => {
+    const waltz = reshapeRoll(src, 12);
+    const more = toggleRollNote(waltz, 33, 72, 2);
+    expect(more.span).toBe(35);
+    const back = reshapeRoll(more, 16);
+    expect(back.bars).toBe(3);
+    expect(back.notes).toContainEqual({ step: 33, midi: 72, len: 2 });
+    /* 格子の右端をはみ出す長さは、格子の端までを数える。 */
+    expect(toggleRollNote(waltz, 35, 72, 8).span).toBe(36);
+    /* 消しても縮めない。span の内側の編集では変わらない。 */
+    expect(toggleRollNote(more, 33, 72, 2).span).toBe(35);
+    expect(toggleRollNote(waltz, 4, 72, 2).span).toBe(32);
+    /* 小節数を選び直すと、格子の全長が中身になる。 */
+    expect(setRollBars(waltz, 2).span).toBe(24);
+    expect(setRollBars(waltz, 4).span).toBe(48);
+  });
+
+  it("span は保存で往復する。無い・格子と合わない保存は、格子の全長として読む", () => {
+    const waltz = reshapeRoll(src, 12);
+    expect(decodeRoll(encodeRoll(waltz))).toEqual(waltz);
+    for (const span of [0, 24, 37, 30.5, "32", null, undefined]) {
+      expect(decodeRoll(JSON.stringify({ ...waltz, span }))?.span, String(span)).toBe(36);
+    }
+    /* 音が span より先まであれば、そこまで広げて読む（最後の音は 32 ステップ目で終わる）。 */
+    expect(decodeRoll(JSON.stringify({ ...waltz, span: 26 }))?.span).toBe(32);
+  });
+
+  it("画面で選べる 4 小節を超えても切らない", () => {
+    const p = { ...emptyRoll(4), notes: [{ step: 63, midi: 60, len: 1 }] };
+    const got = reshapeRoll(p, 12);
+    expect(got.bars).toBe(6);
+    expect(got.notes).toEqual(p.notes);
+    expect(rollBarsMax(got)).toBe(6);
+    expect(rollBarsMax(p)).toBe(4);
+  });
+});
+
+describe("setRollBars（#219）", () => {
+  it("縮めると外に出た音は消え、残りは動かない。1 小節のステップ数は拍子に従う", () => {
+    const p = {
+      ...emptyRoll(2, 12),
+      notes: [
+        { step: 11, midi: 60, len: 1 },
+        { step: 12, midi: 62, len: 1 },
+      ],
+    };
+    expect(setRollBars(p, 1).notes).toEqual([{ step: 11, midi: 60, len: 1 }]);
+    expect(setRollBars(p, 4).notes).toEqual(p.notes);
+    expect(setRollBars(p, 2)).toBe(p);
+  });
+
+  it("選べるのは 1〜4 小節。拍子の変更で伸びたロールは今の長さまで", () => {
+    expect(setRollBars(emptyRoll(1), 99).bars).toBe(4);
+    expect(setRollBars(emptyRoll(2), 0).bars).toBe(1);
+    const long = reshapeRoll(emptyRoll(4), 12);
+    expect(setRollBars(long, 99)).toBe(long);
+  });
+});
+
+describe("decodeRoll と拍子（#219）", () => {
+  it("stepsPerBar の無い保存（拍子を選べる前）は 4/4 の 16 ステップで読む", () => {
+    const p = { ...emptyRoll(2), notes: [{ step: 20, midi: 62, len: 2 }] };
+    const { stepsPerBar: _per, span: _span, ...old } = p;
+    expect(decodeRoll(JSON.stringify(old))).toEqual(p);
+  });
+
+  it("3/4 のロールを読み戻せる。格子の外のノートは拍子の格子で判定する", () => {
+    const p = { ...emptyRoll(2, 12), notes: [{ step: 23, midi: 62, len: 1 }] };
+    expect(decodeRoll(encodeRoll(p))).toEqual(p);
+    const out = { ...emptyRoll(2, 12), notes: [{ step: 24, midi: 62, len: 1 }] };
+    expect(decodeRoll(JSON.stringify(out))?.notes).toEqual([]);
+  });
+
+  it("stepsPerBar が変な保存は null", () => {
+    for (const stepsPerBar of [0, -4, 1.5, "12", 4096, null]) {
+      expect(decodeRoll(JSON.stringify({ ...emptyRoll(1), stepsPerBar }))).toBeNull();
+    }
   });
 });

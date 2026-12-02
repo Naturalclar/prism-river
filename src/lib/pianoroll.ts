@@ -1,4 +1,14 @@
-import { BARS_MAX, BARS_MIN, STEPS, barsDuration, clampNum, stepSec } from "./grid";
+import {
+  BARS_MAX,
+  BARS_MIN,
+  STEPS_PER_WHOLE,
+  barsLimit,
+  barsToHold,
+  clampNum,
+  spanOf,
+  stepSec,
+  stepsDuration,
+} from "./grid";
 import type { MidiSong } from "./midi";
 
 /**
@@ -8,8 +18,11 @@ import type { MidiSong } from "./midi";
  * 渡す。つまり**レンダー側は1行も変えずに鳴る**（読み込んだ MIDI と同じ経路）。
  *
  * ドラムの格子（#54）とは**小節の扱いが違う**。ドラムは同じ1小節を bars 回
- * 繰り返すが、メロディは小節ごとに中身が変わるので、格子は `bars × STEPS` の
- * 全長ぶん並ぶ（繰り返さない）。刻みは `lib/grid.ts` で共通。
+ * 繰り返すが、メロディは小節ごとに中身が変わるので、格子は `bars × 1 小節の
+ * ステップ数` の全長ぶん並ぶ（繰り返さない）。刻みは `lib/grid.ts` で共通。
+ *
+ * 1 小節のステップ数はプロジェクトの拍子で決まる（#219）。`stepsPerBar` はその控えで、
+ * 拍子が変わったら Engine が `reshapeRoll` で組み直す（`lib/drums.ts` の冒頭と同じ理由）。
  *
  * ロールは自分のテンポを持たない（#214）。秒に開くときにプロジェクトのテンポを
  * 引数で受け取る（ドラムと同じ。理由は `lib/drums.ts` の冒頭）。
@@ -43,24 +56,85 @@ export type RollNote = { step: number; midi: number; len: number };
 
 export type RollPattern = {
   bars: number;
+  /** この格子が 1 小節を何ステップとして組んであるか（#219）。拍子の正本は Engine。 */
+  stepsPerBar: number;
+  /**
+   * 中身のある長さ（ステップ数）。ふつうは格子の全長と同じで、拍子を変えて格子が次の
+   * 小節まで伸びたときだけ、伸ばす前の長さを覚えている（`lib/grid.ts` の `spanOf`）。
+   */
+  span: number;
   /** 格子の表示位置。音そのものは `notes[].midi` が正本。 */
   octave: number;
   program: number;
   notes: RollNote[];
 };
 
-export function emptyRoll(bars = 1): RollPattern {
-  return { bars, octave: 0, program: 0, notes: [] };
+/** 4/4 の 1 小節のステップ数。拍子の控えが無い保存（#219 より前）の読み方。 */
+const LEGACY_STEPS_PER_BAR = STEPS_PER_WHOLE;
+
+/** 空のロール。`stepsPerBar` を省くと 4/4。 */
+export function emptyRoll(bars = 1, stepsPerBar = LEGACY_STEPS_PER_BAR): RollPattern {
+  return { bars, stepsPerBar, span: bars * stepsPerBar, octave: 0, program: 0, notes: [] };
 }
 
 /** 格子の総ステップ数。ドラムと違い、小節ぶんが横に伸びる。 */
 export function rollSteps(p: RollPattern): number {
-  return STEPS * clampNum(p.bars, BARS_MIN, BARS_MAX);
+  return clampNum(Math.floor(p.bars), BARS_MIN, barsLimit(p.stepsPerBar)) * p.stepsPerBar;
 }
 
 /** クリップの尺。ノートが途中で終わってもここまでは伸ばす（拍を保つため）。 */
 export function rollDuration(p: RollPattern, bpm: number): number {
-  return barsDuration(bpm, p.bars);
+  return stepsDuration(bpm, rollSteps(p));
+}
+
+/**
+ * 画面からの編集のあとで `span` を合わせる。伸びた格子（`span` より先）に音を置いたら、
+ * その音の終わりまでを中身として覚える（拍子を戻したときに切り捨てない）。音を消しても
+ * 縮めない——長さを縮めるのは小節数のスライダーだけ。
+ */
+function withSpan(p: RollPattern): RollPattern {
+  const total = rollSteps(p);
+  const end = Math.max(0, ...p.notes.map((n) => Math.min(total, n.step + n.len)));
+  const next = spanOf(Math.max(p.span, end), p.bars, p.stepsPerBar);
+  return next === p.span ? p : { ...p, span: next };
+}
+
+/**
+ * 拍子が変わったとき、格子を新しい 1 小節のステップ数に組み直す（#219）。
+ *
+ * ノートは頭から数えた 16 分の位置（`step`）のまま動かさない。変わるのは小節の
+ * 区切りだけで、中身（`span`）が入りきる小節数まで格子を伸ばす（4/4 の 1 小節 ＝ 16
+ * ステップは、3/4 では 2 小節 ＝ 24 ステップ）。音は 1 つも消えない。`span` は持ち越す
+ * ので、4/4 へ戻すと元の 1 小節に戻る。同じステップ数なら同じオブジェクトを返す。
+ */
+export function reshapeRoll(p: RollPattern, stepsPerBar: number): RollPattern {
+  if (p.stepsPerBar === stepsPerBar) return p;
+  const bars = barsToHold(p.span, stepsPerBar);
+  const total = bars * stepsPerBar;
+  /* `barsToHold` が上限（`PATTERN_STEPS_MAX`）で頭打ちになったときだけ、外の音が落ちる。 */
+  return {
+    ...p,
+    bars,
+    stepsPerBar,
+    span: Math.min(p.span, total),
+    notes: p.notes.filter((n) => n.step < total),
+  };
+}
+
+/** そのロールで選べる小節数の上限。拍子の変更で `BARS_MAX` を超えたぶんはそのまま持てる。 */
+export function rollBarsMax(p: RollPattern): number {
+  return Math.max(BARS_MAX, Math.floor(p.bars));
+}
+
+/**
+ * 小節数を変える。格子が横に伸び縮みするので、縮めると外に出た音は消える。
+ * 選んだ小節数ちょうどが新しい中身の長さ（`span`）になる。
+ */
+export function setRollBars(p: RollPattern, bars: number): RollPattern {
+  const next = clampNum(Math.round(bars), BARS_MIN, rollBarsMax(p));
+  if (!Number.isFinite(next) || next === p.bars) return p;
+  const total = next * p.stepsPerBar;
+  return { ...p, bars: next, span: total, notes: p.notes.filter((n) => n.step < total) };
 }
 
 /** 格子の行（0 が一番下）を MIDI ノート番号に直す。 */
@@ -103,6 +177,11 @@ export function toggleNote(
   return [...kept, { step, midi, len }].sort(byPosition);
 }
 
+/** ロールにノートを置く / 外す（`toggleNote`）。伸びた格子に置いたら `span` も広げる。 */
+export function toggleRollNote(p: RollPattern, step: number, midi: number, len: NoteLength): RollPattern {
+  return withSpan({ ...p, notes: toggleNote(p.notes, step, midi, len) });
+}
+
 /**
  * 内蔵シンセに渡せる形に開く。`durationSec` を格子の全長にしておくと、
  * ノートが途中で終わってもクリップの尺が縮まない。`bpm` はプロジェクトのテンポ（#214）。
@@ -137,7 +216,14 @@ export function toMidiSong(p: RollPattern, bpm: number): MidiSong {
 
 /* 書く項目を並べて書く（`encodeDrumPattern` と同じ理由）。 */
 export function encodeRoll(p: RollPattern): string {
-  return JSON.stringify({ bars: p.bars, octave: p.octave, program: p.program, notes: p.notes });
+  return JSON.stringify({
+    bars: p.bars,
+    stepsPerBar: p.stepsPerBar,
+    span: p.span,
+    octave: p.octave,
+    program: p.program,
+    notes: p.notes,
+  });
 }
 
 function isNote(v: unknown): v is RollNote {
@@ -157,6 +243,7 @@ function isNote(v: unknown): v is RollNote {
  * 保存されたロールを検証して返す。壊れていれば null（呼び出し側で伝える）。
  * 生成トラックには元ファイルが無いので、**このデータが音の正本**になる。
  * #214 より前の保存に入っている `bpm` は読み捨てる（`decodeDrumPattern` と同じ）。
+ * #219 より前の保存には `stepsPerBar` が無い。4/4（16 ステップ）として読む。
  */
 export function decodeRoll(json: string): RollPattern | null {
   let v: unknown;
@@ -171,15 +258,21 @@ export function decodeRoll(json: string): RollPattern | null {
   if (typeof p.octave !== "number" || !Number.isFinite(p.octave)) return null;
   if (typeof p.program !== "number" || !Number.isFinite(p.program)) return null;
   if (!Array.isArray(p.notes) || !p.notes.every(isNote)) return null;
-  const bars = clampNum(Math.round(p.bars), BARS_MIN, BARS_MAX);
-  const total = STEPS * bars;
-  return {
+  const per = p.stepsPerBar === undefined ? LEGACY_STEPS_PER_BAR : p.stepsPerBar;
+  /* 1 小節がいちばん長いのは 16/2 の 128 ステップ。 */
+  if (typeof per !== "number" || !Number.isInteger(per) || per < 1 || per > STEPS_PER_WHOLE * 8) return null;
+  /* 小節数は画面で選べる 4 までとは限らない（拍子の変更で伸びる・`barsLimit`）。 */
+  const bars = clampNum(Math.round(p.bars), BARS_MIN, barsLimit(per));
+  const total = per * bars;
+  return withSpan({
     bars,
+    stepsPerBar: per,
+    span: spanOf(p.span, bars, per),
     octave: clampNum(Math.round(p.octave), OCTAVE_MIN, OCTAVE_MAX),
     program: clampNum(Math.round(p.program), 0, 127),
     /* 範囲外のノートは捨てる。鳴らないのに格子から消せない音が残るのを避ける。 */
     notes: (p.notes as RollNote[])
       .filter((n) => n.step >= 0 && n.step < total && n.midi >= 0 && n.midi <= 127 && n.len >= 1)
       .map((n) => ({ step: Math.round(n.step), midi: Math.round(n.midi), len: Math.round(n.len) })),
-  };
+  });
 }

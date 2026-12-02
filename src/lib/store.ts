@@ -12,7 +12,7 @@
  */
 
 import { isTimeDisplay, type TimeDisplay } from "./bars";
-import { normalizeBpm } from "./grid";
+import { isTimeSig, normalizeBpm, normalizeTimeSig, type TimeSig } from "./grid";
 import { DEFAULT_METRONOME_VOL, normalizeMetronomeVol } from "./metronome";
 
 /**
@@ -185,6 +185,8 @@ export type ProjectMeta = {
   bpm?: number;
   /** ルーラーと時計の表示（#211）。無印（小節表示の導入前の保存）は時間表示。 */
   timeDisplay?: TimeDisplay;
+  /** プロジェクトの拍子（#219）。無印（拍子を選べるようになる前の保存）は 4/4。 */
+  timeSig?: TimeSig;
   tracks: TrackMeta[];
 };
 
@@ -335,6 +337,10 @@ export function decodeMeta(json: string | null): ProjectMeta | null {
        見え方だけの設定なので、あとの版が増やした値のせいで古い版がプロジェクトごと
        読めなくなるのは釣り合わない。 */
     ...(isTimeDisplay(m.timeDisplay) ? { timeDisplay: m.timeDisplay } : {}),
+    /* 拍子を選べるようになる前の保存には無い（#219）。選べない値（分子 0、分母 3 など）も
+       捨てて 4/4 で読む: 小節線の位置が変わるだけで音は同じなので、プロジェクトごと
+       読めなくするのは釣り合わない。 */
+    ...(isTimeSig(m.timeSig) ? { timeSig: normalizeTimeSig(m.timeSig) } : {}),
     /* JSON.parse 直後の自前オブジェクトなので、fx の補完はその場に書いてよい。 */
     tracks: m.tracks.map((t) => Object.assign(t, { fx: isFxMeta(t.fx) ? t.fx : defaultFxMeta() })),
   };

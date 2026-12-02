@@ -243,7 +243,7 @@ export function Reel({ snap, rack }: { snap: Snapshot; rack: RefObject<HTMLDivEl
           前）に置く。高さ0なのでルーラーやレーンの位置は動かない。 */}
       <Needle pxPerSec={snap.pxPerSec} visible={snap.tracks.length > 0} height={viewH} />
 
-      <Ruler width={width} pxPerSec={snap.pxPerSec} loop={snap.loop} bpm={snap.bpm} display={snap.timeDisplay} />
+      <Ruler width={width} pxPerSec={snap.pxPerSec} loop={snap.loop} bpm={snap.bpm} sig={snap.timeSig} display={snap.timeDisplay} />
 
       <div className="lanes" style={{ width }}>
         {/* ループ区間をレーンにも薄く重ねる（#88）。ルーラーの帯だけだと、

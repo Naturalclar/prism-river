@@ -1,4 +1,4 @@
-import { closeMenu, expect, load, makeTone, menu, menuItem, openMenu, test, type Page } from "./helpers";
+import { closeMenu, expect, load, makeTone, menu, menuItem, openMenu, setTimeSig, test, type Page } from "./helpers";
 
 /**
  * #160: Deck のボタン 12〜13 個を 追加 / 書き出し / プロジェクト の3つのメニューに
@@ -158,6 +158,47 @@ test("バス名を3本とも長くしても Deck は1段に収まる", async ({ 
     await page.setViewportSize({ width, height: 800 });
     // oxlint-disable-next-line no-await-in-loop
     await expectOneRow(page);
+  }
+});
+
+/* #219: 拍子は LCD の下段（全長の前）に置く。下段は LCD の幅に数えない（上段の幅に収まり、
+   桁の多い拍子だけ右の余白へ少し入る）ので、どの拍子でも LCD の大きさは変わらない。
+   長いバス名と重なっても 1 段のままで、右端に余りが残ること。 */
+test("いちばん桁の多い拍子（12/16）と長いバス名でも Deck は1段に収まる", async ({ page }) => {
+  await load(page, [makeTone("deck8.wav", 440, 1)]);
+  const lcdBox = () => page.locator(".clock").evaluate((e) => e.getBoundingClientRect());
+  const before = await lcdBox();
+  await setTimeSig(page, 12, 16);
+  const after = await lcdBox();
+  expect(after.height).toBe(before.height);
+  expect(after.width).toBe(before.width);
+  /* はみ出した下段（全長の右端）は、LCD の枠の内側に収まっている（手元では枠まで 3px。
+     CI は字の送りを整数 px に丸めて広く出るので、枠を越えないことだけを見る）。 */
+  const inside = await page.locator(".clock i").evaluate((i) => {
+    const lcd = i.closest(".clock")!.getBoundingClientRect();
+    return lcd.right - i.getBoundingClientRect().right;
+  });
+  expect(inside).toBeGreaterThanOrEqual(0);
+  for (const id of ["strings", "winds", "keys"]) {
+    // oxlint-disable-next-line no-await-in-loop
+    await page.getByTestId(`busname-${id}`).click();
+    // oxlint-disable-next-line no-await-in-loop
+    await page.keyboard.type("ストリングスとブラスとコ");
+    // oxlint-disable-next-line no-await-in-loop
+    await page.keyboard.press("Enter");
+    // oxlint-disable-next-line no-await-in-loop
+    await expect(page.getByTestId(`busname-${id}`)).toHaveText("ストリングスとブラスとコ");
+  }
+  for (const width of [1260, 1280, 1366, 1440, 1500, 1600, 1679, 1680]) {
+    // oxlint-disable-next-line no-await-in-loop
+    await page.setViewportSize({ width, height: 800 });
+    // oxlint-disable-next-line no-await-in-loop
+    await expectOneRow(page);
+    // oxlint-disable-next-line no-await-in-loop
+    const spacer = await page.locator(".deck > .spacer").evaluate((e) => e.getBoundingClientRect().width);
+    /* 1260 は 1 段に収まる下限の幅で、余りは 26px ほど（手元。CI は 10px ほど狭く出る）。
+       余りの下限を見るのは、ほかのテストと同じ 1280 以上。 */
+    if (width >= 1280) expect(spacer, `${width}px の右端の余り`).toBeGreaterThanOrEqual(SLACK);
   }
 });
 
