@@ -6,6 +6,7 @@ import {
   DRUM_VOICES,
   PRESET_LABEL,
   VOICE_LABEL,
+  gridColumns,
   isUnrolled,
   patternBarsMax,
   presetIdsFor,
@@ -25,6 +26,7 @@ export function DrumPanel({ snap }: { snap: Snapshot }) {
   const t = snap.tracks.find((x) => x.id === snap.drumsId);
   if (!t?.drums) return null;
   const p = t.drums;
+  const columns = gridColumns(p);
   const group = groupStepsOf(snap.timeSig);
   const presets = presetIdsFor(snap.timeSig);
   const cell = (i: number) =>
@@ -48,7 +50,8 @@ export function DrumPanel({ snap }: { snap: Snapshot }) {
         {DRUM_VOICES.map((voice) => (
           <div className="drum-row" key={voice}>
             <span className="drum-name">{VOICE_LABEL[voice]}</span>
-            {p.hits[voice].map((on, i) => (
+            {/* 出すのは鳴る小節まで。スライダーで減らして取ってある小節は出さない。 */}
+            {p.hits[voice].slice(0, columns).map((on, i) => (
               <button
                 /* 格子の位置が識別子なので index を key にしてよい（並び替わらない）。 */
                 key={i}

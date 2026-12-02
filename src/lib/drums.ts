@@ -85,19 +85,28 @@ export type DrumPattern = {
  */
 export type DrumHit = { voice: DrumVoice; atSec: number; velocity: number };
 
-/** パターン全体のステップ数（`bars × 1 小節のステップ数`）。 */
+/** パターン全体のステップ数（`bars × 1 小節のステップ数`）。鳴るのはここまで。 */
 export function patternSteps(p: DrumPattern): number {
   return clamp(Math.floor(p.bars), BARS_MIN, barsLimit(p.stepsPerBar)) * p.stepsPerBar;
 }
 
-/** 格子の列数（行の長さ）。1 小節ぶんか全長ぶん。 */
-export function gridColumns(p: DrumPattern): number {
-  return p.hits.kick.length;
-}
-
 /** 小節ごとに中身が違う（繰り返さない）格子か。 */
 export function isUnrolled(p: DrumPattern): boolean {
-  return gridColumns(p) !== p.stepsPerBar;
+  return p.hits.kick.length !== p.stepsPerBar;
+}
+
+/**
+ * 行が持っている小節数。1 小節を繰り返す形では `bars` そのもの。全小節を並べた形では
+ * 行の長さぶんで、`bars` より多いことがある: 小節数のスライダーで減らしても行は
+ * 切らずに取っておく（`setPatternBars`）ので、戻せば打点も戻る。
+ */
+export function storedBars(p: DrumPattern): number {
+  return isUnrolled(p) ? Math.max(p.bars, Math.floor(p.hits.kick.length / p.stepsPerBar)) : p.bars;
+}
+
+/** 格子に出す列数。1 小節ぶんか、鳴る全長ぶん（取っておいてある小節は出さない）。 */
+export function gridColumns(p: DrumPattern): number {
+  return isUnrolled(p) ? patternSteps(p) : p.stepsPerBar;
 }
 
 /** パターン全体の長さ（秒）。`bpm` はプロジェクトのテンポ。 */
@@ -119,22 +128,26 @@ export function emptyPattern(bars = 2, stepsPerBar = LEGACY_STEPS_PER_BAR): Drum
   return { bars, stepsPerBar, span: bars * stepsPerBar, hits: mapHits(() => emptyRow(stepsPerBar)) };
 }
 
+/** 行が持っているステップ数（取っておいてある小節も含む）。`span` はこの中に収まる。 */
+function storedSteps(p: DrumPattern): number {
+  return storedBars(p) * p.stepsPerBar;
+}
+
 /** 最後の打点の次のステップ（頭から数えて）。1 発も無ければ 0。繰り返しは開いて数える。 */
 function contentEnd(p: DrumPattern): number {
-  const cols = gridColumns(p);
   const last = Math.max(...DRUM_VOICES.map((voice) => p.hits[voice].lastIndexOf(true)));
   if (last < 0) return 0;
   /* 1 小節を繰り返す形では、最後の小節の同じ列が最後の打点。 */
-  return Math.min(patternSteps(p), patternSteps(p) - cols + last + 1);
+  return isUnrolled(p) ? last + 1 : patternSteps(p) - p.stepsPerBar + last + 1;
 }
 
 /**
- * 画面からの編集のあとで `span` を合わせる。伸びた格子（`span` より先の空いた列）に
- * 打点を置いたら、そこまでを中身として覚える（拍子を戻したときに切り捨てない）。
- * 打点を消しても縮めない——長さを縮めるのは小節数のスライダーだけ。
+ * 編集のあとで `span` を合わせる。伸びた格子（`span` より先の空いた列）に打点を置いたら、
+ * そこまでを中身として覚える（拍子を戻したときに切り捨てない）。打点を消しても
+ * 縮めない——長さを決め直すのは小節数のスライダーだけ。
  */
 function withSpan(p: DrumPattern, span = p.span): DrumPattern {
-  const next = spanOf(Math.max(span, contentEnd(p)), p.bars, p.stepsPerBar);
+  const next = spanOf(Math.max(span, contentEnd(p)), storedBars(p), p.stepsPerBar);
   return next === p.span ? p : { ...p, span: next };
 }
 
@@ -146,29 +159,70 @@ export function toggleStep(p: DrumPattern, voice: DrumVoice, step: number): Drum
   return withSpan({ ...p, hits: { ...p.hits, [voice]: row } });
 }
 
+/** 画面が見せていた格子の形。押した列が何を指していたかを後から読むのに使う。 */
+export type GridShape = { stepsPerBar: number; columns: number; bars: number };
+
+export const shapeOf = (p: DrumPattern): GridShape => ({
+  stepsPerBar: p.stepsPerBar,
+  columns: gridColumns(p),
+  bars: p.bars,
+});
+
+/**
+ * 画面が `seen` の形の格子を見せていたときに押された列を反転する（#219）。
+ *
+ * 拍子を変えた直後は、組み直しが載るまで画面に前の形の格子が出ている。そこで
+ * 「1 小節を繰り返す形」の 14 列目を押した人は、**全部の小節の 14 列目**を変えた
+ * つもりでいる。順番が来たときには格子は全小節を並べた形に組み直されているので、
+ * 見えていた形に戻って、指していたステップ（14・30 …）を全部同じ値にする。
+ * 形が同じなら `toggleStep` と同じ。
+ */
+export function toggleStepSeen(p: DrumPattern, voice: DrumVoice, step: number, seen: GridShape): DrumPattern {
+  if (seen.stepsPerBar === p.stepsPerBar && seen.columns === gridColumns(p)) return toggleStep(p, voice, step);
+  if (!Number.isInteger(step) || step < 0 || step >= seen.columns) return p;
+  const total = patternSteps(p);
+  const repeats = seen.columns === seen.stepsPerBar ? Math.max(1, Math.floor(seen.bars)) : 1;
+  const targets = Array.from({ length: repeats }, (_, k) => step + k * seen.stepsPerBar).filter((i) => i < total);
+  if (targets.length === 0) return p;
+  const stored = Math.max(storedSteps(p), total);
+  const full = unrolled(p, stored);
+  const on = !full[voice][targets[0]];
+  for (const i of targets) full[voice][i] = on;
+  return withSpan(folded(full, p.bars, p.stepsPerBar, p.span));
+}
+
 /* ── 拍子と小節数の変更（#219） ───────────────────────────────────────── */
 
-/** 繰り返しを開いて、全長ぶんの行にする。 */
-function unrolled(p: DrumPattern, total = patternSteps(p)): DrumHits {
+/** 繰り返しを開いて、`length` ステップぶんの行にする。 */
+function unrolled(p: DrumPattern, length: number): DrumHits {
+  const unroll = isUnrolled(p);
   return mapHits((voice) => {
     const cells = p.hits[voice];
-    return Array.from({ length: total }, (_, i) => cells[i % cells.length] ?? false);
+    /* 全小節を並べた形は繰り返さない（行の外は空）。 */
+    return Array.from({ length }, (_, i) => (unroll ? cells[i] : cells[i % cells.length]) ?? false);
   });
 }
 
 /**
- * 全長ぶんの行を、パターンの形に畳む。どの小節も同じ中身なら 1 小節ぶんの行にして
- * 「繰り返す」形へ戻す（格子が 1 小節で済み、1 か所の編集が全小節に効く）。
- * 小節ごとに違えば全長のまま持つ。
+ * 全長ぶんの行（`bars` 小節より長くてもよい）を、パターンの形に畳む。行がちょうど
+ * `bars` 小節ぶんで、どの小節も同じ中身なら、1 小節ぶんの行にして「繰り返す」形へ戻す
+ * （格子が 1 小節で済み、1 か所の編集が全小節に効く）。そうでなければ全長のまま持つ。
  */
 function folded(full: DrumHits, bars: number, stepsPerBar: number, span: number): DrumPattern {
-  const periodic = DRUM_VOICES.every((voice) => full[voice].every((on, i) => on === full[voice][i % stepsPerBar]));
+  const rows = full.kick.length / stepsPerBar;
+  const periodic =
+    rows === bars && DRUM_VOICES.every((voice) => full[voice].every((on, i) => on === full[voice][i % stepsPerBar]));
   return {
     bars,
     stepsPerBar,
-    span: spanOf(span, bars, stepsPerBar),
+    span: spanOf(span, Math.max(bars, rows), stepsPerBar),
     hits: periodic ? mapHits((voice) => full[voice].slice(0, stepsPerBar)) : full,
   };
+}
+
+/** 拍子を変えると、上限（`PATTERN_STEPS_MAX`）に掛かって尻が切れるか。切れるときは伝える（Engine）。 */
+export function reshapeCuts(p: { span: number; stepsPerBar: number }, stepsPerBar: number): boolean {
+  return p.stepsPerBar !== stepsPerBar && p.span > barsLimit(stepsPerBar) * stepsPerBar;
 }
 
 /**
@@ -180,42 +234,55 @@ function folded(full: DrumHits, bars: number, stepsPerBar: number, span: number)
  * 3 小節（36 ステップ）になり、最後の 4 ステップが空く。`span` は 32 のまま持ち越す
  * ので、4/4 へ戻すと元の 2 小節に戻る（伸びた分に打点を置いていなければ）。
  *
+ * 小節数のスライダーで減らして取っておいてある小節（`storedBars`）も持ち越す。鳴らす
+ * 小節数は、鳴っていた長さが入りきる数にする。
+ *
  * 同じステップ数なら同じオブジェクトを返す（3/4 ↔ 6/8 は 1 小節 12 ステップで同じ）。
  */
 export function reshapeDrums(p: DrumPattern, stepsPerBar: number): DrumPattern {
   if (p.stepsPerBar === stepsPerBar) return p;
-  const bars = barsToHold(p.span, stepsPerBar);
-  const total = bars * stepsPerBar;
-  /* `span` より先は空（`withSpan` が打点のある所までを `span` に含めている）。 */
-  const full = unrolled(p, Math.min(p.span, patternSteps(p)));
+  /* 行は中身の全部（`span`）が入る長さ。`span` より先は空（`withSpan`）。 */
+  const rows = barsToHold(p.span, stepsPerBar);
+  const length = rows * stepsPerBar;
+  const full = unrolled(p, Math.min(p.span, storedSteps(p)));
+  /* 鳴らすのは、いま鳴っている長さ（減らしてあればそこまで）が入る小節数。 */
+  const bars = barsToHold(Math.min(p.span, patternSteps(p)), stepsPerBar);
   /* 伸びた分は空。`barsToHold` が上限（`PATTERN_STEPS_MAX`）で頭打ちになったときだけ、
-     入りきらない尻が切れる。 */
+     入りきらない尻が切れる（`reshapeCuts`）。 */
   return folded(
-    mapHits((voice) => Array.from({ length: total }, (_, i) => full[voice][i] ?? false)),
+    mapHits((voice) => Array.from({ length }, (_, i) => full[voice][i] ?? false)),
     bars,
     stepsPerBar,
-    Math.min(p.span, total),
+    Math.min(p.span, length),
   );
 }
 
-/** そのパターンで選べる小節数の上限。拍子の変更で `BARS_MAX` を超えたぶんはそのまま持てる。 */
-export function patternBarsMax(p: { bars: number }): number {
-  return Math.max(BARS_MAX, Math.floor(p.bars));
+/**
+ * そのパターンで選べる小節数の上限。拍子の変更で `BARS_MAX` を超えたぶんはそのまま
+ * 持てる。減らしても、行が持っている小節数までは戻せる。
+ */
+export function patternBarsMax(p: DrumPattern): number {
+  return Math.max(BARS_MAX, Math.floor(p.bars), storedBars(p));
 }
 
 /**
- * 小節数を変える。1 小節を繰り返す形ならそのまま回数が変わる。小節ごとに中身が違う
- * 形では、増やした分は頭から繰り返して埋め（1 小節の形で「増やすと繰り返す」のと
- * 同じ動き）、減らした分は捨てる。選んだ小節数ちょうどが新しい中身の長さ（`span`）になる。
+ * 小節数を変える。**打点は消さない**（スライダーは動かすたびに確定するので、通り過ぎた
+ * 値で消えると戻せない）。
+ * - 1 小節を繰り返す形: 回数だけが変わる
+ * - 全小節を並べた形を減らす: 鳴らす小節数だけを変え、行はそのまま取っておく。戻せば
+ *   打点も戻り、拍子を戻しても欠けない
+ * - 全小節を並べた形を、行が持っている小節数より増やす: 頭から繰り返して埋める
+ *   （1 小節の形で「増やすと繰り返す」のと同じ動き）
  */
 export function setPatternBars(p: DrumPattern, bars: number): DrumPattern {
   const next = clamp(Math.round(bars), BARS_MIN, patternBarsMax(p));
   if (!Number.isFinite(next) || next === p.bars) return p;
   const total = next * p.stepsPerBar;
   if (!isUnrolled(p)) return { ...p, bars: next, span: total };
-  const used = patternSteps(p);
-  const full = unrolled(p, used);
-  return folded(mapHits((voice) => Array.from({ length: total }, (_, i) => full[voice][i % used])), next, p.stepsPerBar, total);
+  const stored = storedSteps(p);
+  if (total <= stored) return { ...p, bars: next };
+  const full = unrolled(p, stored);
+  return folded(mapHits((voice) => Array.from({ length: total }, (_, i) => full[voice][i % stored])), next, p.stepsPerBar, total);
 }
 
 /* ── プリセット ───────────────────────────────────────────────────────── */
@@ -310,13 +377,20 @@ export function starterPattern(sig: TimeSig, bars = 2): DrumPattern {
   return { ...emptyPattern(bars, stepsPerBarOf(sig)), ...(hits ? { hits } : {}) };
 }
 
-/** プリセットを当てる。小節数は引き継ぎ、1 小節を繰り返す形になる。無いプリセットは何もしない。 */
+/**
+ * プリセットを当てる。小節数は引き継ぎ、1 小節を繰り返す形になる。無いプリセットは何もしない。
+ *
+ * 中身の長さ（`span`）は、今の小節数に収まる範囲で引き継ぐ: 拍子の変更で伸びた格子を
+ * 「クリア」しても、伸びた分を中身に数えない（4/4 の 2 小節 → 3/4 → クリア → 4/4 は
+ * 2 小節）。打点のあるプリセットは最後の小節まで鳴るので、そこまでが中身になる。
+ */
 export function applyPreset(p: DrumPattern, id: PresetId, sig: TimeSig): DrumPattern {
   const hits = presetHits(id, sig);
   /* 格子がまだ前の拍子の形（組み直し待ち）のときは当てない。行の長さが合わなくなる。 */
   if (!hits || p.stepsPerBar !== stepsPerBarOf(sig)) return p;
-  /* 1 小節を小節数ぶん繰り返すので、格子の全長が中身になる。 */
-  return { ...p, span: patternSteps(p), hits };
+  /* 取っておいてあった小節（減らした分）はここで捨てる。`span` は鳴っている範囲に合わせる。 */
+  const next = { ...p, hits };
+  return withSpan({ ...next, span: spanOf(p.span, p.bars, p.stepsPerBar) });
 }
 
 /**
@@ -375,9 +449,10 @@ const isRow = (v: unknown): v is boolean[] => Array.isArray(v) && v.every((x) =>
  * プロジェクトのテンポで鳴らす（移行はしない。読み込みが失敗しないことだけ守る）。
  *
  * #219 より前の保存には `stepsPerBar` が無い。4/4（16 ステップ）として読む。
- * 行の長さは 1 小節ぶんか小節の整数倍（全長ぶん）だけを通す。全長ぶんの行では
- * 行の長さが小節数を決める（`bars` と食い違う保存は行を信じる）。`span` も無ければ
- * （あっても格子と合わなければ）格子の全長にする。
+ * 行の長さは 1 小節ぶんか小節の整数倍（全長ぶん）だけを通す。全長ぶんの行では、
+ * 小節数は行が持っている小節数まで（行より多い `bars` は行に合わせる。少ないのは
+ * スライダーで減らして取ってある状態）。`span` も無ければ（あっても行と合わなければ）
+ * 行の全長にする。
  */
 export function decodeDrumPattern(json: string): DrumPattern | null {
   let v: unknown;
@@ -399,12 +474,12 @@ export function decodeDrumPattern(json: string): DrumPattern | null {
   const cols = rows.kick.length;
   if (cols === 0 || cols % per !== 0 || cols / per > barsLimit(per)) return null;
   if (!DRUM_VOICES.every((voice) => rows[voice].length === cols)) return null;
-  const bars = cols === per ? clamp(Math.round(p.bars), BARS_MIN, barsLimit(per)) : cols / per;
+  const bars = clamp(Math.round(p.bars), BARS_MIN, cols === per ? barsLimit(per) : cols / per);
   /* 打点が `span` より先にある保存（手で書き換えた等）は、打点のある所まで広げて読む。 */
   return withSpan({
     bars,
     stepsPerBar: per,
-    span: spanOf(p.span, bars, per),
+    span: spanOf(p.span, cols === per ? bars : cols / per, per),
     hits: mapHits((voice) => [...rows[voice]]),
   });
 }

@@ -8,10 +8,12 @@ import {
   decodeDrumPattern,
   encodeDrumPattern,
   patternSteps,
+  reshapeCuts,
   reshapeDrums,
   setPatternBars,
+  shapeOf,
   starterPattern,
-  toggleStep,
+  toggleStepSeen,
   type DrumPattern,
   type DrumVoice,
   type PresetId,
@@ -44,7 +46,7 @@ import {
   type RecTake,
 } from "../lib/rectake";
 import { DEFAULT_TIME_DISPLAY, isTimeDisplay, meterOf, sixteenthSec, snapGridSteps, type Meter, type TimeDisplay } from "../lib/bars";
-import { DEFAULT_BPM, DEFAULT_TIME_SIG, isTimeSig, normalizeBpm, normalizeTimeSig, sameTimeSig, stepsPerBarOf, type TimeSig } from "../lib/grid";
+import { DEFAULT_BPM, DEFAULT_TIME_SIG, PATTERN_STEPS_MAX, isTimeSig, normalizeBpm, normalizeTimeSig, sameTimeSig, stepsDuration, stepsPerBarOf, type TimeSig } from "../lib/grid";
 import { normalizeMetronomeVol } from "../lib/metronome";
 import { Metronome, type ClickClock } from "./metronome";
 import { clampLoop, loopEnd, loopStart, makeLoop, type LoopRange } from "../lib/loop";
@@ -1500,8 +1502,15 @@ export class Engine {
       /* パターンの格子は、保存された拍子の形にそろえて読む（#219）。ふつうは既に
          そろっていて何も変わらない。拍子を変えた直後、組み直しが載る前に保存された
          ものだけが食い違っていて、ここで組み直す（打点・ノートの位置は変わらない）。 */
+      const saved = savedDrums ?? savedRoll;
+      if (saved) this.warnIfCut(saved, restoredPerBar);
       const drums = savedDrums && reshapeDrums(savedDrums, restoredPerBar);
       const roll = savedRoll && reshapeRoll(savedRoll, restoredPerBar);
+      /* 組み直しで長さが変わったら、保存されたトリムは前の長さのもの。前の長さ（等倍の秒）を
+         控えて、載せるときに持ち越す（下の `keepTrimOnResize`）。 */
+      const savedSteps = savedDrums ? patternSteps(savedDrums) : savedRoll ? rollSteps(savedRoll) : 0;
+      const nowSteps = drums ? patternSteps(drums) : roll ? rollSteps(roll) : 0;
+      const resizedFrom = savedSteps !== nowSteps ? stepsDuration(restoredBpm, savedSteps) : null;
       const midirec = isMidiRecFile({ name: srcName }) ? decodeMidiRec(new TextDecoder().decode(bytes)) : null;
       /* パターンは保存されたプロジェクトのテンポで鳴らす（#214）。`this.bpm` は
          この時点ではまだ前のプロジェクトの値なので使わない。 */
@@ -1521,7 +1530,7 @@ export class Engine {
         : roll
           ? new Blob([encodeRoll(roll)], { type: "application/json" })
           : blob;
-      return { blob: kept, buf, ms: performance.now() - t0, drums, roll };
+      return { blob: kept, buf, ms: performance.now() - t0, drums, roll, resizedFrom };
     };
     for (let i = 0; i < meta.tracks.length; i++) {
       const m = meta.tracks[i];
@@ -1578,7 +1587,7 @@ export class Engine {
     while (this.tracks.length) this.detach(this.tracks[0]);
     /* 読み込んだプロジェクトへ、前のプロジェクトのトラックを戻せないように（#159）。 */
     this.trash = null;
-    for (const { m, blob, buf, ms, drums, roll, stretch, stretched, parked } of prepared) {
+    for (const { m, blob, buf, ms, drums, roll, resizedFrom, stretch, stretched, parked } of prepared) {
       this.decodeTotal += ms + parked.reduce((n, k) => n + (k?.decodeMs ?? 0), 0);
       const t = this.push(m.name, m.srcName, blob, buf, ms);
       if (typeof m.id === "string" && /^t[a-z0-9]+$/.test(m.id) && !this.find(m.id)) t.id = m.id;
@@ -1600,6 +1609,13 @@ export class Engine {
       const eff = t.trimEnd - t.trimStart;
       t.fadeIn = clamp(m.fadeIn, 0, eff);
       t.fadeOut = clamp(m.fadeOut, 0, Math.max(0, eff - t.fadeIn));
+      /* 拍子を変えた直後、格子の組み直しが載る前に保存されたプロジェクト（#219）。保存された
+         トリムは組み直す前の長さのものなので、拍子を変えたときと同じ持ち越し方をする
+         （右端まで使っていたクリップは、伸びた格子の右端まで）。保存の秒数はストレッチ後。 */
+      if (resizedFrom !== null) {
+        const from = resizedFrom * (stretched ? timeRatio(stretch) : 1);
+        Object.assign(t, keepTrimOnResize({ trimStart: t.trimStart, trimEnd: Math.min(m.trimEnd, from), fadeIn: t.fadeIn, fadeOut: t.fadeOut }, from, t.buf.duration));
+      }
       /* パターンが音の正本のトラックにはテイクを重ねられない（`takesAllowed`）。
          手で書き換えた保存にあっても、載せずに捨てる。 */
       if (parked.length > 1 && this.takesAllowed(t)) {
@@ -1709,7 +1725,12 @@ export class Engine {
 
   /** 格子のマス目。押した瞬間に鳴りが変わるよう、その場で作り直す。 */
   toggleDrumStep(id: string, voice: DrumVoice, step: number): void {
-    this.editDrums(id, pattern => toggleStep(pattern, voice, step));
+    const t = this.find(id);
+    if (!t?.drums) return;
+    /* 押した列が何を指していたかは、画面に出ていた格子の形で決まる。拍子の組み直しを
+       待っている間は前の形（1 小節の繰り返し）が出ているので、その形を控えておく（#219）。 */
+    const seen = shapeOf(t.drums);
+    this.editDrums(id, pattern => toggleStepSeen(pattern, voice, step, seen));
   }
 
   setDrumBars(id: string, bars: number): void {
@@ -1786,8 +1807,23 @@ export class Engine {
     );
   }
 
-  private readonly fitDrums = (p: DrumPattern): DrumPattern => reshapeDrums(p, stepsPerBarOf(this.timeSig));
-  private readonly fitRoll = (p: RollPattern): RollPattern => reshapeRoll(p, stepsPerBarOf(this.timeSig));
+  private readonly fitDrums = (p: DrumPattern): DrumPattern => {
+    this.warnIfCut(p);
+    return reshapeDrums(p, stepsPerBarOf(this.timeSig));
+  };
+  private readonly fitRoll = (p: RollPattern): RollPattern => {
+    this.warnIfCut(p);
+    return reshapeRoll(p, stepsPerBarOf(this.timeSig));
+  };
+
+  /**
+   * パターンが持てる長さの上限（`PATTERN_STEPS_MAX`）に掛かって尻が切れるときに伝える。
+   * 黙って切らない。組み直しは順番を待った後に走るので `report()`。
+   */
+  private warnIfCut(p: { span: number; stepsPerBar: number }, per = stepsPerBarOf(this.timeSig)): void {
+    if (!reshapeCuts(p, per)) return;
+    this.report(`パターンが長すぎるため、${PATTERN_STEPS_MAX} ステップ（16 分音符）より先は切りました。`);
+  }
 
   /** そのトラックの音と格子が、今のテンポと拍子のものか。ドラム / 打ち込み以外は常に true。 */
   private patternFresh(t: Track): boolean {

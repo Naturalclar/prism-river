@@ -161,9 +161,27 @@ test("バス名を3本とも長くしても Deck は1段に収まる", async ({ 
   }
 });
 
-/* #219: 拍子は LCD の下段（全長の前）に置く。下段は LCD の幅に数えない（上段の幅に収まり、
-   桁の多い拍子だけ右の余白へ少し入る）ので、どの拍子でも LCD の大きさは変わらない。
+/* #219: 拍子は LCD の下段（左に拍子、右に全長）に置く。下段は上段（テンポ・BPM・TAP）が
+   決めた列の幅の中に収めるので、どの拍子でも LCD の大きさは変わらない。
    長いバス名と重なっても 1 段のままで、右端に余りが残ること。 */
+
+/** 下段の箱。右の列（.clock-side）・拍子のボタン・全長（箱と、切れずに入っているか）。 */
+function underRow(page: Page) {
+  return page.locator(".clock-under").evaluate((row) => {
+    const side = row.closest(".clock-side")!.getBoundingClientRect();
+    const sig = row.querySelector(".timesig")!.getBoundingClientRect();
+    const total = row.querySelector("i")!;
+    const len = total.getBoundingClientRect();
+    const self = row.getBoundingClientRect();
+    return {
+      side: { left: side.left, right: side.right },
+      row: { left: self.left, right: self.right },
+      sig: { left: sig.left, right: sig.right },
+      len: { left: len.left, right: len.right },
+      clipped: total.scrollWidth > total.clientWidth,
+    };
+  });
+}
 test("いちばん桁の多い拍子（12/16）と長いバス名でも Deck は1段に収まる", async ({ page }) => {
   await load(page, [makeTone("deck8.wav", 440, 1)]);
   const lcdBox = () => page.locator(".clock").evaluate((e) => e.getBoundingClientRect());
@@ -172,13 +190,34 @@ test("いちばん桁の多い拍子（12/16）と長いバス名でも Deck は
   const after = await lcdBox();
   expect(after.height).toBe(before.height);
   expect(after.width).toBe(before.width);
-  /* はみ出した下段（全長の右端）は、LCD の枠の内側に収まっている（手元では枠まで 3px。
-     CI は字の送りを整数 px に丸めて広く出るので、枠を越えないことだけを見る）。 */
-  const inside = await page.locator(".clock i").evaluate((i) => {
-    const lcd = i.closest(".clock")!.getBoundingClientRect();
-    return lcd.right - i.getBoundingClientRect().right;
-  });
-  expect(inside).toBeGreaterThanOrEqual(0);
+  /* 下段は右の列の中に収まる。5 文字の拍子（12/16・16/16）でも、拍子と全長のあいだに
+     間隔の 4px より 2px 以上の余りがあり、全長は切れていない。 */
+  for (const [num, den] of [[12, 16], [16, 16]] as const) {
+    // oxlint-disable-next-line no-await-in-loop
+    await setTimeSig(page, num, den);
+    // oxlint-disable-next-line no-await-in-loop
+    const u = await underRow(page);
+    const label = `${num}/${den}`;
+    expect(u.row.left, label).toBeCloseTo(u.side.left, 1);
+    expect(u.row.right, label).toBeCloseTo(u.side.right, 1);
+    expect(u.sig.left, label).toBeGreaterThanOrEqual(u.side.left - 0.1);
+    expect(u.len.right, label).toBeLessThanOrEqual(u.side.right + 0.1);
+    expect(u.len.left - u.sig.right, label).toBeGreaterThanOrEqual(6);
+    expect(u.clipped, label).toBe(false);
+  }
+  /* 100 分を超える全長（9 文字）。止まっている間は時計を描き直さないので、文字だけ差し替えて
+     測る。5 文字の拍子と重なると列に入りきらないが、全長の側が列の中で切れるだけで、
+     右の列からはみ出さず、拍子にも重ならない。 */
+  await page.locator(".clock i span:last-child").evaluate((s) => (s.textContent = "123:45.67"));
+  const long = await underRow(page);
+  expect(long.len.right).toBeLessThanOrEqual(long.side.right + 0.1);
+  expect(long.len.left).toBeGreaterThanOrEqual(long.sig.right + 3.9);
+  expect((await lcdBox()).width).toBe(before.width);
+  /* 3〜4 文字の拍子なら、100 分を超える全長も切れずに入る。 */
+  await setTimeSig(page, 12, 8);
+  await page.locator(".clock i span:last-child").evaluate((s) => (s.textContent = "123:45.67"));
+  expect((await underRow(page)).clipped).toBe(false);
+  await setTimeSig(page, 12, 16);
   for (const id of ["strings", "winds", "keys"]) {
     // oxlint-disable-next-line no-await-in-loop
     await page.getByTestId(`busname-${id}`).click();

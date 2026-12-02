@@ -89,8 +89,6 @@ export function TimeSigKey({ sig }: { sig: TimeSig }) {
         type="button"
         className="timesig"
         data-testid="timesig"
-        /* 5 文字の拍子（10/16〜16/16）は字間を詰める。LCD の幅を変えないため（styles.css）。 */
-        data-long={label.length >= 5 ? "" : undefined}
         /* 読み上げは「拍子 3/4」。固定の名前だけにすると今の値が読まれない。 */
         aria-label={`拍子 ${label}`}
         aria-haspopup="dialog"

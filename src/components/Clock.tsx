@@ -24,12 +24,13 @@ import { TimeSigKey } from "./TimeSigKey";
  * （`/ 17.1.1`）で書くと「16 小節ぶん」なのか「17 小節目」なのか読み違えるうえ、
  * 小節表示のあいだも秒の手がかりが 1 つ残る。
  *
- * 拍子（#219）は右の列の下段、全長の前に置く（`4/4  / 00:04.00`）。上段はテンポと
- * TAP で埋まっていて、下段は全長だけで余っていた。位置の `小節.拍.16分` は拍子に従う。
+ * 拍子（#219）は右の列の下段に置く。左に拍子、右に全長（`4/4   00:04.00`）。上段は
+ * テンポと TAP で埋まっていて、下段は全長だけで余っていた。下段は上段が決めた列の幅の
+ * 中に収める（LCD を広げない）。位置の `小節.拍.16分` は拍子に従う。
  */
 export function Clock({ bpm, sig, display }: { bpm: number; sig: TimeSig; display: TimeDisplay }) {
   const pos = useRef<HTMLButtonElement>(null);
-  const len = useRef<HTMLElement>(null);
+  const len = useRef<HTMLSpanElement>(null);
   const bars = display === "bars";
   const help = bars ? "小節.拍.16分で表示中。押すと時間表示" : "分:秒で表示中。押すと小節・拍の表示";
 
@@ -38,7 +39,7 @@ export function Clock({ bpm, sig, display }: { bpm: number; sig: TimeSig; displa
     const paint = () => {
       const now = engine.now();
       if (pos.current) pos.current.textContent = bars ? formatBars(now, meter) : formatTime(now);
-      if (len.current) len.current.textContent = `/ ${formatTime(engine.total())}`;
+      if (len.current) len.current.textContent = formatTime(engine.total());
     };
     /* 止まっている間はフレームが来ない。テンポや表示を変えたその場で書き直す。 */
     paint();
@@ -72,7 +73,12 @@ export function Clock({ bpm, sig, display }: { bpm: number; sig: TimeSig; displa
         <Tempo bpm={bpm} />
         <span className="clock-under">
           <TimeSigKey sig={sig} />
-          <i ref={len}>/ 00:00.00</i>
+          {/* 全長。「/ 」は読み上げと文字列（`/ 00:04.00`）には残し、画面には出さない:
+              拍子と全長を行の左右に分けて置くので区切りは要らず、2 文字ぶんの幅が空く。 */}
+          <i>
+            <span className="clock-sr">/ </span>
+            <span ref={len}>00:00.00</span>
+          </i>
         </span>
       </span>
     </div>

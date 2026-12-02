@@ -11,6 +11,7 @@ import {
   rollDuration,
   rollSteps,
   setRollBars,
+  soundingLen,
   toMidiSong,
   toggleNote,
   toggleRollNote,
@@ -241,10 +242,34 @@ describe("reshapeRoll: 拍子を変えてもノートは 16 分の位置のま�
     expect(reshapeRoll(p, 12)).toBe(p);
   });
 
+  it("格子の右端をはみ出す音は、拍子を変えて格子が伸びても長くならない", () => {
+    /* 16 ステップの小節の 15 列目に長さ 8。鳴るのは端までの 2 ステップ（0.25 秒）。 */
+    const p = { ...emptyRoll(1), notes: [{ step: 14, midi: 60, len: 8 }] };
+    expect(toMidiSong(p, 120).notes[0].durSec).toBe(0.25);
+    const waltz = reshapeRoll(p, 12);
+    expect(rollSteps(waltz)).toBe(24);
+    expect(soundingLen(waltz, waltz.notes[0])).toBe(2);
+    expect(toMidiSong(waltz, 120).notes).toEqual(toMidiSong(p, 120).notes);
+    /* 保存して読み戻しても、ほかの音を触っても、中身の長さは増えない。4/4 に戻すと 1 小節。 */
+    const read = decodeRoll(encodeRoll(waltz))!;
+    expect(read.span).toBe(16);
+    const edited = toggleRollNote(toggleRollNote(read, 2, 64, 1), 2, 64, 1);
+    expect(edited.span).toBe(16);
+    expect(reshapeRoll(edited, 16)).toEqual(p);
+  });
+
+  it("4/4 の 4 小節の最後にはみ出す音があっても、拍子を変えて戻すと 4 小節のまま", () => {
+    const p = { ...emptyRoll(4), notes: [{ step: 62, midi: 60, len: 8 }] };
+    const there = decodeRoll(encodeRoll(toggleRollNote(reshapeRoll(p, 12), 0, 64, 1)))!;
+    expect(there.span).toBe(64);
+    expect(reshapeRoll(there, 16).bars).toBe(4);
+  });
+
   it("伸びた分に音を置いたら、その終わりまでが中身になり、拍子を戻しても消えない", () => {
     const waltz = reshapeRoll(src, 12);
     const more = toggleRollNote(waltz, 33, 72, 2);
     expect(more.span).toBe(35);
+    expect(soundingLen(more, { step: 33, midi: 72, len: 2 })).toBe(2);
     const back = reshapeRoll(more, 16);
     expect(back.bars).toBe(3);
     expect(back.notes).toContainEqual({ step: 33, midi: 72, len: 2 });
@@ -264,7 +289,7 @@ describe("reshapeRoll: 拍子を変えてもノートは 16 分の位置のま�
     for (const span of [0, 24, 37, 30.5, "32", null, undefined]) {
       expect(decodeRoll(JSON.stringify({ ...waltz, span }))?.span, String(span)).toBe(36);
     }
-    /* 音が span より先まであれば、そこまで広げて読む（最後の音は 32 ステップ目で終わる）。 */
+    /* 音の頭が span より先にあれば、そこまで広げて読む（最後の音の頭は 32 ステップ目）。 */
     expect(decodeRoll(JSON.stringify({ ...waltz, span: 26 }))?.span).toBe(32);
   });
 

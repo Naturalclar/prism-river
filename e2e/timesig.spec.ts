@@ -9,6 +9,7 @@ import {
   setRange,
   setTempo,
   setTimeSig,
+  stallRenders,
   test,
   wavWindowPeak,
   type Page,
@@ -440,10 +441,66 @@ test("4/4 の 2 小節のドラムを 3/4 にしても打点の時刻は変わ�
   await setTimeSig(page, 4, 4);
   await expect(kickRow(page)).toHaveCount(48);
   expect(await kicksOn(page)).toEqual([0, 3, 16, 19, 34]);
-  /* 小節数を 2 に戻すと、外に出た打点は消え、「1 小節を繰り返す」形に戻る。 */
+  /* 小節数を 2 に減らすと 3 小節目は鳴らなくなるが、打点は取ってあり、3 に戻せば戻る。 */
   await setRange(page, "[data-testid=drum-bars]", 2);
+  await expect(kickRow(page)).toHaveCount(32);
+  expect(await kicksOn(page)).toEqual([0, 3, 16, 19]);
+  await expect(page.locator(".clock i")).toHaveText("/ 00:04.00");
+  await setRange(page, "[data-testid=drum-bars]", 3);
+  await expect(kickRow(page)).toHaveCount(48);
+  expect(await kicksOn(page)).toEqual([0, 3, 16, 19, 34]);
+});
+
+test("伸びた格子の小節数を 1 つ下げても打点は消えず、戻せる。下げたまま 4/4 に戻しても欠けない", async ({ page }) => {
+  await menu(page, "追加", "ドラムを追加");
+  /* 4/4 の 4 小節。最後の小節の終わり（63 ステップ目）まで打点がある形にする。 */
+  await onlyKickAt(page, 0, 15);
+  await setRange(page, "[data-testid=drum-bars]", 4);
+  await expect(page.locator(".clock i")).toHaveText("/ 00:08.00");
+
+  await setTimeSig(page, 3, 4);
+  /* 64 ステップが入る 6 小節（72 列）。画面で選べる 4 小節を超えるが切らない。 */
+  await expect(kickRow(page)).toHaveCount(72);
+  const all = [0, 15, 16, 31, 32, 47, 48, 63];
+  expect(await kicksOn(page)).toEqual(all);
+  await expect(page.getByTestId("drum-bars")).toHaveValue("6");
+  await expect(page.getByTestId("drum-bars")).toHaveAttribute("max", "6");
+
+  /* 5 へ下げる。6 小節目（60 ステップ目以降）は鳴らないが、スライダーの上限は 6 のまま。 */
+  await setRange(page, "[data-testid=drum-bars]", 5);
+  await expect(kickRow(page)).toHaveCount(60);
+  expect(await kicksOn(page)).toEqual(all.filter((i) => i < 60));
+  await expect(page.getByTestId("drum-bars")).toHaveAttribute("max", "6");
+  await expect(page.locator(".clock i")).toHaveText("/ 00:07.50");
+  /* 6 に戻すと、63 ステップ目の打点も戻る。 */
+  await setRange(page, "[data-testid=drum-bars]", 6);
+  await expect(kickRow(page)).toHaveCount(72);
+  expect(await kicksOn(page)).toEqual(all);
+
+  /* 5 に下げたまま 4/4 に戻しても、元の 4 小節・元の打点（1 小節の繰り返し）に戻る。 */
+  await setRange(page, "[data-testid=drum-bars]", 5);
+  await expect(kickRow(page)).toHaveCount(60);
+  await setTimeSig(page, 4, 4);
   await expect(kickRow(page)).toHaveCount(16);
-  expect(await kicksOn(page)).toEqual([0, 3]);
+  expect(await kicksOn(page)).toEqual([0, 15]);
+  await expect(page.getByTestId("drum-bars")).toHaveValue("4");
+  await expect(page.locator(".clock i")).toHaveText("/ 00:08.00");
+  const file = await exportWav(page);
+  /* 最後の打点（63 ステップ目 = 7.875 秒）が鳴っている。 */
+  expect(wavWindowPeak(file, 7.875, 7.975)).toBeGreaterThan(3000);
+});
+
+test("伸びた格子をクリアしてから 4/4 に戻すと、元の小節数に戻る", async ({ page }) => {
+  await menu(page, "追加", "ドラムを追加");
+  await onlyKickAt(page, 0, 3);
+  await setTimeSig(page, 3, 4);
+  await expect(kickRow(page)).toHaveCount(36);
+  await page.getByTestId("drum-preset-empty").click();
+  await expect(kickRow(page)).toHaveCount(12);
+  await expect(page.getByTestId("drum-bars")).toHaveValue("3");
+  await setTimeSig(page, 4, 4);
+  await expect(kickRow(page)).toHaveCount(16);
+  await expect(page.getByTestId("drum-bars")).toHaveValue("2");
   await expect(page.locator(".clock i")).toHaveText("/ 00:04.00");
 });
 
@@ -491,6 +548,125 @@ test("打ち込みの格子も拍子に従い、拍子を変えてもノート�
   await setTimeSig(page, 3, 4);
   await expect(row).toHaveCount(12);
   await expect(page.locator(".clock i")).toHaveText("/ 00:01.50");
+});
+
+test("右端をはみ出す長さの音は、拍子を変えて格子が伸びても長く鳴らない", async ({ page }) => {
+  await menu(page, "追加", "打ち込みを追加");
+  /* 16 列の 15 列目に長さ 8。鳴るのは右端までの 2 ステップ（1.75〜2.0 秒）。 */
+  await page.getByTestId("roll-len-8").click();
+  await page.getByTestId("roll-60-14").click();
+  await expect(page.getByTestId("roll-60-14")).toHaveAttribute("aria-pressed", "true");
+  await setTimeSig(page, 3, 4);
+  const row = page.locator('[data-testid^="roll-60-"]');
+  await expect(row).toHaveCount(24);
+  await expect(page.locator(".clock i")).toHaveText("/ 00:03.00");
+  /* 続きのセルも、伸びた分（16 列目以降）には出ない。 */
+  expect(await row.evaluateAll((els) => els.flatMap((el, i) => (el.classList.contains("held") ? [i] : [])))).toEqual([15]);
+  const file = await exportWav(page);
+  expect(wavWindowPeak(file, 1.8, 1.95)).toBeGreaterThan(1000);
+  /* 音は 2.0 秒で止まり（余韻が消えた後は無音）、伸びた小節へ鳴り続けない。 */
+  expect(wavWindowPeak(file, 2.5, 3)).toBeLessThan(50);
+  /* 4/4 に戻すと元の 1 小節。 */
+  await setTimeSig(page, 4, 4);
+  await expect(row).toHaveCount(16);
+});
+
+/* ── 組み直しを待っている間の操作（レンダーを遅らせて作る） ───────────────── */
+
+test("拍子を変えた直後（組み直しの前）に保存されたものを読み戻しても、クリップは伸びた格子の全長ある", async ({ page }) => {
+  await menu(page, "追加", "ドラムを追加");
+  await onlyKickAt(page, 0, 3);
+  await expect.poll(async () => (await savedProject(page))?.tracks[0]?.trimEnd, { timeout: 15_000 }).toBeCloseTo(4, 2);
+
+  /* 組み直しを止めておく。画面の格子とクリップは 4/4 のまま、拍子だけ 3/4 になる。 */
+  await stallRenders(page, 8000);
+  await setTimeSig(page, 3, 4);
+  await waitSavedSig(page, 3, 4);
+  await expect(kickRow(page)).toHaveCount(16);
+  await expect(page.locator(".clock i")).toHaveText("/ 00:04.00");
+
+  /* 組み直しが載る前に閉じる。読み戻すと格子は 3 小節（36 列）で、クリップも 4.50 秒。 */
+  await page.reload();
+  await expect(page.getByTestId("track-head")).toHaveCount(1, { timeout: 15_000 });
+  await expect(sig(page)).toHaveText("3/4");
+  await expect(page.locator(".clock i")).toHaveText("/ 00:04.50");
+  await page.getByRole("button", { name: /のドラム$/ }).click();
+  await expect(kickRow(page)).toHaveCount(36);
+  expect(await kicksOn(page)).toEqual([0, 3, 16, 19]);
+});
+
+test("組み直しを待っている間に押した列は、見えていた格子（1 小節の繰り返し）のとおりに全小節へ効く", async ({ page }) => {
+  await menu(page, "追加", "ドラムを追加");
+  await expect(page.locator(".clock i")).toHaveText("/ 00:04.00");
+  expect(await kicksOn(page)).toEqual([0, 4, 8, 12]);
+
+  await stallRenders(page, 1500);
+  await setTimeSig(page, 3, 4);
+  /* まだ 4/4 の 16 列が出ている。14 列目を押す＝両方の小節の 14 列目（13 と 29 ステップ目）。 */
+  await expect(kickRow(page)).toHaveCount(16);
+  await page.getByTestId("drum-kick-13").click();
+  await stallRenders(page, 0);
+
+  await expect(kickRow(page)).toHaveCount(36, { timeout: 15_000 });
+  await expect.poll(() => kicksOn(page), { timeout: 15_000 }).toEqual([0, 4, 8, 12, 13, 16, 20, 24, 28, 29]);
+  await expect(page.locator(".clock i")).toHaveText("/ 00:04.50");
+  /* 4/4 に戻すと、4/4 で 14 列目を押したのと同じ 1 小節の繰り返し。 */
+  await setTimeSig(page, 4, 4);
+  await expect(kickRow(page)).toHaveCount(16);
+  expect(await kicksOn(page)).toEqual([0, 4, 8, 12, 13]);
+});
+
+test("消したドラムを、拍子を変えたあとで元に戻しても、今の拍子の格子になる", async ({ page }) => {
+  await menu(page, "追加", "ドラムを追加");
+  await onlyKickAt(page, 0, 3);
+  await expect(page.locator(".clock i")).toHaveText("/ 00:04.00");
+  await page.getByRole("button", { name: "ドラム 1 を削除", exact: true }).click();
+  await expect(page.getByTestId("track-head")).toHaveCount(0);
+  await setTimeSig(page, 3, 4);
+  await page.keyboard.press("Control+z");
+  await expect(page.getByTestId("track-head")).toHaveCount(1);
+  /* 戻した格子は 4/4 のときのもの。プロジェクトは 3/4 なので組み直す。 */
+  await expect(page.locator(".clock i")).toHaveText("/ 00:04.50", { timeout: 10_000 });
+  await page.getByRole("button", { name: /のドラム$/ }).click();
+  await expect(kickRow(page)).toHaveCount(36);
+  expect(await kicksOn(page)).toEqual([0, 3, 16, 19]);
+});
+
+test("テンポと拍子を続けて変えても、最後のテンポ・拍子の長さと格子に落ち着く", async ({ page }) => {
+  await menu(page, "追加", "ドラムを追加");
+  await onlyKickAt(page, 0, 3);
+  await menu(page, "追加", "打ち込みを追加");
+  await page.getByTestId("roll-60-10").click();
+  await expect(page.getByTestId("roll-60-10")).toHaveAttribute("aria-pressed", "true");
+  await expect(page.locator(".clock i")).toHaveText("/ 00:04.00");
+
+  /* レンダーを遅らせて、テンポ → 拍子 → テンポ と、前の作り直しが載る前に続けて変える。 */
+  await stallRenders(page, 600);
+  await setTempo(page, 60);
+  await setTimeSig(page, 3, 4);
+  await setTempo(page, 90);
+  await stallRenders(page, 0);
+
+  /* 90BPM の 16 分は 1/6 秒。ドラムは 3 小節（36 ステップ）= 6 秒、打ち込みは 2 小節（24 ステップ）= 4 秒。 */
+  await expect(page.locator(".clock i")).toHaveText("/ 00:06.00", { timeout: 20_000 });
+  await expect
+    .poll(async () => (await savedProject(page))?.tracks.map((t) => Math.round((t.trimEnd - t.trimStart) * 1000) / 1000), { timeout: 20_000 })
+    .toEqual([6, 4]);
+  /* ドラムの格子は開いたまま（打ち込みを足しても閉じない）。 */
+  await expect(kickRow(page)).toHaveCount(36);
+  expect(await kicksOn(page)).toEqual([0, 3, 16, 19]);
+  /* 打点は 90BPM の同じステップ（16 ステップ目 = 2.667 秒）で鳴る。 */
+  const file = await exportWav(page);
+  expect(wavWindowPeak(file, 16 / 6, 16 / 6 + 0.1)).toBeGreaterThan(3000);
+  /* キック（0 秒・0.5 秒）の後、打ち込みの音（10 ステップ目 = 1.667 秒）までは静か。 */
+  expect(wavWindowPeak(file, 0.9, 1.6)).toBeLessThan(300);
+
+  /* 読み戻しても同じ長さ。 */
+  await menu(page, "プロジェクト", "プロジェクトを保存（この端末）");
+  await expect(page.getByTestId("log")).toContainText("保存しました", { timeout: 15_000 });
+  await page.reload();
+  await expect(page.getByTestId("track-head")).toHaveCount(2, { timeout: 15_000 });
+  await expect(page.locator(".clock i")).toHaveText("/ 00:06.00");
 });
 
 /* ── 保存 ─────────────────────────────────────────────────────────────── */

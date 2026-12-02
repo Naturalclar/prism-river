@@ -13,8 +13,12 @@ import {
   presetHits,
   presetIdsFor,
   reshapeDrums,
+  reshapeCuts,
   setPatternBars,
+  shapeOf,
   starterPattern,
+  storedBars,
+  toggleStepSeen,
   stepSec,
   toggleStep,
   voiceForGmNote,
@@ -375,12 +379,33 @@ describe("reshapeDrums: 拍子を変えても打点は 16 分の位置のまま�
     expect(toggleStep(waltz, "snare", 5).span).toBe(32);
   });
 
-  it("小節数を選び直す・プリセットを当てると、格子の全長が中身になる", () => {
+  it("小節数を増やすと、格子の全長が中身になる。減らしても中身（span）は変えない", () => {
     const waltz = reshapeDrums(four2, 12);
-    expect(setPatternBars(waltz, 2).span).toBe(24);
+    expect(setPatternBars(waltz, 2).span).toBe(32);
     expect(setPatternBars(waltz, 4).span).toBe(48);
-    expect(applyPreset(waltz, "eight", SIG_34).span).toBe(36);
     expect(setPatternBars(emptyPattern(2), 3).span).toBe(48);
+  });
+
+  it("伸びた格子をクリアしても、伸びた分は中身に数えない（4/4 → 3/4 → クリア → 4/4 は 2 小節）", () => {
+    const waltz = reshapeDrums(four2, 12);
+    const cleared = applyPreset(waltz, "empty", SIG_34);
+    expect(cleared.bars).toBe(3);
+    expect(cleared.span).toBe(32);
+    expect(isUnrolled(cleared)).toBe(false);
+    expect(reshapeDrums(cleared, 16)).toEqual(emptyPattern(2));
+    /* 打点のあるプリセットは最後の小節まで鳴るので、そこまでが中身（最後のハットは 35 ステップ目）。 */
+    const beat = applyPreset(waltz, "eight", SIG_34);
+    expect(beat.span).toBe(35);
+    expect(reshapeDrums(beat, 16).bars).toBe(3);
+  });
+
+  it("上限（1024 ステップ）に掛かって切れるかどうかを、変える前に言える", () => {
+    const long = { ...emptyPattern(64), span: 1024 };
+    /* 1 小節 12 ステップでは 85 小節 = 1020 ステップまで。 */
+    expect(reshapeCuts(long, 12)).toBe(true);
+    expect(reshapeCuts(long, 16)).toBe(false);
+    expect(reshapeCuts(long, 8)).toBe(false);
+    expect(reshapeCuts(four2, 12)).toBe(false);
   });
 
   it("画面で選べる 4 小節を超えても切らない", () => {
@@ -411,12 +436,50 @@ describe("setPatternBars（#219）", () => {
     expect(setPatternBars(long, 5).bars).toBe(5);
   });
 
-  it("全小節を並べた形を縮めると、外に出た小節の打点は消え、残りは動かない", () => {
+  it("全小節を並べた形を縮めると、外に出た小節は鳴らないが、打点は取っておく", () => {
     const full = reshapeDrums({ ...emptyPattern(2), hits: preset("four") }, 12);
     const got = setPatternBars(full, 2);
     expect(got.bars).toBe(2);
+    expect(patternSteps(got)).toBe(24);
+    expect(gridColumns(got)).toBe(24);
+    expect(storedBars(got)).toBe(3);
     const kept = hitSteps(full);
     for (const voice of DRUM_VOICES) expect(hitSteps(got)[voice]).toEqual(kept[voice].filter((i) => i < 24));
+    expect(expandPattern(got, 120).every((h) => h.atSec < 3)).toBe(true);
+    /* 行はそのまま。戻すと元のパターンそのもの。 */
+    expect(got.hits).toEqual(full.hits);
+    expect(setPatternBars(got, 3)).toEqual(full);
+  });
+
+  it("スライダーを 1 つずつ下げて戻しても、拍子を戻しても、打点は 1 つも欠けない", () => {
+    /* 4/4 の 4 小節 → 3/4 の 6 小節。5 へ下げ、6 へ戻す。 */
+    const src: DrumPattern = { ...emptyPattern(4), hits: preset("eight") };
+    const six = reshapeDrums(src, 12);
+    expect(six.bars).toBe(6);
+    const five = setPatternBars(six, 5);
+    /* 上限は縮まない（戻せる）。 */
+    expect(patternBarsMax(five)).toBe(6);
+    expect(setPatternBars(five, 6)).toEqual(six);
+    /* 下げたまま 4/4 へ戻しても、60〜63 ステップ目の打点が残っている。 */
+    expect(reshapeDrums(five, 16)).toEqual(src);
+    /* 1 まで下げてから戻しても同じ。 */
+    let p = six;
+    for (const bars of [5, 4, 3, 2, 1, 2, 3, 4, 5, 6]) p = setPatternBars(p, bars);
+    expect(p).toEqual(six);
+    expect(reshapeDrums(setPatternBars(six, 1), 16).bars).toBe(1);
+    expect(hitSteps(setPatternBars(reshapeDrums(setPatternBars(six, 1), 16), 4))).toEqual(hitSteps(src));
+  });
+
+  it("取っておいた小節があるあいだの編集でも、行は切らない。プリセットを当てたら捨てる", () => {
+    const six = reshapeDrums({ ...emptyPattern(4), hits: preset("eight") }, 12);
+    const five = toggleStep(setPatternBars(six, 5), "kick", 1);
+    expect(storedBars(five)).toBe(6);
+    expect(hitSteps(setPatternBars(five, 6)).hatClosed).toEqual(hitSteps(six).hatClosed);
+    /* 出ていない列は押せない。 */
+    expect(toggleStep(setPatternBars(six, 5), "kick", 60)).toEqual(setPatternBars(six, 5));
+    const beat = applyPreset(setPatternBars(six, 5), "eight", SIG_34);
+    expect(storedBars(beat)).toBe(5);
+    expect(patternBarsMax(beat)).toBe(5);
   });
 
   it("全小節を並べた形を増やすと、頭から繰り返して埋める", () => {
@@ -429,13 +492,6 @@ describe("setPatternBars（#219）", () => {
     }
   });
 
-  it("縮めて全小節が同じ中身になったら、繰り返す形に戻る", () => {
-    const full = reshapeDrums({ ...emptyPattern(2), hits: preset("four") }, 12);
-    /* 3/4 の 1 小節だけ残す。1 小節なら繰り返しと同じ。 */
-    const one = setPatternBars(full, 1);
-    expect(isUnrolled(one)).toBe(false);
-    expect(gridColumns(one)).toBe(12);
-  });
 });
 
 describe("decodeDrumPattern と拍子（#219）", () => {
@@ -464,9 +520,13 @@ describe("decodeDrumPattern と拍子（#219）", () => {
     expect(decodeDrumPattern(JSON.stringify({ ...waltz, span: 25 }))?.span).toBe(31);
   });
 
-  it("全小節を並べた格子では、行の長さが小節数を決める", () => {
+  it("全小節を並べた格子では、小節数は行が持っている小節数まで。少ないのは減らして取ってある状態", () => {
     const full = reshapeDrums({ ...emptyPattern(2), hits: preset("four") }, 12);
-    expect(decodeDrumPattern(JSON.stringify({ ...full, bars: 1 }))?.bars).toBe(3);
+    expect(decodeDrumPattern(JSON.stringify({ ...full, bars: 99 }))?.bars).toBe(3);
+    const shrunk = setPatternBars(full, 1);
+    const read = decodeDrumPattern(encodeDrumPattern(shrunk));
+    expect(read).toEqual(shrunk);
+    expect(read && setPatternBars(read, 3)).toEqual(full);
   });
 
   it("行の長さが小節の整数倍でない・行ごとに違う・stepsPerBar が変な保存は null", () => {
@@ -480,5 +540,35 @@ describe("decodeDrumPattern と拍子（#219）", () => {
     /* 長すぎる格子（壊れた保存が何時間ぶんものレンダーを起こさないように）。 */
     const huge = Array(16 * 65).fill(false);
     expect(decodeDrumPattern(JSON.stringify({ bars: 65, stepsPerBar: 16, hits: { kick: huge, snare: huge, hatClosed: huge, hatOpen: huge } }))).toBeNull();
+  });
+});
+
+describe("toggleStepSeen: 押したときに見えていた形で反転する（#219）", () => {
+  const four2: DrumPattern = { ...emptyPattern(2), hits: preset("four") };
+
+  it("形が同じなら toggleStep と同じ", () => {
+    expect(toggleStepSeen(four2, "kick", 13, shapeOf(four2))).toEqual(toggleStep(four2, "kick", 13));
+  });
+
+  it("1 小節を繰り返す形の 14 列目を押した人は、全部の小節の 14 列目を変えたつもりでいる", () => {
+    /* 4/4 の格子が見えている間に押し、順番が来たときには 3/4（36 列）に組み直されている。 */
+    const seen = shapeOf(four2);
+    const got = toggleStepSeen(reshapeDrums(four2, 12), "kick", 13, seen);
+    expect(hitSteps(got).kick).toEqual([0, 4, 8, 12, 13, 16, 20, 24, 28, 29]);
+    /* 4/4 に戻すと、4/4 の格子で 14 列目を押したのと同じ。 */
+    expect(reshapeDrums(got, 16)).toEqual(toggleStep(four2, "kick", 13));
+    /* 既に押してある列なら、全部の小節で外れる。 */
+    const off = toggleStepSeen(reshapeDrums(four2, 12), "kick", 4, seen);
+    expect(hitSteps(off).kick).toEqual([0, 8, 12, 16, 24, 28]);
+  });
+
+  it("全小節を並べた形で押した列は、頭から数えたその 1 ステップだけ", () => {
+    const waltz = reshapeDrums(four2, 12);
+    const got = toggleStepSeen(reshapeDrums(waltz, 16), "snare", 30, shapeOf(waltz));
+    expect(hitSteps(got).snare).toEqual([30]);
+    /* 今の格子に無い位置（伸びていた分）は何もしない。 */
+    const back = reshapeDrums(waltz, 16);
+    expect(toggleStepSeen(back, "snare", 34, shapeOf(waltz))).toBe(back);
+    expect(toggleStepSeen(back, "snare", 99, shapeOf(waltz))).toBe(back);
   });
 });

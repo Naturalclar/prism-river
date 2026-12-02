@@ -106,16 +106,19 @@ button{font:inherit; color:inherit; background:none; border:none; cursor:pointer
 /* タッチでは押したあと hover が残り、数字が色付きのままになるので、マウスでだけ。 */
 @media (hover:hover){ .clock-pos:hover{color:var(--accent)} }
 .clock-side{display:flex; flex-direction:column; align-items:flex-start}
-/* 下段: 拍子（#219）と全長。行の高さは全長の 12px のまま（LCD の高さを変えない）。
-   **幅も LCD に足さない**: この行は幅 0 として並べ、中身は右へはみ出させる。右の列の幅は
-   上段（テンポ・BPM・TAP）だけで決まる。4/4 のような 3 文字の拍子は上段の幅に収まり、
-   12/8 のような 4 文字でちょうど、12/16 のような 5 文字は LCD の右の余白（8px）へ
-   5px ほど入る（字間を詰めて、枠には届かせない）。拍子の桁で LCD が広がると、長い
-   バス名と重なったとき 1366px 幅で Deck の右端の余りが足りなくなる。 */
-.clock-under{display:flex; align-items:center; gap:4px; height:12px; width:0; white-space:nowrap}
-.clock-under > *{flex:none}
-.timesig-wrap{display:flex}
-.timesig[data-long]{letter-spacing:-.5px}
+/* 下段: 拍子（#219・左）と全長（右）。行の高さは全長の 12px のまま（LCD の高さを変えない）。
+   **幅も LCD に足さない**: 列の幅は上段（テンポ・BPM・TAP）だけで決め、この行はその幅に
+   合わせる（`width:0` で列の幅の計算から外し、`min-width:100%` で列いっぱいに広げる）。
+   上段と同じフォントで伸び縮みするので、字幅が違う環境でも余りの割合は変わらない:
+   いちばん長い 5 文字の拍子（12/16）＋ 8 文字の全長でも、上段より 6px ほど短い。
+   100 分を超える全長（9 文字）と 5 文字の拍子が重なったときだけ足りなくなるので、
+   全長の側を列の中で切る（拍子は切らない。全長は時計を時間表示にすれば読める）。 */
+.clock-under{
+  display:flex; align-items:center; justify-content:space-between; gap:4px;
+  height:12px; width:0; min-width:100%; white-space:nowrap;
+}
+.clock-under > i{min-width:0; overflow:hidden}
+.timesig-wrap{display:flex; flex:none}
 /* 拍子のボタン。見た目は 12px の行に収まる文字だけで、当たり判定は透明な ::before で
    24px 四方（#158）。上はテンポの欄の判定と接するので、**下へだけ**伸ばす（LCD の
    下の余白へ 9px ほどはみ出す。Deck の中に収まり、下のルーラーには届かない）。 */

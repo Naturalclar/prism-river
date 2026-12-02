@@ -88,15 +88,28 @@ export function rollDuration(p: RollPattern, bpm: number): number {
 }
 
 /**
- * 画面からの編集のあとで `span` を合わせる。伸びた格子（`span` より先）に音を置いたら、
- * その音の終わりまでを中身として覚える（拍子を戻したときに切り捨てない）。音を消しても
- * 縮めない——長さを縮めるのは小節数のスライダーだけ。
+ * 編集のあとで `span` を合わせる。伸びた格子（`span` より先）に音を置いたら、その音の
+ * **頭の次のステップ**までを中身として覚える（拍子を戻したときに切り捨てない）。音を
+ * 消しても縮めない——長さを縮めるのは小節数のスライダーだけ。
+ *
+ * 音の終わりでは測らない。格子の右端をはみ出す長さの音（16 ステップの小節の 15 列目に
+ * 置いた長さ 8）は端で切って鳴らしているので、終わりで測ると、拍子を変えて格子が
+ * 伸びただけで中身が増えたことになり、拍子を戻しても元の小節数に戻らない。
  */
 function withSpan(p: RollPattern): RollPattern {
   const total = rollSteps(p);
-  const end = Math.max(0, ...p.notes.map((n) => Math.min(total, n.step + n.len)));
+  const end = Math.max(0, ...p.notes.filter((n) => n.step < total).map((n) => n.step + 1));
   const next = spanOf(Math.max(p.span, end), p.bars, p.stepsPerBar);
   return next === p.span ? p : { ...p, span: next };
+}
+
+/**
+ * その音が鳴る長さ（ステップ数）。中身の終わり（`span`）で切る。ふつうは格子の右端と
+ * 同じ。拍子の変更で格子が伸びているときも、伸びる前の右端で切れたまま（伸びた分は
+ * 無音で、音が長くなったりしない）。格子の表示（続きのセル）もこれに合わせる。
+ */
+export function soundingLen(p: RollPattern, n: RollNote): number {
+  return Math.max(0, Math.min(n.len, p.span - n.step));
 }
 
 /**
@@ -177,9 +190,16 @@ export function toggleNote(
   return [...kept, { step, midi, len }].sort(byPosition);
 }
 
-/** ロールにノートを置く / 外す（`toggleNote`）。伸びた格子に置いたら `span` も広げる。 */
+/**
+ * ロールにノートを置く / 外す（`toggleNote`）。伸びた格子（`span` より先）へ掛かる音を
+ * **置いた**ときは、その音の終わり（格子の右端まで）を中身に含める——置いた長さの
+ * とおりに鳴り、拍子を戻しても切れない。外したときは縮めない。
+ */
 export function toggleRollNote(p: RollPattern, step: number, midi: number, len: NoteLength): RollPattern {
-  return withSpan({ ...p, notes: toggleNote(p.notes, step, midi, len) });
+  const notes = toggleNote(p.notes, step, midi, len);
+  const placed = notes.some((n) => n.step === step && n.midi === midi) && step < rollSteps(p);
+  const end = placed ? Math.min(rollSteps(p), step + len) : 0;
+  return withSpan({ ...p, span: spanOf(Math.max(p.span, end), p.bars, p.stepsPerBar), notes });
 }
 
 /**
@@ -196,11 +216,11 @@ export function toMidiSong(p: RollPattern, bpm: number): MidiSong {
   const ordered = [...p.notes].sort(byPosition);
   return {
     notes: ordered
-      .filter((n) => n.step < total)
+      .filter((n) => n.step < total && n.step < p.span)
       .map((n) => ({
         startSec: n.step * sec,
-        /* 格子の右端をはみ出す音は端で切る。 */
-        durSec: Math.min(n.len, total - n.step) * sec,
+        /* 格子の右端をはみ出す音は端で切る（`soundingLen`。拍子の変更で伸びた分へは伸ばさない）。 */
+        durSec: soundingLen(p, n) * sec,
         midi: n.midi,
         velocity: 100,
         channel: 0,

@@ -8,6 +8,7 @@ import {
   noteName,
   rollBarsMax,
   rollSteps,
+  soundingLen,
   NOTE_LENGTHS,
   OCTAVE_MAX,
   OCTAVE_MIN,
@@ -60,8 +61,9 @@ export function RollPanel({ snap }: { snap: Snapshot }) {
               {Array.from({ length: steps }, (_, step) => {
                 const on = p.notes.some((n) => n.midi === midi && n.step === step);
                 /* 音の続きの部分。押せるのは頭だけにして、消し方を1つに保つ。 */
+                /* 鳴る長さ（`soundingLen`）ぶんだけ。拍子の変更で伸びた分へは伸びて見えない。 */
                 const held = p.notes.some(
-                  (n) => n.midi === midi && n.step < step && n.step + n.len > step,
+                  (n) => n.midi === midi && n.step < step && n.step + soundingLen(p, n) > step,
                 );
                 return (
                   <button

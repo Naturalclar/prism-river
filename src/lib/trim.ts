@@ -32,8 +32,11 @@ export function trimEndTo(span: ClipSpan, duration: number, sec: number): ClipSp
 
 export type TrimFade = { trimStart: number; trimEnd: number; fadeIn: number; fadeOut: number };
 
-/** 「右端まで使っている」とみなす幅（秒）。サンプル数への丸めぶんの逃げ。 */
-const FULL_EPS = 1e-6;
+/**
+ * 「右端まで使っている」とみなす幅（秒）。バッファの長さはサンプル数に丸まり、ストレッチを
+ * 通すとさらに数サンプルずれるので、その分の逃げ。1 ms 詰めただけのトリムは聞き分けられない。
+ */
+const FULL_EPS = 1e-3;
 
 /**
  * 中身は同じで、尻に無音が足されて（または無音が削れて）長さだけ変わったバッファへ、
