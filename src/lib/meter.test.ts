@@ -7,6 +7,7 @@ import {
   formatDb,
   holdPeak,
   isClip,
+  louder,
   measure,
   meterPos,
   meterWindow,
@@ -131,6 +132,27 @@ describe("isClip", () => {
     expect(isClip(1)).toBe(false);
     expect(isClip(0.999)).toBe(false);
     expect(isClip(1.0001)).toBe(true);
+  });
+});
+
+describe("louder", () => {
+  it("ピークも RMS も L と R の大きいほうを取る", () => {
+    expect(louder({ peak: 0.5, rms: 0.1 }, { peak: 0.3, rms: 0.2 })).toEqual({ peak: 0.5, rms: 0.2 });
+  });
+
+  it("逆相の L / R でも打ち消し合わず、片側だけのクリップも数える", () => {
+    const l = sine(1.2);
+    const r = l.map((v) => -v);
+    const mixed = measure(l.map((v, i) => (v + r[i]) / 2));
+    expect(mixed.peak).toBe(0);
+    const lv = louder(measure(l), measure(r));
+    expect(lv.peak).toBeCloseTo(1.2, 3);
+    expect(isClip(lv.peak)).toBe(true);
+  });
+
+  it("片側に振り切ったモノラルは、もう片側が無音でもそのままの値", () => {
+    const lv = louder(measure(sine(1)), measure(new Float32Array(1024)));
+    expect(toDb(lv.peak)).toBeCloseTo(0, 3);
   });
 });
 

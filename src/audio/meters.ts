@@ -1,4 +1,4 @@
-import { measure, meterWindow, rmsTail, type MeterLevel } from "../lib/meter";
+import { louder, measure, meterWindow, rmsTail, type MeterLevel } from "../lib/meter";
 
 /**
  * レベルメーターの取り出し口（#242）。計算は `lib/meter.ts` の純粋関数で、ここは
@@ -49,31 +49,40 @@ export function readAnalyser(node: AnalyserNode): MeterLevel {
  * 枝は**最初に読まれたとき**に作る。メーターを表示していないトラック（ヘッダ列を畳んで
  * いる間など）にはノードが増えず、トラックを作る側（`Engine.push()`）も枝を知らなくて済む。
  *
- * 1 トラック / 1 バスにつきアナライザは 1 つで、ステレオは `AnalyserNode` の仕様どおり
- * (L+R)/2 のモノラルに畳んでから読む。**左右の位相しだいでいくらでも低く出る**——
- * 片側に振り切ったモノラルで −6dB、L と R が逆相なら打ち消し合って 0（帯も振れない）。
- * なのでトラックとバスのメーター・クリップの印は目安で、「点いていないから超えて
- * いない」とは言えない。書き出しで潰れるかどうかは、L/R を別々に読むマスターで見る。
+ * 枝は `ChannelSplitterNode` で L と R に分け、アナライザを 1 つずつ付ける（マスターと
+ * 同じ作り。#275）。`AnalyserNode` にステレオを直に入れると (L+R)/2 のモノラルに畳まれ、
+ * 片側に振り切ったモノラルで −6dB、L と R が逆相なら 0 と、位相しだいで低く出ていた。
+ * 返す値は L と R の大きいほう（`louder()`）なので、片側だけ 0dBFS を超えても
+ * クリップの印が点く。モノラルの出口（何も繋がっていないバス）はスプリッタが R を
+ * 無音として扱うので、L の値がそのまま出る。
+ *
+ * アナライザは 1 本につき 2 つになる（負荷は README の計測節）。
  */
+type Tap = { split: ChannelSplitterNode; L: AnalyserNode; R: AnalyserNode };
+
 export class MeterTaps {
-  private taps = new WeakMap<AudioNode, AnalyserNode>();
+  private taps = new WeakMap<AudioNode, Tap>();
 
   read(src: AudioNode): MeterLevel {
     let tap = this.taps.get(src);
     if (!tap) {
-      tap = meterAnalyser(src.context);
-      src.connect(tap);
+      const ctx = src.context;
+      tap = { split: ctx.createChannelSplitter(2), L: meterAnalyser(ctx), R: meterAnalyser(ctx) };
+      tap.split.connect(tap.L, 0);
+      tap.split.connect(tap.R, 1);
+      src.connect(tap.split);
       this.taps.set(src, tap);
     }
-    return readAnalyser(tap);
+    return louder(readAnalyser(tap.L), readAnalyser(tap.R));
   }
 
   /**
    * `src.disconnect()`（引数なし）は枝ごと外すので、繋ぎ直したあとに呼ぶ。
-   * まだ枝を作っていないノードには何もしない。
+   * まだ枝を作っていないノードには何もしない。スプリッタから先は外れないので、
+   * 付け直すのは `src` → スプリッタの 1 本だけ。
    */
   reattach(src: AudioNode): void {
     const tap = this.taps.get(src);
-    if (tap) src.connect(tap);
+    if (tap) src.connect(tap.split);
   }
 }
