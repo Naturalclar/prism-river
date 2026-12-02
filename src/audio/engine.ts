@@ -52,6 +52,7 @@ import {
 import { DEFAULT_TIME_DISPLAY, isTimeDisplay, meterOf, sixteenthSec, snapGridSteps, type Meter, type TimeDisplay } from "../lib/bars";
 import { DEFAULT_BPM, DEFAULT_TIME_SIG, PATTERN_STEPS_MAX, isTimeSig, normalizeBpm, normalizeTimeSig, sameTimeSig, stepsDuration, stepsPerBarOf, type TimeSig } from "../lib/grid";
 import { beatMover, type BeatMemo } from "../lib/beatpos";
+import { History, type HistoryEntry } from "../lib/history";
 import { normalizeMetronomeVol } from "../lib/metronome";
 import { Metronome, type ClickClock } from "./metronome";
 import { clampLoop, loopEnd, loopStart, makeLoop, type LoopRange } from "../lib/loop";
@@ -181,7 +182,7 @@ function channelLabel(channel: number): string {
 }
 
 /**
- * 直前に消して、まだ「元に戻す」が効くもの（#159）。1件だけ持つ。
+ * 消して、まだ「元に戻す」が効くもの（#159）。履歴（#251）の 1 件が握る。
  * トラックまるごとか、1本のトラックの中のテイク（#188）。
  */
 type Trash = {
@@ -190,7 +191,15 @@ type Trash = {
   /** 「〜の削除を元に戻す」の「〜」。 */
   label: string;
 } & (
-  | { kind: "track"; track: Track; index: number; stretchGen: number }
+  | {
+      kind: "track";
+      track: Track;
+      index: number;
+      stretchGen: number;
+      /** 消す前のループ区間と、削除で切り詰められた後の区間（#88）。 */
+      loop: LoopRange | null;
+      cut: LoopRange | null;
+    }
   | {
       kind: "takes";
       track: Track;
@@ -206,6 +215,52 @@ type Trash = {
 /** 2 つのループ区間が同じ値か（どちらも無い、も同じ）。 */
 const sameLoop = (a: LoopRange | null, b: LoopRange | null): boolean =>
   a === b || (a !== null && b !== null && a.start === b.start && a.end === b.end);
+
+/**
+ * 履歴（#251）の 1 件。戻す / やり直す関数は `lib/history.ts` の規則どおり
+ * （できたら true・もうできないなら false・今はできないなら例外）。
+ */
+type Edit = HistoryEntry & {
+  /** 削除の 1 件なら、消したもの。ログの「元に戻す」はこれが先頭にあるときだけ出す。 */
+  trash?: Trash;
+  /** ミックス操作 API / まとめて移調の「採用」（`MixPlans.apply`）で積んだ 1 件。 */
+  plan?: boolean;
+  /** 戻す / やり直す関数が自分でログの文を出す（既定の「元に戻しました: …」を重ねない）。 */
+  says?: boolean;
+};
+
+/**
+ * クリップの形（移動・トリム・フェードで変わるもの）。ドラッグの前後を控える（#251）。
+ *
+ * `len` は控えたときのバッファの全長。トリムとフェードはバッファの中の秒数なので、
+ * 音が作り直されて長さが変わる（ストレッチ・テンポ変更でのパターンの作り直し）と、
+ * 同じ秒数が別の場所を指す。書き戻すときは今の全長との比で伸縮する（`fitBuffer` が
+ * 作り直しのときにしているのと同じ規則）。
+ */
+type ClipShape = {
+  offset: number;
+  trimStart: number;
+  trimEnd: number;
+  fadeIn: number;
+  fadeOut: number;
+  len: number;
+};
+
+/** 履歴の表示名に使う、エフェクトの呼び名（「EQ（ボーカル）」）。 */
+function fxLabel(item: FxItem): string {
+  return item.type === "comp" ? "コンプ" : "EQ";
+}
+
+function clipShape(t: Track): ClipShape {
+  return {
+    offset: t.offset,
+    trimStart: t.trimStart,
+    trimEnd: t.trimEnd,
+    fadeIn: t.fadeIn,
+    fadeOut: t.fadeOut,
+    len: t.buf.duration,
+  };
+}
 
 /**
  * テイクのバッファを差し替える（ストレッチの掛け直し・解除）。
@@ -363,6 +418,28 @@ export class Engine {
     listen: (id, pair, side) => this.listenToPlan(id, pair, side),
     stop: id => { if (this.listeningPlan === id) this.cancelComparison(); },
     write: values => this.writeMixValues(values),
+    /* 採用は編集と同じ履歴に 1 件積む（#251）。API の undo() は履歴の先頭を戻す。 */
+    commit: (apply, undo, label) => {
+      /* 採用できないとき（編集の完了待ちなど）は apply が例外を投げ、何も積まない。 */
+      apply();
+      this.grabbed = null;
+      this.history.push({
+        label,
+        plan: true,
+        undo: () => {
+          undo();
+          return true;
+        },
+        redo: () => {
+          apply();
+          return true;
+        },
+      });
+      /* apply の中の touched() は積む前に走っている。メニューの「元に戻す: …」を描き直す。 */
+      this.emit();
+    },
+    undo: () => this.step("undo"),
+    undoesPlan: () => this.history.undoTop?.plan === true,
   });
   private selectedId: string | null = null;
   private fxId: string | null = null;
@@ -394,24 +471,39 @@ export class Engine {
   private projectBusy = false;
   private message = "音声ファイルを読み込むと計測が始まります。";
   /**
-   * 直前に消したトラック（#159）。Track をノードごと取っておき、戻すときは
-   * 配線だけ組み直す。`message` は削除の通知文。テイクの削除（#188）も同じ枠に
-   * 入る——取っておくのは消したテイクと元の番号で、終わる条件は下と同じ。
+   * 編集の履歴（Undo / Redo・#251）。編集のたびに「戻す関数 / やり直す関数 /
+   * 表示名」を 1 件積む。スタックそのものは `lib/history.ts`。保存はしない
+   * （リロードで消える）。新規 / プロジェクトの読み込みで空にする。
    *
-   * 取り消せるのは、削除のあとにユーザーが「ログに文を書く操作」をするまで
-   * （#177・#192）。終わらせるのは、ユーザーの操作に応える `say()`（次の削除・
-   * 複製・バスの割り当て・トリム・書き出しの開始など）と、最初の文が await の後に
-   * なる操作の入口で呼ぶ `endUndo()`（パターン編集・テイク操作・読み込み・
-   * ストレッチ・録音の停止など）、それに新規 / プロジェクトの読み込みだけ。
-   * ログに何も書かない操作（音量・パン・ミュート / ソロ・EQ などの FX・選択・
-   * 録音していないときの再生 / 停止・シーク・ズーム）では終わらない。裏の処理の
-   * 通知（`report()`、端末内への保存とその削除の結果も含む）でも終わらない——
-   * ログの文が削除の通知から替わっても、削除の通知はボタンと一緒に文の前へ残る
-   * （Snapshot の `undoNote`）。
-   * 「元に戻す」ボタンも Ctrl+Z / Cmd+Z もこれが残っているかだけを見るので、
-   * 両者の条件は常に同じ。
+   * **積むもの**: 音量 / パン / ミュート / ソロ、FX、バスの割り当て・音量・名前、
+   * マスター音量、クリップの移動・トリム・フェード、テイクの切り替え、テンポ、拍子、
+   * ループ範囲、トラックの改名・並べ替え、ミックス操作 API の採用、トラックとテイクの
+   * 削除。ズーム・選択・パネルの開閉・トランスポート・端末の設定（スナップ・
+   * メトロノーム）・読み出し（メーター・ラウドネスの計測）は積まない。
+   *
+   * **まだ積めない編集**（トラック / テイクの追加・複製、録音、ドラム / 打ち込みの
+   * 編集、ストレッチの適用。#251 の段 2）は、入口で `endUndo()` を呼んで履歴を
+   * 空にする。積めない編集を飛び越えてその前の編集だけを戻すと、Ctrl+Z を押した
+   * 人の「いまの操作を戻したい」に対して、前に消したトラックが急に戻ってくる
+   * ような事故になる（#159）うえ、控えた値（トリムの秒数など）が、作り直された
+   * 音に合わなくなる。段 2 でそれぞれを積めるようにしたら、その `endUndo()` を外す。
+   * 裏の処理の通知（`report()`）や、編集ではない操作（書き出し・保存・再生）では
+   * 空にしない（#192）。
+   *
+   * 削除の 1 件は Track（テイクなら Take）をノードごと握る（#159 / #188）。
+   * 履歴に残っている間は PCM が解放されない（README の制約）。
    */
-  private trash: Trash | null = null;
+  private history = new History<Edit>();
+  /**
+   * ドラッグ中のクリップの、掴む前の形（#251）。`nudgeOffset` / `trimTo` / `fadeTo`
+   * は動かしている間ずっと Track を直に書き換えるので、最初の 1 回の前に控えて
+   * おき、離したとき（`commitOffset` など）に「掴む前 → 離した形」を 1 件積む。
+   */
+  private grabbed: { track: Track; shape: ClipShape } | null = null;
+  /** ポインタを押している間（`pointerHeld`）。 */
+  private held = false;
+  /** 戻す / やり直すが始めた、まだ終わっていない非同期の処理の数（`settle`）。 */
+  private settling = 0;
   private telemetry: Telemetry = {
     sampleRate: "—",
     latency: "—",
@@ -460,6 +552,8 @@ export class Engine {
 
   private build(): Snapshot {
     const solo = this.tracks.some((t) => t.solo);
+    /* ログの「元に戻す」は、次に戻すのが削除のときだけ出す（#159 / #251）。 */
+    const trash = this.history.undoTop?.trash ?? null;
     return {
       tracks: this.tracks.map((t) => ({
         id: t.id,
@@ -513,8 +607,10 @@ export class Engine {
       stretchId: this.stretchId,
       telemetry: this.telemetry,
       message: this.message,
-      restorable: this.trash ? this.trash.label : null,
-      undoNote: this.trash && this.trash.message !== this.message ? this.trash.message : null,
+      restorable: trash ? trash.label : null,
+      undoNote: trash && trash.message !== this.message ? trash.message : null,
+      undoLabel: this.history.undoTop?.label ?? null,
+      redoLabel: this.history.redoTop?.label ?? null,
       hasRender: this.lastRender !== null,
       auditioning: this.auditionSrc !== null,
       fxComparison: this.listeningPlan === null ? this.compare : null,
@@ -539,43 +635,164 @@ export class Engine {
    * ログへの書き込みは2種類ある（#192）。どちらで書くかは「その文を出した
    * きっかけが、いまのユーザーの操作か」で決める。
    *
-   * - `say()`: ユーザーの操作にその場で（await を挟まずに）応える文。次の削除・
-   *   編集・新規 / 読み込み・書き出しの開始など。直前の削除の取り消しを終える。
-   *   操作したあとで Ctrl+Z を押した人は、その操作を戻したいのであって、前に
-   *   消したトラックが急に戻ってくるのは事故になる（#159）。
+   * - `say()`: ユーザーの操作にその場で（await を挟まずに）応える文。編集・
+   *   新規 / 読み込み・書き出しの開始など。
    * - `report()`: await の後に出る文＝裏で進んでいた処理の進捗・完了・失敗。
    *   ストレッチ・ドラム / 打ち込みのレンダー・書き出し（WAV / webm / MP3）・
-   *   録音のデコード・MIDI の受信音数・読み込みの続き・再生の終了など。取り消しは
-   *   終えない。ユーザーは何もしていないので、待っている間に押し間違えて消した
-   *   トラックを、気づく前に戻せなくしてはいけない。
+   *   録音のデコード・MIDI の受信音数・読み込みの続き・再生の終了など。
    *
-   * 最初の文が await の後にしか出ない操作（パターン編集・テイク操作・読み込み・
-   * ストレッチなど）は、入口で `endUndo()` を呼んでから中では `report()` を使う。
-   * 中の文は処理の途中で削除が挟まっても出るので、`say()` にすると後から消した
-   * ぶんの取り消しまで終えてしまう。
+   * どちらも履歴（#251）には触らない。#251 より前は `say()` が直前の削除の
+   * 取り消しを終えていたが、いまは編集のほうが履歴に 1 件積むので、文を出すこと
+   * 自体は取り消しと関係がない。履歴を空にするのは `endUndo()` だけで、呼ぶのは
+   * 「まだ履歴に積めない編集」の入口（`history` のコメント）。
+   * 裏の処理の通知でログの文が削除の通知から替わっても、次に戻すのが削除である
+   * 間は、削除の通知はボタンと一緒に文の前へ残る（Snapshot の `undoNote`）。
    */
 
-  /** ユーザーの操作への応答。取り消しを終える（上の規則）。 */
+  /** ユーザーの操作への応答。 */
   private say(m: string): void {
-    this.trash = null;
     this.message = m;
     this.emit();
   }
 
-  /** 裏の処理の進捗・完了・失敗。取り消しは保つ（#192、上の規則）。 */
+  /** 裏の処理の進捗・完了・失敗（#192、上の規則）。 */
   private report(m: string): void {
     this.message = m;
     this.emit();
   }
 
   /**
-   * ユーザーが操作した時点で取り消しを終える（#192）。最初の文が await の後に
-   * なる操作の入口で呼ぶ。取っておいた Track もここで放す。
+   * 履歴を空にする（#192 / #251）。まだ履歴に積めない編集（追加・複製・録音・
+   * パターン編集・ストレッチ）の入口で、ユーザーが操作した時点で呼ぶ。握っていた
+   * Track もここで放す。
    */
   private endUndo(): void {
-    if (!this.trash) return;
-    this.trash = null;
+    this.grabbed = null;
+    if (!this.history.size) return;
+    this.history.clear();
     this.emit();
+  }
+
+  /* ── 履歴（Undo / Redo・#251） ─────────────────────────────────────── */
+
+  /**
+   * 値を書き換える編集を 1 件積む。`undo` / `redo` は普段のセッターを呼び直す
+   * だけでよい（戻している最中の積み直しは `History` が無視する）。スライダーの
+   * ように動かしている間ずっと呼ばれるセッターは `key` を渡す——指を離すまで
+   * （`endGesture()`）の分が 1 件にまとまる。`unchanged` は、離した時点で「動かし
+   * 始める前の値に戻っている」かを答える関数——引いて元の値で離しただけなら、
+   * Undo が空振りする 1 件を残さない。
+   *
+   * セッターの中では、`touched()` / `say()` より前に呼ぶこと（その `emit()` が
+   * メニューの「元に戻す: …」を新しい 1 件で描く）。
+   */
+  private record(
+    label: string,
+    undo: () => void,
+    redo: () => void,
+    key?: string,
+    unchanged?: () => boolean,
+  ): void {
+    this.grabbed = null;
+    this.history.push(
+      {
+        label,
+        unchanged,
+        undo: () => {
+          undo();
+          return true;
+        },
+        redo: () => {
+          redo();
+          return true;
+        },
+      },
+      key,
+    );
+  }
+
+  /**
+   * 操作の切れ目（ポインタやキーを押した・離した）。App がウィンドウ全体で拾って
+   * 呼ぶ。ここより前に積んだスライダーの動きと、後の動きを別の 1 件にする。
+   * 部品ごとに「離した」を拾わないのは、スライダーが増えるたびに付け忘れると、
+   * 別々の操作が黙って 1 件にまとまるため。
+   */
+  endGesture(): void {
+    /* ポインタを押している間のキー（Shift でスナップを切る、など）は切れ目にしない。
+       引いている途中で 1 件が割れる。 */
+    if (this.held) return;
+    const top = this.history.undoTop;
+    this.history.seal();
+    /* 何も変えなかった 1 件が消えたら、メニューの「元に戻す: …」を描き直す。 */
+    if (this.history.undoTop !== top) this.emit();
+  }
+
+  /**
+   * ポインタ（マウスのボタン・指）を押している間か。App が知らせる。押している間は
+   * Undo / Redo を受けない——ドラッグの途中で戻すと、掴む前の形（`grabbed`）や
+   * まとめている途中の 1 件と、戻した結果が混ざる（クリップを引いたまま Ctrl+Z を
+   * 押すと、ドラッグの前半が履歴から漏れていた）。スライダーを掴んでいる間も同じ。
+   */
+  pointerHeld(on: boolean): void {
+    this.held = on;
+  }
+
+  /**
+   * 直前の編集を元に戻す（Ctrl+Z / ⌘Z・メニュー・ログの「元に戻す」）。戻すものが
+   * 無ければ false。ドラッグ中は何もせず true（キーはブラウザへ流さない）。
+   */
+  undo(): boolean {
+    return this.replay("undo");
+  }
+
+  /** 直前に戻した編集をやり直す（Shift+Ctrl+Z / Shift+⌘Z / Ctrl+Y・メニュー）。 */
+  redo(): boolean {
+    return this.replay("redo");
+  }
+
+  private replay(dir: "undo" | "redo"): boolean {
+    if (this.held) return true;
+    try {
+      return this.step(dir);
+    } catch (err) {
+      /* 今は戻せない（計算中など）。履歴はそのままなので、後でもう一度押せる。 */
+      this.report(err instanceof Error ? err.message : String(err));
+      return true;
+    }
+  }
+
+  /**
+   * 履歴を 1 件進める / 戻す。今はできないときは例外（`MixPlans.undo()` は API の
+   * 呼び出し側へそのまま投げる）。
+   */
+  /**
+   * 戻す / やり直す関数が始めた、await を挟む処理を数える。終わるまで次の 1 件へ
+   * 進ませない（`step`）。同じタスクの中で `undo()` を続けて呼ばれても順序が崩れない。
+   */
+  private settle(work: Promise<unknown>): void {
+    this.settling++;
+    void work
+      .catch((err: unknown) => this.report(err instanceof Error ? err.message : String(err)))
+      .finally(() => {
+        this.settling--;
+      });
+  }
+
+  private step(dir: "undo" | "redo"): boolean {
+    /* 前の 1 件（await を挟むテイクの操作）がまだ載っていない。その結果を前提に
+       する次の 1 件を先に動かすと、対象が違うと見て捨ててしまう。 */
+    if (this.settling > 0) {
+      throw new Error("前の「元に戻す / やり直す」がまだ終わっていません。終わってからもう一度試してください。");
+    }
+    this.grabbed = null;
+    const r = this.history[dir]();
+    if (!r) return false;
+    const did = dir === "undo" ? "元に戻" : "やり直";
+    if (!r.ok) this.message = `${r.entry.label} は${did}せませんでした（対象がもうありません）。`;
+    else if (!r.entry.says) this.message = `${did}しました: ${r.entry.label}`;
+    /* 中のセッターが emit() 済みでも、文と、メニューの次の 1 件はここで描き直す。 */
+    this.emit();
+    return true;
   }
 
   /**
@@ -923,17 +1140,26 @@ export class Engine {
    *
    * 結果は `report()` でログ（`role="status"`）に出す（録音中だけは省く。`reportMove`）。フォーカスは動かしたトラックに
    * 残り、並びを読み上げる手段がほかに無いので、文が無いとスクリーンリーダーには
-   * 動いたかどうかが伝わらない。`say()` にしないのは、直前の削除の「元に戻す」を
-   * 終わらせないため（消した後で残りを並べ替えても戻せる。Issue の確認方法）。
+   * 動いたかどうかが伝わらない。
+   *
+   * 履歴に積む（#251）。戻すのは元の番号へもう一度動かすだけ。削除の 1 件が覚えて
+   * いるのは番号（`trash.index`）だが、並べ替えも履歴に載るので、順に戻せば削除を
+   * 戻す時点の並びは消したときと同じで、元の位置に戻る。
    * 録音先（`recLane`）・選択・開いているパネルは id で持っているので順番に依らない。
-   * 削除の取り消しが覚えているのは番号（`trash.index`）で、戻すときは並べ替えた後の
-   * 並びのその番号へ入る。
    */
   moveTrack(id: string, toIndex: number): boolean {
     const from = this.tracks.findIndex((t) => t.id === id);
     const next = moveItem(this.tracks, from, toIndex);
     if (next === this.tracks) return false;
     const t = this.tracks[from];
+    const to = next.indexOf(t);
+    const go = (at: number): boolean => {
+      if (!this.tracks.includes(t)) return false;
+      this.moveTrack(t.id, at);
+      return true;
+    };
+    this.grabbed = null;
+    this.history.push({ label: `並べ替え（${t.name}）`, undo: () => go(from), redo: () => go(to) });
     this.tracks = [...next];
     this.reportMove(`${t.name} を ${this.tracks.indexOf(t) + 1} 番目へ移動しました（全 ${this.tracks.length} 本）。`);
     this.notifyProjectChanged();
@@ -978,6 +1204,8 @@ export class Engine {
   duplicate(id: string): void {
     const src = this.find(id);
     if (!src) return;
+    /* 複製はまだ履歴に積めない（#251 の段 2）。 */
+    this.endUndo();
     const t = this.push(`${src.name} のコピー`, src.srcName, src.srcBytes, src.buf, 0);
     /* push は末尾に足すので、元の直後へ並べ直す。 */
     this.tracks.splice(this.tracks.indexOf(t), 1);
@@ -1023,30 +1251,58 @@ export class Engine {
 
   /**
    * ユーザー操作での削除（✕ / 右クリックの「削除」/ Delete キー）。消したトラックは
-   * 直前の1件だけ取っておき、ログの「元に戻す」か Ctrl+Z / Cmd+Z で戻せる（#159）。
-   * 確認ダイアログにしなかったのは、毎回出ると操作の流れが止まるため。
+   * 履歴の 1 件として取っておき、ログの「元に戻す」か Ctrl+Z / Cmd+Z で戻せる
+   * （#159 / #251）。確認ダイアログにしなかったのは、毎回出ると操作の流れが止まるため。
    */
   remove(id: string): void {
     const t = this.find(id);
     if (!t) return;
+    const edit: Edit = {
+      label: `${t.name} の削除`,
+      says: true,
+      undo: () => this.restoreTrack(edit),
+      redo: () => {
+        if (!this.tracks.includes(t)) return false;
+        this.dropTrack(t, edit);
+        return true;
+      },
+    };
+    this.grabbed = null;
+    this.history.push(edit);
+    this.dropTrack(t, edit);
+  }
+
+  /** トラックを外し、戻すのに要るものを `edit.trash` に控える（削除とそのやり直し）。 */
+  private dropTrack(t: Track, edit: Edit): void {
     const index = this.tracks.indexOf(t);
     /* ストレッチの世代は detach で消えるので先に控える（戻すときに進める）。 */
-    const stretchGen = this.stretchGen.get(id) ?? 0;
+    const stretchGen = this.stretchGen.get(t.id) ?? 0;
+    /* 曲が短くなると、下の touched() がループ区間を切り詰める（#88）。戻すときに
+       区間も戻せるよう、消す前のものを控える。 */
+    const loop = this.loop ? { ...this.loop } : null;
     this.detach(t);
     /* テンポの作り直し（#214）を待っていたトラックは、消えると自分の番が見送られ、
        番の終わりの組み直しも走らない。先に載った他のトラックがこの 1 本を待って
        いたなら、ここで組み直す。 */
     this.rebuildAfterRetime(t);
-    /* 2回目の削除は1件目を置き換える。汎用の多段アンドゥはこの範囲外（#159）。 */
     const message = `${t.name} を削除しました。`;
-    this.trash = { kind: "track", track: t, index, stretchGen, message, label: t.name };
+    edit.trash = { kind: "track", track: t, index, stretchGen, loop, cut: null, message, label: t.name };
     this.message = message;
     this.touched();
+    /* 切り詰められた後の区間。戻すとき、その後に引き直されていなければ元へ戻す。 */
+    edit.trash.cut = this.loop ? { ...this.loop } : null;
   }
 
   /**
-   * 直前に消したものを戻す。テイクなら `restoreTakes()`（#188）。トラックなら、
-   * 元の位置（番号）へ元の設定のまま戻す（#159）。
+   * ログの「元に戻す」から。次に戻すのが削除のときだけ戻す（ボタンはそのときだけ
+   * 出ている）。Ctrl+Z と同じ 1 件を戻すので、両者が食い違うことはない。
+   */
+  restoreRemoved(): boolean {
+    return this.history.undoTop?.trash ? this.undo() : false;
+  }
+
+  /**
+   * 消したトラックを、元の位置（番号）へ元の設定のまま戻す（#159）。
    * Track をまるごと取ってあるので、音量・パン・ソロ / ミュート・バス・トリム・
    * フェード・FX・ストレッチ・パターン・テイクはそのまま。外した配線だけ
    * 組み直す。戻せたら true。
@@ -1055,11 +1311,9 @@ export class Engine {
    * 取ってある Track / テイクの `offset` は `setBpm` が一緒に動かしているので、
    * ここでは何もしない。
    */
-  restoreRemoved(): boolean {
-    const s = this.trash;
-    if (!s) return false;
-    this.trash = null;
-    if (s.kind === "takes") return this.restoreTakes(s);
+  private restoreTrack(edit: Edit): boolean {
+    const s = edit.trash;
+    if (s?.kind !== "track") return false;
     const t = s.track;
     /* 起こらないはずだが、同じ id が居るなら二重に並べない。 */
     if (this.find(t.id)) return false;
@@ -1080,6 +1334,11 @@ export class Engine {
     /* 再生中なら、戻したトラックもその場から鳴らす（読み込み・複製と同じ）。
        録音中は録音が終わるまで見送る（rebuildIfPlaying 参照）。 */
     this.rebuildIfPlaying();
+    /* 削除で切り詰められたループ区間を戻す。消した後に引き直されていたら触らない。 */
+    if (s.loop && this.loop?.start === s.cut?.start && this.loop?.end === s.cut?.end) {
+      this.loop = { ...s.loop };
+      this.loopWanted = null;
+    }
     this.message = `${t.name} を元に戻しました。`;
     /* 音に効く変更なので touched() で締める＝自動保存（#80）にも乗る。 */
     this.touched();
@@ -1144,6 +1403,23 @@ export class Engine {
       return true;
     }
     return this.takeBusy(t);
+  }
+
+  /**
+   * 履歴からテイクを動かす前に呼ぶ（#251）。録音中・ストレッチの計算中は、利用者の
+   * 操作と同じ理由（`takeLocked`）で動かせない。「今はできない」なので例外にする
+   * ——履歴の 1 件は残り、終わってからもう一度戻せる。
+   */
+  private needTakeFree(t: Track): void {
+    if (this.rec) throw new Error("録音中はテイクを元に戻す・やり直すことができません。録音を止めてから操作してください。");
+    if (this.stretching.has(t.id)) {
+      throw new Error(`${t.name} はストレッチの計算中です。終わってからもう一度試してください。`);
+    }
+  }
+
+  /** このテイクを使う前に、ストレッチを掛ける待ちが入るか（`stretchTake` が実際に計算する条件）。 */
+  private awaitsStretch(t: Track, take: Take): boolean {
+    return t.stretch !== null && take.buf === take.rawBuf;
   }
 
   private takeChanged(t: Track, message: string): void {
@@ -1239,12 +1515,19 @@ export class Engine {
    * 使うテイクを切り替える。再生中ならその場で音も切り替わる。
    * `index` は 0 始まり。範囲外・いま使っているテイクなら何もしない。
    */
-  async selectTake(id: string, index: number): Promise<boolean> {
+  selectTake(id: string, index: number): Promise<boolean> {
+    return this.switchTake(id, index, true);
+  }
+
+  /**
+   * `selectTake` の中身。`record` が true なら、切り替えを履歴に 1 件積む（#251）。
+   * 戻す / やり直すときは false で呼ぶ——切り替えは await を挟むことがあり、
+   * `History` の「戻している最中は積まない」が届かない。
+   */
+  private async switchTake(id: string, index: number, record: boolean): Promise<boolean> {
     const t = this.find(id);
     const take = t?.takes[index];
     if (!t || !take) return false;
-    /* 中の文（ストレッチの掛け直し・切り替え）は report()。操作した時点で終える（#192）。 */
-    this.endUndo();
     if (this.takeLocked(t)) return false;
     try {
       if (!(await this.stretchTake(t, take))) return false;
@@ -1253,30 +1536,65 @@ export class Engine {
       return false;
     }
     /* 待っている間に他のテイクが消えて番号がずれていても、同じテイクへ切り替える。 */
+    const from = t.takeIndex;
     if (!this.tracks.includes(t) || !swapTake<Take>(t, t.takes.indexOf(take), TAKE_KEYS)) return false;
+    if (record) {
+      const to = t.takeIndex;
+      /* 番号で控える。切り替えは並びを変えず、並びを変える削除は履歴の上で必ず
+         先に戻る。録音の着地は末尾に足すだけなので、前の番号はずれない。 */
+      const go = (at: number) => {
+        const next = t.takes[at];
+        if (!this.tracks.includes(t) || !next) return false;
+        this.needTakeFree(t);
+        if (this.awaitsStretch(t, next)) {
+          this.settle(this.switchTake(t.id, at, false));
+          return true;
+        }
+        /* 待つものが無ければその場で切り替える。同じタスクの中で次の 1 件が続けて
+           戻されても、使うテイクはもう替わっている。 */
+        if (!swapTake<Take>(t, at, TAKE_KEYS)) return false;
+        this.takeChanged(t, `${t.name} — テイク ${t.takeIndex + 1} / ${t.takes.length} に切り替えました。`);
+        return true;
+      };
+      this.grabbed = null;
+      this.history.push({
+        label: `テイクの切り替え（${t.name}）`,
+        says: true,
+        undo: () => go(from),
+        redo: () => go(to),
+      });
+    }
     this.takeChanged(t, `${t.name} — テイク ${t.takeIndex + 1} / ${t.takes.length} に切り替えました。`);
     return true;
   }
 
   /**
    * テイクを消す。最後の1つは消せない（それはトラックの削除）。使っている
-   * テイクを消したら、直前のテイクに切り替わる。消したテイクは直前の1件として
+   * テイクを消したら、直前のテイクに切り替わる。消したテイクは履歴の 1 件として
    * 取っておき、ログの「元に戻す」か Ctrl+Z / Cmd+Z で戻せる（#188。トラックの
-   * 削除と同じ仕組み・#159）。
+   * 削除と同じ仕組み・#159 / #251）。
    */
-  async removeTake(id: string, index: number): Promise<boolean> {
+  removeTake(id: string, index: number): Promise<boolean> {
+    return this.dropTakeAt(id, index, null);
+  }
+
+  /**
+   * `removeTake` の中身。`again` はやり直しのとき、もとの履歴の 1 件——新しく
+   * 積まずに、控え（`trash`）だけ消し直したテイクで置き換える。
+   */
+  private async dropTakeAt(id: string, index: number, again: Edit | null): Promise<boolean> {
     const t = this.find(id);
     if (!t || t.takes.length <= 1) return false;
     if (!Number.isInteger(index) || index < 0 || index >= t.takes.length) return false;
-    /* selectTake と同じ（#192）。 */
-    this.endUndo();
     if (this.takeLocked(t)) return false;
     const wasActive = index === t.takeIndex;
     if (wasActive) {
       /* 切り替え先がストレッチ待ちなら、消す前に掛けておく。 */
       const next = t.takes[takeAfterDrop(index)];
       try {
-        if (!next || !(await this.stretchTake(t, next))) return false;
+        /* 待つものが無いときは await を挟まない（履歴からのやり直しが、呼び出しの中で
+           消し終わるように。`step` の `settling`）。 */
+        if (!next || (this.awaitsStretch(t, next) && !(await this.stretchTake(t, next)))) return false;
       } catch (err) {
         this.report(`${t.name} のテイクを消せませんでした（${err instanceof Error ? err.message : String(err)}）`);
         return false;
@@ -1289,7 +1607,25 @@ export class Engine {
     const take = dropTake<Take>(t, index, TAKE_KEYS);
     if (!take) return false;
     const label = `${t.name} のテイク ${index + 1}`;
-    this.trashTakes(t, [{ take, index }], wasActive, label, `${label} を削除しました。`);
+    const edit: Edit = again ?? {
+      label: `${label} の削除`,
+      says: true,
+      undo: () => this.restoreTakes(edit),
+      redo: () => {
+        if (!this.tracks.includes(t) || t.takes.length <= 1 || index >= t.takes.length) return false;
+        this.needTakeFree(t);
+        /* 消し直しは await を挟むことがある。済むまでは控えを空にしておき、その間に
+           （または消し直せずに）戻されても、居るテイクを二重に差し込まない。 */
+        if (edit.trash?.kind === "takes") edit.trash.items = [];
+        /* 切り替え先にストレッチを掛ける待ちが無ければ、この呼び出しの中で消し終わる。 */
+        const next = index === t.takeIndex ? t.takes[takeAfterDrop(index)] : null;
+        const work = this.dropTakeAt(t.id, index, edit);
+        if (next && this.awaitsStretch(t, next)) this.settle(work);
+        else void work;
+        return true;
+      },
+    };
+    this.trashTakes(edit, t, [{ take, index }], wasActive, label, `${label} を削除しました。`);
     if (wasActive) {
       t.takeRev++;
       this.rebuildIfPlaying();
@@ -1306,27 +1642,47 @@ export class Engine {
   removeOtherTakes(id: string): boolean {
     const t = this.find(id);
     if (!t || t.takes.length <= 1) return false;
-    /* takeLocked の文は録音から載せるときにも出るので report()。ここで終える（#192）。 */
-    this.endUndo();
     if (this.takeLocked(t)) return false;
-    const items = keepOnlyActive<Take>(t);
-    const label = `${t.name} の使っていないテイク ${items.length} つ`;
-    this.trashTakes(t, items, false, label, `${label} を削除しました。`);
-    /* 鳴っているテイクは同じなので、再生は組み直さない（途切れさせない）。 */
-    this.refreshTelemetry();
-    this.touched();
+    const edit: Edit = {
+      label: "",
+      says: true,
+      undo: () => this.restoreTakes(edit),
+      redo: () => {
+        if (!this.tracks.includes(t) || t.takes.length <= 1) return false;
+        this.needTakeFree(t);
+        this.dropOtherTakes(t, edit);
+        return true;
+      },
+    };
+    this.dropOtherTakes(t, edit);
     return true;
   }
 
-  /** 消したテイクを取っておき、削除の通知を出す（`remove()` と同じ形）。 */
+  private dropOtherTakes(t: Track, edit: Edit): void {
+    const items = keepOnlyActive<Take>(t);
+    const label = `${t.name} の使っていないテイク ${items.length} つ`;
+    edit.label = `${label} の削除`;
+    this.trashTakes(edit, t, items, false, label, `${label} を削除しました。`);
+    /* 鳴っているテイクは同じなので、再生は組み直さない（途切れさせない）。 */
+    this.refreshTelemetry();
+    this.touched();
+  }
+
+  /**
+   * 消したテイクを履歴の 1 件（`edit`）に控え、削除の通知を出す（`remove()` と
+   * 同じ形）。初めての削除なら履歴に積む。やり直しなら `edit` はもう履歴の中に
+   * あるので、控えだけ置き換える。
+   */
   private trashTakes(
+    edit: Edit,
     t: Track,
     items: { take: Take; index: number }[],
     wasActive: boolean,
     label: string,
     message: string,
   ): void {
-    this.trash = {
+    const again = edit.trash !== undefined;
+    edit.trash = {
       kind: "takes",
       track: t,
       items,
@@ -1335,6 +1691,10 @@ export class Engine {
       label,
       message,
     };
+    if (!again) {
+      this.grabbed = null;
+      this.history.push(edit);
+    }
     this.message = message;
   }
 
@@ -1346,10 +1706,12 @@ export class Engine {
    * 処理なので取り消しは終わらない・#192）。足されたテイクは消さず、戻したテイクの
    * 後ろに残す——だから丸ごとの写しで巻き戻さず、消したテイクだけを差し込む。
    */
-  private restoreTakes(s: Extract<Trash, { kind: "takes" }>): boolean {
+  private restoreTakes(edit: Edit): boolean {
+    const s = edit.trash;
+    if (s?.kind !== "takes" || !s.items.length) return false;
     const t = s.track;
     if (!this.tracks.includes(t) || !this.takesAllowed(t)) return false;
-    /* ストレッチの設定を変えるのはユーザーの操作で、その時点で取り消しは終わって
+    /* ストレッチの設定を変えるのはユーザーの操作で、その時点で履歴は空になって
        いる。ここへ違う設定のまま来ることは無いはずだが、もし違えば、古い設定が
        掛かったテイクをそのまま戻さない（等倍に戻し、次に使うときに掛け直す）。 */
     const same = s.stretch?.tempo === t.stretch?.tempo && s.stretch?.semitones === t.stretch?.semitones;
@@ -1391,15 +1753,19 @@ export class Engine {
    * 同じ連番から付けるので、トラック名だけを見ると番号が食い違う。
    */
   private nextNumbered(prefix: string): number {
-    /* 消した直後で「元に戻す」が効くトラック（#159）とテイク（#188）も数える。
-       戻したときに同じ名前が並ばないように。 */
-    const all = this.trash?.kind === "track" ? [...this.tracks, this.trash.track] : this.tracks;
+    /* 消して履歴に残っている（「元に戻す」が効く）トラック（#159）とテイク（#188）も
+       数える。戻したときに同じ名前が並ばないように。戻し済み（やり直し側）のものは
+       今のトラックと重なるが、同じ名前を 2 回数えても番号は変わらない。 */
+    const all = [...this.tracks];
     const names: string[] = [];
+    for (const { trash } of this.history.entries()) {
+      if (trash?.kind === "track") all.push(trash.track);
+      else if (trash) for (const { take } of trash.items) names.push(take.srcName);
+    }
     for (const t of all) {
       names.push(t.name);
       for (const k of eachTake<Take>(t)) names.push(k.srcName);
     }
-    if (this.trash?.kind === "takes") for (const { take } of this.trash.items) names.push(take.srcName);
     return nextNumber(names, prefix);
   }
 
@@ -1526,8 +1892,10 @@ export class Engine {
     this.loop = null;
     this.loopWanted = null;
     while (this.tracks.length) this.detach(this.tracks[0]);
-    /* 前のプロジェクトのトラックを新しいプロジェクトへ戻せてしまわないように（#159）。 */
-    this.trash = null;
+    /* 前のプロジェクトのトラックを新しいプロジェクトへ戻せてしまわないように（#159）。
+       履歴は丸ごと前のプロジェクトのものなので空にする（#251）。 */
+    this.history.clear();
+    this.grabbed = null;
     this.nextHue = 0;
     for (const b of BUS_IDS) {
       this.busVol[b] = 1;
@@ -1662,8 +2030,10 @@ export class Engine {
     this.loop = null;
     this.loopWanted = null;
     while (this.tracks.length) this.detach(this.tracks[0]);
-    /* 読み込んだプロジェクトへ、前のプロジェクトのトラックを戻せないように（#159）。 */
-    this.trash = null;
+    /* 読み込んだプロジェクトへ、前のプロジェクトのトラックを戻せないように（#159）。
+       履歴は丸ごと前のプロジェクトのものなので空にする（#251）。 */
+    this.history.clear();
+    this.grabbed = null;
     for (const { m, blob, buf, ms, drums, roll, resizedFrom, stretch, stretched, parked } of prepared) {
       this.decodeTotal += ms + parked.reduce((n, k) => n + (k?.decodeMs ?? 0), 0);
       const t = this.push(m.name, m.srcName, blob, buf, ms);
@@ -2165,6 +2535,8 @@ export class Engine {
     const generation = this.projectGeneration;
     this.openingMic = true;
     this.micCancelled = false;
+    /* 録音はトラックかテイクを足す。まだ履歴に積めない（#251 の段 2）。 */
+    this.endUndo();
     this.say("マイクを準備しています …");
     let res;
     /* 停止イベントは遅れて届く。取り消して捨てたセッションのものが、その後に
@@ -2545,6 +2917,8 @@ export class Engine {
     if (this.midiIn || this.openingMidi) return;
     const generation = this.projectGeneration;
     this.openingMidi = true;
+    /* マイク録音と同じ（#251 の段 2）。 */
+    this.endUndo();
     this.say("MIDI 入力を準備しています …");
     const res = await openMidiIn((e) => {
       /* 無反応のまま録れていない、が一番困るので受けた音数を都度出す。 */
@@ -2631,6 +3005,8 @@ export class Engine {
   setBus(id: string, bus: BusId | null): void {
     const t = this.find(id);
     if (!t || t.bus === bus) return;
+    const before = t.bus;
+    this.record(`バスの割り当て（${t.name}）`, () => this.setBus(id, before), () => this.setBus(id, bus));
     t.bus = bus;
     this.routeTrack(t);
     this.invalidateRender();
@@ -2645,12 +3021,13 @@ export class Engine {
   /**
    * バスの改名（#209）。名前は `normalizeBusName` で整え、空なら既定名に戻す。
    * 音には効かないので `touched()` ではなく（レンダー結果は古くならない）、
-   * 保存の購読者にだけ知らせる。取り消しは持たない。
+   * 保存の購読者にだけ知らせる。
    */
   setBusName(bus: BusId, name: string): void {
     const before = this.busNames[bus];
     const after = normalizeBusName(name, bus);
     if (after === before) return;
+    this.record("バス名", () => this.setBusName(bus, before), () => this.setBusName(bus, after));
     this.busNames[bus] = after;
     this.notifyProjectChanged();
     /* 画面の更新は say() の中の emit() に任せている（notifyProjectChanged は emit しない）。
@@ -2661,8 +3038,8 @@ export class Engine {
   /**
    * トラックの改名（#253）。名前は `normalizeTrackName` で整え、見える文字が無ければ
    * 元の名前のままにする。バスの改名と同じく音には効かないので `touched()` ではなく
-   * （レンダー結果は古くならない）、保存の購読者にだけ知らせる。取り消しは持たない。
-   * 変えるのは表示名だけで、元ファイル名（`srcName`）は触らない——`.prism` の中の
+   * （レンダー結果は古くならない）、保存の購読者にだけ知らせる。履歴に積む（#251。
+   * バスの改名と同じ）。変えるのは表示名だけで、元ファイル名（`srcName`）は触らない——`.prism` の中の
    * 音声ファイル名、録り直せるかの判定、連番の数え方（`nextNumbered` はテイクの
    * `srcName` も見る）は改名で動かない。
    */
@@ -2673,6 +3050,21 @@ export class Engine {
     const before = t.name;
     const after = normalizeTrackName(name, before);
     if (after === before) return;
+    /* 戻す / やり直すときは整え直さずにそのまま書く。元の名前が上限より長い（長い
+       ファイル名のまま）こともあり、`normalizeTrackName` を通すと戻した名前が切れる。 */
+    const put = (to: string): boolean => {
+      if (!this.tracks.includes(t)) return false;
+      t.name = to;
+      /* 画面とログは `step()` が描き直す。 */
+      this.notifyProjectChanged();
+      return true;
+    };
+    this.grabbed = null;
+    this.history.push({
+      label: `トラック名（${before}）`,
+      undo: () => put(before),
+      redo: () => put(after),
+    });
     t.name = after;
     this.notifyProjectChanged();
     /* 画面の更新は say() の中の emit() に任せている（setBusName と同じ）。 */
@@ -2682,6 +3074,16 @@ export class Engine {
   }
 
   setBusVol(bus: BusId, v: number): void {
+    const before = this.busVol[bus];
+    if (v !== before) {
+      this.record(
+        `バス音量（${this.busNames[bus]}）`,
+        () => this.setBusVol(bus, before),
+        () => this.setBusVol(bus, v),
+        `busvol:${bus}`,
+        () => this.busVol[bus] === before,
+      );
+    }
     this.busVol[bus] = v;
     if (this.busGain) this.busGain[bus].gain.value = v;
     this.touched();
@@ -2702,6 +3104,16 @@ export class Engine {
   setVol(id: string, v: number): void {
     const t = this.find(id);
     if (!t) return;
+    const before = t.vol;
+    if (v !== before) {
+      this.record(
+        `音量（${t.name}）`,
+        () => this.setVol(id, before),
+        () => this.setVol(id, v),
+        `vol:${id}`,
+        () => t.vol === before,
+      );
+    }
     this.writeMixValues([{ track: t, vol: v }]);
   }
 
@@ -2718,6 +3130,16 @@ export class Engine {
   setPan(id: string, v: number): void {
     const t = this.find(id);
     if (!t) return;
+    const before = t.panv;
+    if (v !== before) {
+      this.record(
+        `パン（${t.name}）`,
+        () => this.setPan(id, before),
+        () => this.setPan(id, v),
+        `pan:${id}`,
+        () => t.panv === before,
+      );
+    }
     t.panv = v;
     t.pan.pan.value = v;
     this.touched();
@@ -2726,6 +3148,8 @@ export class Engine {
   toggleSolo(id: string): void {
     const t = this.find(id);
     if (!t) return;
+    /* 押すたびに反転するだけなので、戻すのもやり直すのも「もう一度押す」。 */
+    this.record(`ソロ（${t.name}）`, () => this.toggleSolo(id), () => this.toggleSolo(id));
     t.solo = !t.solo;
     this.balance();
     this.touched();
@@ -2734,12 +3158,23 @@ export class Engine {
   toggleMute(id: string): void {
     const t = this.find(id);
     if (!t) return;
+    this.record(`ミュート（${t.name}）`, () => this.toggleMute(id), () => this.toggleMute(id));
     t.mute = !t.mute;
     this.balance();
     this.touched();
   }
 
   setMaster(v: number): void {
+    const before = this.masterVol;
+    if (v !== before) {
+      this.record(
+        "マスター音量",
+        () => this.setMaster(before),
+        () => this.setMaster(v),
+        "master",
+        () => this.masterVol === before,
+      );
+    }
     this.masterVol = v;
     if (this.master) this.master.gain.value = v;
     this.touched();
@@ -2776,8 +3211,8 @@ export class Engine {
    * 聴こえている伴奏は元の位置のままになり、録り始めの位置（秒で控えてある）に置く
    * テイクが、聴いていた音からずれる。止めてからデコードが済むまでの間も同じ。
    *
-   * 取り消し（Ctrl+Z）の対象ではない（取り消せるのは直前の削除だけ・#159）。元の
-   * テンポを入れ直せば、位置は元の値へちょうど戻る（`beatMemo`）。
+   * 履歴に積む（#251）。戻すときは元のテンポを入れ直すだけで、位置は元の値へちょうど
+   * 戻る（`beatMemo`）。
    */
   setBpm(v: number): void {
     if (!Number.isFinite(v)) return;
@@ -2785,10 +3220,20 @@ export class Engine {
     if (next === this.bpm) return;
     if (this.tempoLocked()) {
       /* 欄と TAP は録音中は押せなくしてある（`Snapshot.tempoLocked`）。ここは念のための
-         最後の砦。何も変えていないので、直前の削除の取り消しは終えない（`takeLocked` と同じ）。 */
+         最後の砦。何も変えていないので、履歴にも積まない（`takeLocked` と同じ）。 */
       this.report("録音中はテンポを変えられません。録音を止めてから変えてください。");
       return;
     }
+    const before = this.bpm;
+    /* ↑↓ の押しっぱなしは 1 件にまとまる（キーを離すと切れる）。戻すのも同じ setBpm で、
+       位置とループ区間は `beatMemo` / `loopWanted` で元の値へちょうど戻る。 */
+    this.record(
+      "テンポ",
+      () => this.setBpm(before),
+      () => this.setBpm(next),
+      "bpm",
+      () => this.bpm === before,
+    );
     /* 再生位置は、クリップを動かす前の全長で読む。 */
     const at = this.now();
     const mover = beatMover(this.beatMemo, this.bpm, next);
@@ -2804,12 +3249,18 @@ export class Engine {
     const from = held && held.bpm === this.bpm && sameLoop(this.loop, held.got) ? held.want : this.loop;
     const want = from ? { start: shift(from.start), end: shift(from.end) } : null;
     this.loop = want;
-    /* 消してあるものも一緒に動かす。戻したときに、消したときの拍の位置へ戻る（#159）。
-       音には効かないので `moved` には数えない。 */
-    if (this.trash?.kind === "track") {
-      for (const k of eachTake<Take>(this.trash.track)) k.offset = mover.move(k.offset);
-    } else if (this.trash) {
-      for (const { take } of this.trash.items) take.offset = mover.move(take.offset);
+    /* 消して履歴に取ってあるものも一緒に動かす。戻したときに、消したときの拍の位置へ
+       戻る（#159）。音には効かないので `moved` には数えない。やり直し側の 1 件が持つ
+       トラック / テイクは今のトラックの中に戻っていることがあるので、二重に動かさない。 */
+    const seen = new Set<Take>(this.tracks.flatMap((t) => eachTake<Take>(t)));
+    const park = (k: Take) => {
+      if (seen.has(k)) return;
+      seen.add(k);
+      k.offset = mover.move(k.offset);
+    };
+    for (const { trash } of this.history.entries()) {
+      if (trash?.kind === "track") eachTake<Take>(trash.track).forEach(park);
+      else if (trash) for (const { take } of trash.items) park(take);
     }
     const seek = mover.move(at);
     this.beatMemo = mover.memo;
@@ -2882,8 +3333,7 @@ export class Engine {
   /**
    * ON なら再生中も録音中もクリックを鳴らす（カウントインは無い）。音には混ぜない
    * ——出力へ直に繋ぐので、書き出しにもメーターにも乗らない（`audio/metronome.ts`）。
-   * ミックスも保存対象も変わらないので `emit()` だけ。ログにも書かない（ループと同じ。
-   * `say()` は直前の削除の取り消しを終えてしまう）。
+   * ミックスも保存対象も変わらないので `emit()` だけ。ログにも書かない（ループと同じ）。
    */
   toggleMetronome(): void {
     this.metroOn = !this.metroOn;
@@ -2930,6 +3380,8 @@ export class Engine {
    * 今あるレンダー結果は古くなる）、無ければ `emit()` ＋保存の通知。
    *
    * **録音中は変えない**（`tempoLocked`。テンポと同じ扱いにそろえる）。
+   *
+   * 履歴に積む（#251。テンポと同じ扱い）。
    */
   setTimeSig(v: TimeSig): void {
     if (!isTimeSig(v)) return;
@@ -2942,6 +3394,10 @@ export class Engine {
       this.report("録音中は拍子を変えられません。録音を止めてから変えてください。");
       return;
     }
+    /* 履歴に積む（#251）。テンポと同じく、戻すのは元の拍子を入れ直すだけ。格子は
+       `span`（中身の長さ）を保って組み直すので、元の拍子に戻せば元の小節数に戻る。 */
+    const before = this.timeSig;
+    this.record("拍子", () => this.setTimeSig(before), () => this.setTimeSig(next));
     /* 前の変更（テンポか拍子）で切り詰められたループ区間は、切り詰める前の値に戻してから
        数え直す（`loopWanted`）。3/4 で伸びた小節に引いた区間は、4/4 に戻すと全長の外に
        出て消えるが、3/4 に戻せばまた出る。区間の秒は拍子では動かない。 */
@@ -3026,6 +3482,48 @@ export class Engine {
 
   /* ── クリップの移動 ────────────────────────────────────────────────── */
 
+  /** ドラッグの最初の 1 回の前に、掴む前の形を控える（#251。`grabbed` のコメント）。 */
+  private grab(t: Track): void {
+    if (this.grabbed?.track !== t) this.grabbed = { track: t, shape: clipShape(t) };
+  }
+
+  /**
+   * ドラッグを離したとき（`commitOffset` / `commitTrim` / `commitFade`）に、掴む前の
+   * 形 → 離した形を履歴に 1 件積む（#251）。途中の値は積まない。移動もトリムも
+   * フェードも同じ 5 つの値の組なので、戻し方は 1 通りで済む（左端のトリムは
+   * 開始位置も一緒に動く）。
+   */
+  private recordClip(t: Track, label: string): void {
+    const before = this.grabbed?.track === t ? this.grabbed.shape : null;
+    this.grabbed = null;
+    if (!before) return;
+    const after = clipShape(t);
+    if ((Object.keys(after) as (keyof ClipShape)[]).every((k) => after[k] === before[k])) return;
+    /* 値はテイクごとのもの。録音の着地で使うテイクが替わっていたら、別のテイクへは書かない
+       （その 1 件は捨てる）。履歴からのテイクの切り替えが載る途中なら `step` が先に止める。 */
+    const take = t.takeIndex;
+    const put = (s: ClipShape): boolean => {
+      if (!this.tracks.includes(t) || t.takeIndex !== take) return false;
+      /* 控えた後に音が作り直されて全長が変わっていたら、今の全長との比で伸縮して
+         から書く（`ClipShape.len`）。作り直しが「予約されただけでまだ載っていない」
+         ときもこれで合う: 今の（古い）全長に合わせて書いた値を、後から載る作り直しが
+         `fitBuffer` で同じ比だけ伸縮し直す。開始位置はタイムライン上の秒なので動かさない。 */
+      const len = t.buf.duration;
+      const fit = (v: number) => rescaleSeconds(v, s.len, len);
+      t.offset = Math.max(0, s.offset);
+      t.trimStart = clamp(fit(s.trimStart), 0, Math.max(0, len - MIN_CLIP));
+      t.trimEnd = clamp(fit(s.trimEnd), Math.min(len, t.trimStart + MIN_CLIP), len);
+      const eff = t.trimEnd - t.trimStart;
+      t.fadeIn = clamp(fit(s.fadeIn), 0, eff);
+      t.fadeOut = clamp(fit(s.fadeOut), 0, Math.max(0, eff - t.fadeIn));
+      t.peaks = null;
+      this.rebuildIfPlaying();
+      this.touched();
+      return true;
+    };
+    this.history.push({ label, undo: () => put(before), redo: () => put(after) });
+  }
+
   /**
    * ドラッグ中に呼ぶ。スナップ後の値を返すので、呼び出し側はそれで DOM を
    * 直に動かす（trimTo と同じ形。再描画はしない）。`snap: false`
@@ -3034,6 +3532,7 @@ export class Engine {
   nudgeOffset(id: string, offset: number, snap = true): { offset: number; snapped: boolean } | null {
     const t = this.find(id);
     if (!t) return null;
+    this.grab(t);
     const raw = Math.max(0, offset);
     if (!snap) {
       t.offset = raw;
@@ -3088,6 +3587,7 @@ export class Engine {
   commitOffset(id: string): void {
     const t = this.find(id);
     if (!t) return;
+    this.recordClip(t, `クリップの移動（${t.name}）`);
     this.say(`${t.name} の開始位置: ${t.offset.toFixed(2)}s`);
     this.rebuildIfPlaying();
     this.touched();
@@ -3108,6 +3608,7 @@ export class Engine {
   ): { offset: number; trimStart: number; duration: number; snapped: boolean } | null {
     const t = this.find(id);
     if (!t) return null;
+    this.grab(t);
     const span = { offset: t.offset, trimStart: t.trimStart, trimEnd: t.trimEnd };
 
     /* `sec` はバッファ内の時刻、スナップ点はタイムライン上の時刻なので変換する。
@@ -3150,6 +3651,7 @@ export class Engine {
   commitTrim(id: string): void {
     const t = this.find(id);
     if (!t) return;
+    this.recordClip(t, `トリム（${t.name}）`);
     this.say(
       `${t.name} をトリム: 実効 ${(t.trimEnd - t.trimStart).toFixed(2)}s（頭 ${t.trimStart.toFixed(2)}s）`,
     );
@@ -3207,6 +3709,7 @@ export class Engine {
   setRoom(id: string, amount: number): void {
     const t = this.find(id);
     if (!t) return;
+    this.recordFx({ kind: "track", id }, "リバーブ", () => this.setRoom(id, amount), "room");
     this.writeMixValues([{ track: t, room: clamp(amount, 0, 1) }]);
   }
 
@@ -3255,6 +3758,7 @@ export class Engine {
     const host = this.fxHost(target);
     const item = host?.chain.find((x) => x.id === fxId);
     if (!host || !item || !Object.hasOwn(item.params, key)) return;
+    this.recordFx(target, fxLabel(item), () => this.setFxParam(target, fxId, key, v), `${fxId}:${key}`);
     (item.params as Record<string, number>)[key] = v;
     host.units.get(fxId)?.set(item);
     this.touched();
@@ -3265,9 +3769,44 @@ export class Engine {
     const host = this.fxHost(target);
     const item = host?.chain.find((x) => x.id === fxId);
     if (!host || !item) return;
+    this.recordFx(target, `${fxLabel(item)}の ON / OFF`, () => this.toggleFx(target, fxId));
     item.on = !item.on;
     host.rewire();
     this.touched();
+  }
+
+  /**
+   * FX の変更を履歴に 1 件積む（#251）。FX のセッターの入口（値を書く前）で呼ぶ。
+   * 控えるのは**変更前の fx まるごと**（Room と配列）で、戻すときは `applyFx` で
+   * 書き戻す——配列の本数・順番・種類が変わる操作（追加・削除・並べ替え）でも、
+   * `insertFxChain` が id ごとにノードを作り直して張り直す。やり直しは同じセッターを
+   * もう一度呼ぶ（`again`）。どのつまみかをここは知らない。
+   * `slider` はスライダーのとき、つまみを見分ける名前（FX の id とパラメータ名。
+   * 同じ種類が 2 つ並んでも別の 1 件になる）。離すまでを 1 件にまとめる。
+   */
+  private recordFx(target: FxTarget, label: string, again: () => void, slider?: string): void {
+    const t = this.find(target.id);
+    if (!t) return;
+    const before = structuredClone(t.fx);
+    const id = t.id;
+    const undo = () => {
+      const now = this.find(id);
+      if (!now) return;
+      this.applyFx(now, before);
+      /* applyFx はデータと配線まで。リバーブの送りと保存の通知はここで。 */
+      this.balance();
+      this.syncRoom(now);
+      this.touched();
+    };
+    /* スライダーを引いて元の値で離したら残さない。形を知らずに済むよう、丸ごと比べる。 */
+    const was = JSON.stringify(before);
+    this.record(
+      `${label}（${t.name}）`,
+      undo,
+      again,
+      slider === undefined ? undefined : `fx:${id}:${slider}`,
+      () => JSON.stringify(t.fx) === was,
+    );
   }
 
   /**
@@ -3286,6 +3825,7 @@ export class Engine {
   fadeTo(id: string, edge: "in" | "out", sec: number): { fadeIn: number; fadeOut: number } | null {
     const t = this.find(id);
     if (!t) return null;
+    this.grab(t);
     const eff = t.trimEnd - t.trimStart;
     if (edge === "in") t.fadeIn = clamp(sec, 0, Math.max(0, eff - t.fadeOut));
     else t.fadeOut = clamp(sec, 0, Math.max(0, eff - t.fadeIn));
@@ -3296,6 +3836,7 @@ export class Engine {
   commitFade(id: string): void {
     const t = this.find(id);
     if (!t) return;
+    this.recordClip(t, `フェード（${t.name}）`);
     this.say(
       `${t.name} のフェード: イン ${t.fadeIn.toFixed(2)}s / アウト ${t.fadeOut.toFixed(2)}s`,
     );
@@ -3454,7 +3995,14 @@ export class Engine {
       this.rebuildIfPlaying();
       this.touched();
     };
-    return this.mixPlans.prepare(revision, { start, end }, candidate, () => commit(after), () => commit(before));
+    return this.mixPlans.prepare(
+      revision,
+      { start, end },
+      candidate,
+      () => commit(after),
+      () => commit(before),
+      "まとめて移調の採用",
+    );
   }
 
   /** 「テンポ 0.75x / ピッチ +2半音」のような表示。ログとテレメトリで共有する。 */
@@ -3690,7 +4238,9 @@ export class Engine {
   setLoop(a: number, b: number): LoopRange | null {
     this.cancelComparison();
     this.loopWanted = null;
+    const before = { loop: this.loop, looping: this.looping };
     this.loop = makeLoop(a, b, this.total());
+    if (this.loop || before.loop) this.recordLoop(before, { loop: this.loop, looping: this.loop ? true : this.looping });
     if (this.loop) {
       this.looping = true;
       this.say(`ループ範囲: ${this.loop.start.toFixed(2)}s – ${this.loop.end.toFixed(2)}s`);
@@ -3701,11 +4251,33 @@ export class Engine {
     return this.loop;
   }
 
+  /**
+   * ループ範囲の変更を履歴に 1 件積む（#251）。区間を引くとループも点くので、
+   * 点いていたかどうかも一緒に戻す。
+   */
+  private recordLoop(
+    before: { loop: LoopRange | null; looping: boolean },
+    after: { loop: LoopRange | null; looping: boolean },
+  ): void {
+    const put = (s: { loop: LoopRange | null; looping: boolean }) => {
+      this.cancelComparison();
+      /* その後の編集で曲が短くなっていれば、今の全長に収める（#88）。 */
+      this.loop = clampLoop(s.loop, this.total());
+      /* 引き直したのと同じ扱い（`setLoop`）。前のテンポ変更で切り詰めた控えは捨てる。 */
+      this.loopWanted = null;
+      this.looping = s.looping;
+      this.emit();
+      this.notifyProjectChanged();
+    };
+    this.record("ループ範囲", () => put(before), () => put(after));
+  }
+
   clearLoop(): void {
     this.cancelComparison();
     /* テンポの変更で消えた区間（`loopWanted`）も、解除したら戻さない。 */
     this.loopWanted = null;
     if (!this.loop) return;
+    this.recordLoop({ loop: this.loop, looping: this.looping }, { loop: null, looping: this.looping });
     this.loop = null;
     this.say("ループ範囲を解除しました（全体を繰り返します）。");
     this.notifyProjectChanged();

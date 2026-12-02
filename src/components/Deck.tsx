@@ -277,6 +277,28 @@ export function Deck({
         </DeckMenu>
         {/* .prism の書き出し中も、閉じたボタンで分かるようにする（#160）。 */}
         <DeckMenu label={snap.projectBusy ? "書き出し中" : "プロジェクト"} testId="menu-project">
+          {/* 編集の履歴（#251）。次に戻る / やり直すものの名前を出す。 */}
+          <button
+            role="menuitem"
+            tabIndex={-1}
+            data-testid="undo"
+            disabled={snap.undoLabel === null}
+            title="Ctrl+Z / ⌘Z"
+            onClick={() => engine.undo()}
+          >
+            {snap.undoLabel === null ? "元に戻す" : `元に戻す: ${snap.undoLabel}`}
+          </button>
+          <button
+            role="menuitem"
+            tabIndex={-1}
+            data-testid="redo"
+            disabled={snap.redoLabel === null}
+            title="Shift+Ctrl+Z / Shift+⌘Z / Ctrl+Y"
+            onClick={() => engine.redo()}
+          >
+            {snap.redoLabel === null ? "やり直す" : `やり直す: ${snap.redoLabel}`}
+          </button>
+          <div className="ctx-sep" role="separator" />
           <button
             role="menuitem"
             tabIndex={-1}

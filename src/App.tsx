@@ -295,12 +295,15 @@ export default function App() {
         engine.duplicateSelected();
         return;
       }
-      /* Ctrl+Z / Cmd+Z で直前に消したトラック（#159）かテイク（#188）を戻す。戻すのは削除1件だけで、
-         汎用のアンドゥではない。ログに削除の通知と「元に戻す」が出ている間だけ効く。
-         Shift 付き（やり直し）は扱わない。文字入力欄の Ctrl+Z は ownsKeys で上に
+      /* Ctrl+Z / Cmd+Z で直前の編集を元に戻し、Shift 付き（と Ctrl+Y）でやり直す（#251）。
+         履歴に何も無ければブラウザに任せる。文字入力欄の Ctrl+Z は ownsKeys で上に
          素通しになり、ブラウザ標準の取り消しのまま。 */
-      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && isLetter(e, "z")) {
-        if (engine.restoreRemoved()) e.preventDefault();
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && isLetter(e, "z")) {
+        if (e.shiftKey ? engine.redo() : engine.undo()) e.preventDefault();
+        return;
+      }
+      if (e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && isLetter(e, "y")) {
+        if (engine.redo()) e.preventDefault();
         return;
       }
       /* Alt+↑ / Alt+↓ で選択中トラックを 1 つ上 / 下へ（#254）。端ではそれ以上動かない。
@@ -351,6 +354,47 @@ export default function App() {
     return () => {
       removeEventListener("keydown", onKey);
       removeEventListener("keyup", onKeyUp);
+    };
+  }, []);
+
+  /* 操作の切れ目を Engine に知らせる（#251）。スライダーは動かしている間ずっと値を
+     書くので、押した・離したの間を履歴の 1 件にまとめる。部品より先に受け取るよう
+     capture で聞く——離したときに確定する部品（テンポのドラッグなど）の 1 件が、
+     その前の操作にまとまらないように。押しっぱなしのリピートは切れ目にしない
+     （↑↓ を押し続けた分は 1 件）。 */
+  useEffect(() => {
+    const cut = () => engine.endGesture();
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!e.repeat) cut();
+    };
+    /* 押している間は Undo / Redo を受けない（`Engine.pointerHeld`）。 */
+    const onPointerDown = () => {
+      cut();
+      engine.pointerHeld(true);
+    };
+    const onPointerUp = () => {
+      /* 離してから切る（押している間の切れ目は Engine が受けない）。 */
+      engine.pointerHeld(false);
+      cut();
+    };
+    /* pointercancel では切らない: タッチでスライダーを引くと、ブラウザが自分の操作として
+       引き取った時点で飛ぶことがあり、そこで切ると 1 回のドラッグが 2 件に割れる。
+       押している扱いだけ解く。ウィンドウが裏へ回ったときも、離したのを見逃して
+       Undo が効かないままにならないよう解く。 */
+    const onLost = () => engine.pointerHeld(false);
+    addEventListener("pointerdown", onPointerDown, true);
+    addEventListener("pointerup", onPointerUp, true);
+    addEventListener("pointercancel", onLost, true);
+    addEventListener("blur", onLost);
+    addEventListener("keydown", onKeyDown, true);
+    addEventListener("keyup", cut, true);
+    return () => {
+      removeEventListener("pointerdown", onPointerDown, true);
+      removeEventListener("pointerup", onPointerUp, true);
+      removeEventListener("pointercancel", onLost, true);
+      removeEventListener("blur", onLost);
+      removeEventListener("keydown", onKeyDown, true);
+      removeEventListener("keyup", cut, true);
     };
   }, []);
 
