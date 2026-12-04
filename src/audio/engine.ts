@@ -480,7 +480,7 @@ export class Engine {
       /* 待ちの文は、待ち終えたら前の文に戻す（`renderMix` と同じ）。 */
       const shown = this.message;
       try {
-        if ((await this.patternsSettled()) !== null) this.report(shown);
+        if ((await this.audioEditsSettled()) !== null) this.report(shown);
       } catch (err) {
         mixError("render_failed", err instanceof Error ? err.message : String(err));
       }
@@ -520,11 +520,14 @@ export class Engine {
   /** ストレッチを計算中のトラック（#25）。連打で古い結果を後から被せないための世代も持つ。 */
   private stretching = new Set<string>();
   private stretchGen = new Map<string, number>();
+  /** 掛け直しだけを待つ。ストレッチを使った試聴・未選択テイクの準備は含めない。 */
+  private trackStretches = new WeakMap<Track, Promise<void>>();
+  private trackStretchErrors = new WeakMap<Track, string>();
   /** 同じトラックのパターン編集とTSを入力順に適用する。 */
   private patternEdits = new WeakMap<Track, Promise<void>>();
   /**
    * 最後のパターン編集（作り直しを含む）が、やり直しても失敗したトラック。次に成功すれば外す。
-   * 書き出しの前（`patternsSettled`）に、古いテンポ・拍子の音のまま残っていないかを見る（#270）。
+   * 書き出しの前（`audioEditsSettled`）に、古いテンポ・拍子の音のまま残っていないかを見る（#270）。
    * 失敗したうえで今のテンポ・拍子に合っていないものが「作り直せていない」トラック
    * （`patternStale`・#271）。
    */
@@ -1475,6 +1478,8 @@ export class Engine {
     if (this.stretchId === id) this.stretchId = null;
     this.stretching.delete(id);
     this.stretchGen.delete(id);
+    this.trackStretches.delete(t);
+    this.trackStretchErrors.delete(t);
     this.stopSrc(t);
     this.clearRoom(t);
     try {
@@ -4563,19 +4568,34 @@ export class Engine {
     /* stretchTrack の文はパターン編集の後ろで待ってから出ることもあり、完了の文は
        必ず await の後なので全部 report()。操作した時点でここで終える（#192）。 */
     this.endUndo();
+    this.trackStretchErrors.delete(t);
     if (t.roll || t.drums) {
       this.pendingRollChanges.delete(t);
       this.pendingDrumChanges.delete(t);
       return this.queuePatternEdit(t, () => this.stretchTrack(t, params));
     }
-    return this.stretchTrack(t, params);
+    const edit = this.stretchTrack(t, params);
+    this.trackStretches.set(t, edit);
+    try {
+      await edit;
+    } finally {
+      if (this.trackStretches.get(t) === edit) this.trackStretches.delete(t);
+    }
   }
 
   private async stretchTrack(t: Track, params: StretchParams): Promise<void> {
     const id = t.id;
     const next = normalizeStretch(params);
     const cur = t.stretch ?? { tempo: 1, semitones: 0 };
-    if (next.tempo === cur.tempo && next.semitones === cur.semitones) return;
+    this.trackStretchErrors.delete(t);
+    if (next.tempo === cur.tempo && next.semitones === cur.semitones) {
+      if (this.trackStretches.has(t)) {
+        this.stretchGen.set(id, (this.stretchGen.get(id) ?? 0) + 1);
+        this.stretching.delete(id);
+        this.emit();
+      }
+      return;
+    }
 
     /* 連打されると古い結果が後から返ることがあるので、最後の1回だけ採る。 */
     const gen = (this.stretchGen.get(id) ?? 0) + 1;
@@ -4612,9 +4632,10 @@ export class Engine {
       this.rebuildIfPlaying();
       this.touched();
     } catch (err) {
-      this.report(
-        `${t.name} のストレッチに失敗しました（${err instanceof Error ? err.message : String(err)}）`,
-      );
+      if (gen !== this.stretchGen.get(id) || !this.tracks.includes(t)) return;
+      const error = err instanceof Error ? err.message : String(err);
+      this.trackStretchErrors.set(t, error);
+      this.report(`${t.name} のストレッチに失敗しました（${error}）`);
     } finally {
       /* 後から来た古い世代の後始末で、進行中の表示を消さない。 */
       if (gen === this.stretchGen.get(id)) {
@@ -5082,9 +5103,9 @@ export class Engine {
   /**
    * ミックスをオフラインで描く、書き出し（WAV / MP3 / webm）とラウドネス計測の唯一の入口。
    * 「レンダーを試聴」もここで残した結果を鳴らす。Mix API の試聴は `MixPlans.prepare` が
-   * 同じ待ち（`patternsSettled`）を通す。
+   * 同じ待ち（`audioEditsSettled`）を通す。
    *
-   * 描く前に、ドラム / 打ち込みの作り直しが全部載るのを待つ（`patternsSettled`・#270）。
+   * 描く前に、ドラム / 打ち込みとストレッチの作り直しが全部載るのを待つ（`audioEditsSettled`）。
    * 全長・選択範囲・編集の番号は待った後に読む: 待っている間にテンポを変え直されても、
    * 実際に描く時点の状態で書き出す。返す `ms` は描画だけの時間で、待ちは含めない
    * （テレメトリの倍速が待ちで崩れないように。待った時間は別に添える）。
@@ -5094,7 +5115,7 @@ export class Engine {
   private async renderMix(scope: "mix" | "selection" = "mix"): Promise<{ rendered: AudioBuffer; ms: number; dur: number }> {
     /* 待ちの文で書き出しの進捗の文を上書きするので、待った後に戻す。 */
     const shown = this.message;
-    const waited = await this.patternsSettled();
+    const waited = await this.audioEditsSettled();
     if (waited !== null) this.report(shown);
     const range = scope === "selection" ? this.loop : null;
     if (scope === "selection" && !range) throw new Error("選択範囲がなくなりました。");
@@ -5122,29 +5143,31 @@ export class Engine {
 
   /**
    * ドラム / 打ち込みの作り直し（テンポの #214・テンポトラックや位置の #216・拍子の #219・
-   * 格子の編集）が全部載るまで待つ（#270）。オフラインでミックスを描く入口
+   * 格子の編集）とストレッチの掛け直しが全部載るまで待つ。オフラインでミックスを描く入口
    * （`renderMix` と Mix API の試聴）は、描く前に必ずここを通す。
    *
    * 待たずに描くと、クリップの位置と全長は新しいテンポのもの（`lengthOf` が先読みする）
    * なのに中身は古いテンポのパターン、という音が黙って書き出される。
    *
    * 待っている間に積まれた作り直し（テンポを変え直した等）も、片付くまで待ち続ける。
-   * どの番も有限の時間で終わる（失敗も `queuePatternEdit` で受け止めて解決する）ので、
+   * 各処理の完了・失敗を待つので、
    * 編集が止まれば抜ける。書き出しには取り消しのボタンが無いので、ここも取り消せない。
    *
    * 待ったら待った時間（ms）を、何も待たなければ null を返す（待つものが無ければその場で
    * 解決するので、待ちが無い書き出しの時間は今までと変わらない）。作り直しに失敗して
-   * 古いテンポ・拍子の音のままのトラックがあれば、古い音を書き出さないよう例外で止める。
+   * 古いテンポ・拍子の音やストレッチ前の音をそのまま書き出さないよう例外で止める。
    */
-  private async patternsSettled(): Promise<number | null> {
+  private async audioEditsSettled(): Promise<number | null> {
     const t0 = performance.now();
     let waited = false;
     for (;;) {
-      const pending = this.tracks.flatMap((t) => this.patternEdits.get(t) ?? []);
+      const patterns = this.tracks.flatMap((t) => this.patternEdits.get(t) ?? []);
+      const stretches = this.tracks.flatMap((t) => this.trackStretches.get(t) ?? []);
+      const pending = [...patterns, ...stretches];
       if (!pending.length) break;
       /* 文は待つと決めた時点で 1 回だけ。入口によって await の後に来る（webm は再開を待って
          から、Mix API は外から呼ばれる）ので report()。 */
-      if (!waited) this.report("ドラム / 打ち込みを作り直しています …");
+      if (!waited) this.report(stretches.length ? "ストレッチの計算を待っています …" : "ドラム / 打ち込みを作り直しています …");
       waited = true;
       // oxlint-disable-next-line no-await-in-loop
       await Promise.all(pending);
@@ -5155,6 +5178,10 @@ export class Engine {
     if (stale) {
       /* 直す手段はトラックの「⚠」（作り直す・#271）。テンポを動かし直さなくても済むことを伝える。 */
       throw new Error(`${stale.name} を今のテンポ・拍子で作り直せなかったため止めました（今のテンポ・拍子に合わない音のまま書き出さないため）。${stale.name} の「⚠」（作り直す。ヘッダ、畳んでいるときは左の帯にあります）を押してから、もう一度書き出してください。`);
+    }
+    const failedStretch = this.tracks.find((t) => this.trackStretchErrors.has(t));
+    if (failedStretch) {
+      throw new Error(`${failedStretch.name} のストレッチに失敗したため止めました（${this.trackStretchErrors.get(failedStretch)}）。移調・テンポの設定を適用し直してください。`);
     }
     return waited ? performance.now() - t0 : null;
   }
