@@ -1,6 +1,7 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { engine } from "../audio/instance";
 import type { TrackView } from "../audio/engine";
+import { menuStep } from "../lib/menunav";
 import { TakeList } from "./TakeMenu";
 
 export type MenuAt = { x: number; y: number; id: string };
@@ -13,6 +14,14 @@ export type MenuAt = { x: number; y: number; id: string };
  * 表示だけの状態なので React のローカル state（App）に置き、Engine には
  * 持たせない——オーディオの状態を React に持たせないの逆で、UI だけの状態を
  * オーディオ側に持たせない。
+ *
+ * キーボードでは WAI-ARIA の menu の作法で動く（#284・Deck のメニュー #160 と揃える）:
+ * 開いたら先頭の項目へフォーカスを移し、↑↓（端で折り返す）/ Home / End で移り、
+ * Enter / Space で実行（ボタンの既定動作）、Escape と Tab で閉じる。閉じたときにフォーカスが
+ * メニューの中にあれば、開いた元（Shift+F10 を押したトラック名など）へ戻す——戻さないと
+ * メニューと一緒に消えて body に落ち、キーボードではどこにいるか分からなくなる。
+ * 押せない項目（先頭の「上へ移動」など）は aria-disabled にして、矢印では止まる。
+ * disabled にすると矢印で飛ばされ、その操作があること自体が読み上げで分からなくなる。
  */
 export function ContextMenu({
   at,
@@ -32,6 +41,55 @@ export function ContextMenu({
 }) {
   const box = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState({ left: at.x, top: at.y });
+  /* 開いた元。閉じたときにフォーカスを戻す先。 */
+  const opener = useRef<Element | null>(null);
+
+  const items = () => [...(box.current?.querySelectorAll<HTMLElement>("[role^=menuitem]") ?? [])];
+
+  /* 開いたら（別のトラックで開き直したときも）先頭の項目へ。 */
+  useLayoutEffect(() => {
+    const el = box.current;
+    if (!el) return;
+    if (!el.contains(document.activeElement)) opener.current = document.activeElement;
+    (items()[0] ?? el).focus();
+  }, [at]);
+
+  /* 閉じるときにフォーカスがメニューの中にあれば、開いた元へ戻す。Escape・Tab・項目の実行の
+     どれで閉じても同じ。中にあったかは layout effect の後始末で見る（メニューが DOM から外れる
+     前に走る）。戻すのは effect の後始末で、DOM の変更が全部済んでから——同じ描画で
+     トラックの並べ替え（上へ / 下へ移動）が行を動かすと、先に戻したフォーカスが外れるため。
+     その時点でフォーカスが別の所にある（改名の入力欄が取った等）か、開いた元が消えて
+     いれば（削除）何もしない。 */
+  const hadFocus = useRef(false);
+  useLayoutEffect(() => {
+    const el = box.current;
+    return () => {
+      hadFocus.current = !!el?.contains(document.activeElement);
+    };
+  }, []);
+  useEffect(
+    () => () => {
+      const back = opener.current;
+      const lost = document.activeElement === null || document.activeElement === document.body;
+      if (hadFocus.current && lost && back instanceof HTMLElement && back.isConnected) back.focus();
+    },
+    [],
+  );
+
+  const onKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    /* Tab は閉じて開いた元へ戻す（メニューは DOM の末尾にあるので、Tab の既定の移り先は
+       画面の流れと関係ない場所になる）。Escape は下の keydown（capture）が扱う。 */
+    if (e.key === "Tab") {
+      e.preventDefault();
+      onClose();
+      return;
+    }
+    const list = items();
+    const next = menuStep(e.key, list.indexOf(document.activeElement as HTMLElement), list.length);
+    if (next === null) return;
+    e.preventDefault();
+    list[next]?.focus();
+  };
 
   /* 外側クリックと Escape で閉じる。capture で聴くので、閉じた上でクリック先の
      操作（選択など）はそのまま通る。 */
@@ -71,7 +129,16 @@ export function ContextMenu({
       className="ctxmenu"
       style={pos}
       role="menu"
+      aria-label={track ? `${track.name} のメニュー` : undefined}
       data-testid="ctxmenu"
+      tabIndex={-1}
+      onKeyDown={onKeyDown}
+      /* 押せない項目（aria-disabled）は、クリックでも Enter / Space でも実行しない。
+         項目の onClick より先に capture で止める。 */
+      onClickCapture={(e) => {
+        const hit = (e.target as Element).closest("[role^=menuitem]");
+        if (hit?.getAttribute("aria-disabled") === "true") e.stopPropagation();
+      }}
       onContextMenu={(e) => e.preventDefault()}
     >
       <button
@@ -97,7 +164,7 @@ export function ContextMenu({
       {/* 並べ替え（#254）。ドラッグのつかみ所は細いので、同じ操作をここにも置く。 */}
       <button
         role="menuitem"
-        disabled={!move.up}
+        aria-disabled={!move.up}
         onClick={() => {
           engine.nudgeTrack(at.id, -1);
           onClose();
@@ -107,7 +174,7 @@ export function ContextMenu({
       </button>
       <button
         role="menuitem"
-        disabled={!move.down}
+        aria-disabled={!move.down}
         onClick={() => {
           engine.nudgeTrack(at.id, 1);
           onClose();
