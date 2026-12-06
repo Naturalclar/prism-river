@@ -73,6 +73,70 @@ test("ピッチだけ +12半音 上げると尺は変わらず高さが倍にな
   expect(hz).toBeLessThan(460);
 });
 
+const stretchWorker = /\/assets\/stretchworker-.*\.js$/;
+
+/** 書き出しが待ちに入るまで Worker の起動を止めておく。 */
+async function holdStretchWorker(page: Page, fail = false): Promise<() => void> {
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  await page.route(stretchWorker, async (route) => {
+    await gate;
+    if (fail) await route.abort();
+    else await route.continue();
+  });
+  return release;
+}
+
+test("移調を計算中に始めた WAV 書き出しにも、新しいピッチが入る", async ({ page }) => {
+  const release = await holdStretchWorker(page);
+  await load(page, [makeTone("export-pitch.wav", 440, 3)]);
+  await openPanel(page, "export-pitch");
+  const pitch = page.getByTestId("stretch-pitch");
+  await pitch.press("ArrowRight");
+  await pitch.press("ArrowRight");
+  await pitch.press("ArrowRight");
+  await page.getByRole("button", { name: "このキーを適用" }).click();
+  await expect(page.getByTestId("log")).toContainText("ピッチ +3半音 を計算中");
+
+  let file: string;
+  try {
+    [file] = await Promise.all([
+      exportWav(page),
+      expect(page.getByTestId("log")).toContainText("ストレッチの計算を待っています").then(release),
+    ]);
+  } finally {
+    release();
+  }
+  const hz = wavWindowHz(file, 0.5, 1.5);
+  expect(hz).toBeGreaterThan(510);
+  expect(hz).toBeLessThan(535);
+});
+
+test("書き出しの待ち時間中にストレッチが失敗したら止まり、設定を戻せば書き出せる", async ({ page }) => {
+  const release = await holdStretchWorker(page, true);
+  await load(page, [makeTone("broken-stretch.wav", 440, 3)]);
+  await openPanel(page, "broken-stretch");
+
+  const downloads: string[] = [];
+  page.on("download", (download) => downloads.push(download.suggestedFilename()));
+  try {
+    await page.getByTestId("stretch-tempo-0.5").click();
+    await expect(page.getByTestId("log")).toContainText("テンポ 0.5x");
+    await menu(page, "書き出し", "WAV で書き出す");
+    await expect(page.getByTestId("log")).toContainText("ストレッチの計算を待っています");
+  } finally {
+    release();
+  }
+  await expect(page.getByTestId("log")).toContainText("ストレッチに失敗したため止めました");
+  expect(downloads).toEqual([]);
+
+  await page.unroute(stretchWorker);
+  await page.getByTestId("stretch-reset").click();
+  const hz = wavWindowHz(await exportWav(page), 0.5, 1.5);
+  expect(hz).toBeGreaterThan(430);
+  expect(hz).toBeLessThan(450);
+});
+
 test("等倍に戻すと元の尺と音に戻る（掛け直しは元の音から）", async ({ page }) => {
   await load(page, [makeTone("back.wav", 440, 2)]);
   await openPanel(page, "back");
