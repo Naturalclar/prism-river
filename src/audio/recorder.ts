@@ -11,6 +11,19 @@ export type RecSession = {
   buf: Uint8Array<ArrayBuffer>;
 };
 
+/**
+ * マイクの音をそのまま録る（#296）。`audio: true` だと、ブラウザは通話向けの
+ * ノイズ抑制・エコー除去・自動音量調整を全部かける。伸ばした音は数秒で雑音
+ * 扱いされて消え、伴奏に重なる音は削られ、音量は勝手に上下する——楽器や歌の
+ * 録音では「録れていたのに途中で途切れる」ように聞こえる。DAW と同じく素の
+ * 入力を録る（スピーカーの伴奏も入るので、録るときはヘッドホン前提）。
+ */
+export const MIC_CONSTRAINTS: MediaTrackConstraints = {
+  echoCancellation: false,
+  noiseSuppression: false,
+  autoGainControl: false,
+};
+
 /** マイクを開いて録音を始める。失敗はユーザー向けメッセージで返す。 */
 export async function openMic(
   ctx: AudioContext,
@@ -23,7 +36,7 @@ export async function openMic(
   if (ctx.state === "suspended") await ctx.resume();
   let stream: MediaStream;
   try {
-    stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    stream = await navigator.mediaDevices.getUserMedia({ audio: MIC_CONSTRAINTS });
   } catch (err) {
     const name = err instanceof DOMException ? err.name : "";
     if (name === "NotAllowedError" || name === "SecurityError") {
