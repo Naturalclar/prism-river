@@ -29,6 +29,7 @@ const TARGETS = [
   ".timesig", // 拍子（#219）
   ".fxpanel:not(.stretchpanel) .head-pot span", // EQ / コンプ
   ".fxpanel:not(.stretchpanel) .head-pot em", // EQ の dB
+  '.eq-tab:not([aria-selected="true"])', // EQ のバンドのタブ（#246。OFF は打ち消し線で、薄くしない）
   ".fxpanel .fx-top span", // パネルの見出し
   ".stretchpanel .head-pot span", // TEMPO
   ".stretchpanel .head-pot em",

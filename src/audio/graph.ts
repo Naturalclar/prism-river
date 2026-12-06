@@ -1,24 +1,26 @@
 import { clampFades, rampSegment, type Ramp } from "../lib/fade";
-import { dbToGain, fxIsFlat, type FxItem } from "../lib/fx";
+import { dbToGain, eqBandIsFlat, eqBands, fxIsFlat, type EqBand, type EqParams, type FxItem } from "../lib/fx";
 
-/* EQ の固定周波数。まずは3バンドで十分（低棚 / ピーキング / 高棚）。 */
-export const EQ_LOW_HZ = 200;
-export const EQ_MID_HZ = 1000;
-export const EQ_MID_Q = 1.0;
-export const EQ_HIGH_HZ = 4000;
+/**
+ * ハイパス / ローパスの Q（#246）。BiquadFilterNode の lowpass / highpass は Q を **dB** で受ける
+ * （仕様の式は 10^(Q/20) を Q として使う）。-3.01dB ＝ 1/√2 でバターワース特性になり、
+ * 通過域に山を作らずに 12dB/oct で落ちる。ノードの既定（1dB）だと切れ目に約 +1dB の山が立つ。
+ */
+export const PASS_Q_DB = 20 * Math.log10(Math.SQRT1_2);
 
-export function makeBiquad(
-  ctx: BaseAudioContext,
-  type: BiquadFilterType,
-  freq: number,
-  gain: number,
-): BiquadFilterNode {
-  const b = ctx.createBiquadFilter();
-  b.type = type;
-  b.frequency.value = freq;
-  b.gain.value = gain;
-  if (type === "peaking") b.Q.value = EQ_MID_Q;
-  return b;
+/**
+ * バンド 1 つの値をノードへ書く。`flat` のバンド（OFF・ゲイン 0）は、繋ぎ直さずに素通しの
+ * 設定（ゲイン 0 のピーキング。係数が分子と分母で同じになる）へ切り替える——再生中に
+ * ON / OFF しても線を張り替えない（プチっと言わない）ため。種類は変わるときだけ書く。
+ */
+function applyBand(b: BiquadFilterNode, band: EqBand): void {
+  const flat = eqBandIsFlat(band);
+  const type = flat ? "peaking" : band.filter;
+  if (b.type !== type) b.type = type;
+  b.frequency.value = band.freq;
+  b.gain.value = flat ? 0 : band.gain;
+  if (band.q !== null) b.Q.value = band.q;
+  else if (band.filter === "highpass" || band.filter === "lowpass") b.Q.value = PASS_Q_DB;
 }
 
 export const ROOM_SECONDS = 0.42;
@@ -78,25 +80,36 @@ export type FxUnit = {
   reduction?(): number;
 };
 
-export function makeFxUnit(ctx: BaseAudioContext, item: FxItem): FxUnit {
+/**
+ * - `keepFlat`: `insertFxChain` の同名の引数。EQ は、立っていれば 6 バンドぶんのノードを
+ *   全部作って繋いでおき（素通しのバンドは素通しの設定にする）、立っていなければ素通しで
+ *   ないバンドのノードだけを作る（#246）。後者はオフライン用で、作ったあとにバンドの
+ *   素通し / 非素通しが変わっても足し引きはしない（オフライン側は毎回組み直す）
+ */
+export function makeFxUnit(ctx: BaseAudioContext, item: FxItem, keepFlat = false): FxUnit {
   switch (item.type) {
-    case "eq3": {
-      const low = makeBiquad(ctx, "lowshelf", EQ_LOW_HZ, item.params.low);
-      const mid = makeBiquad(ctx, "peaking", EQ_MID_HZ, item.params.mid);
-      const high = makeBiquad(ctx, "highshelf", EQ_HIGH_HZ, item.params.high);
-      low.connect(mid);
-      mid.connect(high);
-      return {
-        type: "eq3",
-        input: low,
-        output: high,
+    case "eq": {
+      /* バンドとノードを位置で対応させる（keepFlat でないときは、作ったバンドだけを控える）。 */
+      const used = eqBands(item.params)
+        .map((band, i) => ({ band, i }))
+        .filter(({ band }) => keepFlat || !eqBandIsFlat(band))
+        .map(({ i }) => i);
+      const nodes = used.map(() => ctx.createBiquadFilter());
+      for (let k = 1; k < nodes.length; k++) nodes[k - 1].connect(nodes[k]);
+      const unit: FxUnit = {
+        type: "eq",
+        input: nodes[0],
+        output: nodes[nodes.length - 1],
         set(x) {
-          if (x.type !== "eq3") return;
-          low.gain.value = x.params.low;
-          mid.gain.value = x.params.mid;
-          high.gain.value = x.params.high;
+          if (x.type !== "eq") return;
+          const bands = eqBands(x.params);
+          used.forEach((i, k) => applyBand(nodes[k], bands[i]));
         },
       };
+      /* 素通しの EQ はオフラインでは insertFxChain が挿さないので、ここに来るときは
+         少なくとも 1 本ある。 */
+      unit.set(item);
+      return unit;
     }
     case "comp": {
       /* メイクアップ（#247）はコンプの直後の GainNode。ユニットの中に入れておくので、
@@ -132,6 +145,32 @@ export function makeFxUnit(ctx: BaseAudioContext, item: FxItem): FxUnit {
   }
 }
 
+const responseNodes = new WeakMap<BaseAudioContext, BiquadFilterNode>();
+
+/**
+ * EQ の合成の周波数特性（振幅の倍率）を、`freqs`（Hz）の点ごとに返す（#246。FX パネルの
+ * グラフ）。鳴らすノードと同じ `applyBand` で設定した BiquadFilterNode の
+ * `getFrequencyResponse` を、素通しでないバンドぶん掛け合わせる——自前の式で描くと、
+ * 画面のカーブと実際の音がずれうる。ノードは繋がない計算用の 1 本を使い回す。
+ */
+export function eqResponse(ctx: BaseAudioContext, params: EqParams, freqs: Float32Array<ArrayBuffer>): Float32Array<ArrayBuffer> {
+  let node = responseNodes.get(ctx);
+  if (!node) {
+    node = ctx.createBiquadFilter();
+    responseNodes.set(ctx, node);
+  }
+  const total = new Float32Array(freqs.length).fill(1);
+  const mag = new Float32Array(freqs.length);
+  const phase = new Float32Array(freqs.length);
+  for (const band of eqBands(params)) {
+    if (eqBandIsFlat(band)) continue;
+    applyBand(node, band);
+    node.getFrequencyResponse(freqs, mag, phase);
+    for (let i = 0; i < total.length; i++) total[i] *= mag[i];
+  }
+  return total;
+}
+
 /** `insertFxChain` が張った配線。`tail` は `output` の直前のノード（Room の取り出し口）。 */
 export type FxWiring = {
   tail: AudioNode;
@@ -155,7 +194,7 @@ export type FxWiring = {
  *   リアルタイム側が持ち続けて、
  *   パラメータは `units.get(id).set(item)` で直に動かす。繋ぎ直しが要るのは
  *   ON / OFF・追加・削除・並べ替えのときだけ
- * - `keepFlat`: 素通しの設定（EQ の全バンド 0dB）も挟んだままにする。リアルタイム側は
+ * - `keepFlat`: 素通しの設定（EQ の全バンドが OFF か 0dB）も挟んだままにする。リアルタイム側は
  *   これを立てる——0dB から動かした瞬間に繋ぎ直すと、再生中にプチっと言う。
  *   オフライン側は立てず、効かないノードを省く
  */
@@ -178,7 +217,7 @@ export function insertFxChain(
     if (unit && unit.type === item.type) {
       unit.set(item);
     } else {
-      unit = makeFxUnit(ctx, item);
+      unit = makeFxUnit(ctx, item, opts.keepFlat);
       units.set(item.id, unit);
     }
     links.push([tail, unit.input]);

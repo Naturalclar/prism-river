@@ -151,7 +151,7 @@ test("選択WAVは全体WAVの同じPCM区間と一致する", async ({ page }) 
   await page.mouse.move(x + PPS * 2, y, { steps: 8 });
   await page.mouse.up();
   await page.getByRole("button", { name: /のエフェクト$/ }).first().click();
-  await setRange(page, "[data-testid=fx-low]", -9);
+  await setRange(page, "[data-testid=fx-gain]", -9);
   await dragRuler(page, 1, 3);
   await openMenu(page, "書き出し");
   await expect(selected).toContainText("1.00–3.00");
@@ -181,7 +181,7 @@ test("FX比較は同時刻に始まる2音を同音量で切り替え、保存�
   await page.getByRole("button", { name: /のエフェクト$/ }).click();
   await expect(page.getByRole("button", { name: /A.B比較には/ })).toBeDisabled();
   await setRange(page, "#mVol", 0.4);
-  await setRange(page, "[data-testid=fx-low]", 12);
+  await setRange(page, "[data-testid=fx-gain]", 12);
   await dragRuler(page, 1, 3);
   const downloadMix = async () => {
     const dl = page.waitForEvent("download");

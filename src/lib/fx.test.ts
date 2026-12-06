@@ -3,10 +3,22 @@ import {
   cloneFxChain,
   dbToGain,
   defaultFxChain,
+  EQ_BANDS,
+  EQ_FREQ_RANGE,
+  eqBandIsFlat,
+  eqBands,
+  eqFromLegacy,
   findFx,
+  formatHz,
   FX_DEFAULTS,
+  FX_RANGES,
   fxChainFromLegacy,
   fxIsFlat,
+  LEGACY_EQ3,
+  LOG_KNOB_STEPS,
+  logKnobPos,
+  logKnobValue,
+  roundKnob,
   grReading,
   nextCompActive,
   GR_ACTIVE_OFF_DB,
@@ -14,6 +26,7 @@ import {
   isLegacyFx,
   normalizeFxChain,
   readFxChain,
+  type EqParams,
   type FxItem,
 } from "./fx";
 
@@ -25,7 +38,7 @@ const legacy = {
 describe("defaultFxChain", () => {
   it("既定の並びは EQ → Comp。EQ は素通し、コンプは OFF", () => {
     const chain = defaultFxChain();
-    expect(chain.map((x) => x.type)).toEqual(["eq3", "comp"]);
+    expect(chain.map((x) => x.type)).toEqual(["eq", "comp"]);
     expect(chain.map((x) => x.on)).toEqual([true, false]);
     expect(fxIsFlat(chain[0])).toBe(true);
     expect(readFxChain(chain)).toEqual(chain);
@@ -34,7 +47,7 @@ describe("defaultFxChain", () => {
   it("呼ぶたびに別の実体を返す（トラック同士で共有しない）", () => {
     const a = defaultFxChain();
     const b = defaultFxChain();
-    a[0].params = { low: 3, mid: 0, high: 0 };
+    a[0].params = { ...FX_DEFAULTS.eq, lowGain: 3 };
     expect(b).toEqual(defaultFxChain());
   });
 });
@@ -43,7 +56,7 @@ describe("fxChainFromLegacy", () => {
   it("{ eq, comp } を既定の並びの 2 要素にする。コンプの on は要素の on になる", () => {
     /* knee / makeup（#247）はその頃に無かったので、足す前と同じ音になる既定値（30 / 0）。 */
     expect(fxChainFromLegacy(legacy)).toEqual([
-      { id: "eq3", type: "eq3", on: true, params: { low: -6, mid: 2, high: 0 } },
+      { id: "eq", type: "eq", on: true, params: { ...FX_DEFAULTS.eq, lowGain: -6, mid1Gain: 2, highGain: 0 } },
       { id: "comp", type: "comp", on: true, params: { threshold: -30, ratio: 8, attack: 0.01, release: 0.4, knee: 30, makeup: 0 } },
     ]);
   });
@@ -84,7 +97,7 @@ describe("readFxChain", () => {
     expect(readFxChain([{ ...eq, type: "delay" }])).toBeNull();
     /* プロトタイプにある名前を種類として通さない。 */
     expect(readFxChain([{ ...eq, type: "toString" }])).toBeNull();
-    expect(readFxChain([{ ...eq, params: { low: 0, mid: "0", high: 0 } }])).toBeNull();
+    expect(readFxChain([{ ...eq, params: { ...eq.params, mid1Freq: "1000" } }])).toBeNull();
     expect(readFxChain([{ ...comp, params: { ...comp.params, release: Number.NaN } }])).toBeNull();
     expect(readFxChain([{ ...comp, params: { ...comp.params, ratio: null } }])).toBeNull();
     expect(readFxChain([{ ...eq, id: "" }])).toBeNull();
@@ -98,17 +111,17 @@ describe("readFxChain", () => {
   it("欠けたパラメータは既定値で補って読む", () => {
     const partial = [
       { id: "c", type: "comp", on: true, params: { threshold: -40, ratio: 8 } },
-      { id: "e", type: "eq3", on: true, params: {} },
+      { id: "e", type: "eq", on: true, params: { hpOn: 1, hpFreq: 120 } },
     ];
     expect(readFxChain(partial)).toEqual([
       { id: "c", type: "comp", on: true, params: { threshold: -40, ratio: 8, attack: 0.003, release: 0.25, knee: 30, makeup: 0 } },
-      { id: "e", type: "eq3", on: true, params: { low: 0, mid: 0, high: 0 } },
+      { id: "e", type: "eq", on: true, params: { ...FX_DEFAULTS.eq, hpOn: 1, hpFreq: 120 } },
     ]);
   });
 
   it("知らないパラメータは落とす（別の種類のパラメータが紛れていても、その種類の形に揃う）", () => {
-    const read = readFxChain([{ ...eq, params: { ...eq.params, low: -3, q: 2, ...comp.params } }]);
-    expect(read).toEqual([{ ...eq, params: { low: -3, mid: 0, high: 0 } }]);
+    const read = readFxChain([{ ...eq, params: { ...eq.params, lowGain: -3, q: 2, ...comp.params } }]);
+    expect(read).toEqual([{ ...eq, params: { ...FX_DEFAULTS.eq, lowGain: -3 } }]);
   });
 
   it("読んだ結果は元のオブジェクトを共有しない", () => {
@@ -122,11 +135,11 @@ describe("normalizeFxChain", () => {
   it("範囲外の値を今の実装の範囲に丸める。並び・id・on は変えない", () => {
     const wild: FxItem[] = [
       { id: "c", type: "comp", on: true, params: { threshold: -90, ratio: 99, attack: 0, release: 5, knee: 50, makeup: -6 } },
-      { id: "e", type: "eq3", on: false, params: { low: -40, mid: 3, high: 40 } },
+      { id: "e", type: "eq", on: false, params: { ...FX_DEFAULTS.eq, lowGain: -40, mid1Gain: 3, highGain: 40, hpFreq: 5, lpFreq: 96000, mid1Q: 0, mid2Q: 50, hpOn: 7 } },
     ];
     expect(normalizeFxChain(wild)).toEqual([
       { id: "c", type: "comp", on: true, params: { threshold: -60, ratio: 20, attack: 0.001, release: 1, knee: 40, makeup: 0 } },
-      { id: "e", type: "eq3", on: false, params: { low: -12, mid: 3, high: 12 } },
+      { id: "e", type: "eq", on: false, params: { ...FX_DEFAULTS.eq, lowGain: -12, mid1Gain: 3, highGain: 12, hpFreq: 20, lpFreq: 20000, mid1Q: 0.1, mid2Q: 10, hpOn: 1 } },
     ]);
   });
 
@@ -141,29 +154,35 @@ describe("normalizeFxChain", () => {
   it("知らないキーは落とす", () => {
     const [eq] = defaultFxChain();
     const extra = { ...eq, params: { ...eq.params, q: 2 } } as unknown as FxItem;
-    expect(normalizeFxChain([extra])[0].params).toEqual({ low: 0, mid: 0, high: 0 });
+    expect(normalizeFxChain([extra])[0].params).toEqual(FX_DEFAULTS.eq);
   });
 });
 
 describe("fxIsFlat / findFx / cloneFxChain", () => {
-  it("EQ は全バンド 0dB のときだけ素通し。コンプは値によらず素通しではない", () => {
+  it("EQ は全バンドが OFF か 0dB のときだけ素通し。コンプは値によらず素通しではない", () => {
     const [eq, comp] = defaultFxChain();
+    const withP = (over: Partial<EqParams>) => ({ ...eq, params: { ...FX_DEFAULTS.eq, ...over } }) as FxItem;
     expect(fxIsFlat(eq)).toBe(true);
-    expect(fxIsFlat({ ...eq, params: { low: 0, mid: 0.5, high: 0 } } as FxItem)).toBe(false);
+    expect(fxIsFlat(withP({ mid1Gain: 0.5 }))).toBe(false);
+    /* ゲインがあっても OFF のバンドは素通し。 */
+    expect(fxIsFlat(withP({ mid1Gain: 6, mid1On: 0 }))).toBe(true);
+    /* ハイパス / ローパスはゲインを持たないので、ON なら素通しではない。 */
+    expect(fxIsFlat(withP({ hpOn: 1 }))).toBe(false);
+    expect(fxIsFlat(withP({ lpOn: 1 }))).toBe(false);
     expect(fxIsFlat(comp)).toBe(false);
   });
 
   it("findFx は並びによらず、その種類の最初の 1 つを返す", () => {
     const [eq, comp] = defaultFxChain();
-    expect(findFx([comp, eq], "eq3")).toBe(eq);
-    expect(findFx([comp], "eq3")).toBeUndefined();
+    expect(findFx([comp, eq], "eq")).toBe(eq);
+    expect(findFx([comp], "eq")).toBeUndefined();
   });
 
   it("cloneFxChain は深い写し", () => {
     const src = fxChainFromLegacy(legacy);
     const copy = cloneFxChain(src);
     expect(copy).toEqual(src);
-    copy[0].params = { low: 9, mid: 9, high: 9 };
+    copy[0].params = { ...FX_DEFAULTS.eq, lowGain: 9 };
     (copy[1].params as { ratio: number }).ratio = 1;
     expect(src).toEqual(fxChainFromLegacy(legacy));
   });
@@ -258,5 +277,126 @@ describe("nextCompActive（ヘッダの印のヒステリシス）", () => {
     const fading = [-0.15, -0.3, -0.15, -0.4].map((db) => (off = nextCompActive(off, db)));
     /* 一度消えたら、-0.5dB より深くならない限り点き直さない。 */
     expect(fading).toEqual([false, false, false, false]);
+  });
+});
+
+/* #246: EQ を 6 バンド（ハイパス → 低棚 → ピーキング × 2 → 高棚 → ローパス）にした。 */
+describe("EQ のバンド（#246）", () => {
+  it("既定は #246 より前の 3 バンドと同じ周波数・Q で、ハイパス / ローパスは OFF（素通し）", () => {
+    expect(FX_DEFAULTS.eq).toMatchObject({ lowFreq: 200, mid1Freq: 1000, mid1Q: 1, highFreq: 4000, hpOn: 0, lpOn: 0 });
+    expect(eqBands(FX_DEFAULTS.eq).every(eqBandIsFlat)).toBe(true);
+  });
+
+  it("eqBands は信号の通る順にバンドを開く。ゲインはハイパス / ローパスで 0、Q はピーキングだけ", () => {
+    const bands = eqBands({ ...FX_DEFAULTS.eq, hpOn: 1, hpFreq: 90, mid2Gain: 4, mid2Q: 2.5, lowGain: -3 });
+    expect(bands.map((b) => b.filter)).toEqual(["highpass", "lowshelf", "peaking", "peaking", "highshelf", "lowpass"]);
+    expect(bands.map((b) => b.id)).toEqual(EQ_BANDS.map((b) => b.id));
+    expect(bands[0]).toEqual({ id: "hp", filter: "highpass", on: true, freq: 90, gain: 0, q: null });
+    expect(bands[1]).toEqual({ id: "low", filter: "lowshelf", on: true, freq: 200, gain: -3, q: null });
+    expect(bands[3]).toEqual({ id: "mid2", filter: "peaking", on: true, freq: 3000, gain: 4, q: 2.5 });
+    expect(bands[5].on).toBe(false);
+  });
+
+  it("…On は 0.5 以上を ON とみなす（手で書いた保存の中途半端な値でも決まる）", () => {
+    expect(eqBands({ ...FX_DEFAULTS.eq, hpOn: 0.5 })[0].on).toBe(true);
+    expect(eqBands({ ...FX_DEFAULTS.eq, hpOn: 0.49 })[0].on).toBe(false);
+  });
+
+  it("どのパラメータにも範囲がある（保存を読むときに丸められる）", () => {
+    expect(new Set(Object.keys(FX_RANGES.eq))).toEqual(new Set(Object.keys(FX_DEFAULTS.eq)));
+    for (const b of EQ_BANDS) {
+      expect(FX_RANGES.eq).toHaveProperty(`${b.id}On`);
+      expect(FX_RANGES.eq).toHaveProperty(`${b.id}Freq`);
+      expect(Object.hasOwn(FX_RANGES.eq, `${b.id}Gain`)).toBe(b.gain);
+      expect(Object.hasOwn(FX_RANGES.eq, `${b.id}Q`)).toBe(b.q);
+    }
+  });
+});
+
+/* 古い保存の EQ（3 バンド固定）を、同じ特性の新しい EQ として読む。読み替えの先は
+   低棚 200Hz / ピーキング 1kHz・Q 1.0 / 高棚 4kHz で、ゲインはそのまま。 */
+describe("古い 3 バンド EQ の読み替え（#246）", () => {
+  it("eqFromLegacy: 固定周波数のバンドにゲインを載せ、ほかのバンドは素通し", () => {
+    const p = eqFromLegacy({ low: -6, mid: 2, high: 4.5 });
+    const bands = eqBands(p);
+    const live = bands.filter((b) => !eqBandIsFlat(b));
+    expect(live).toEqual([
+      { id: "low", filter: "lowshelf", on: true, freq: 200, gain: -6, q: null },
+      { id: "mid1", filter: "peaking", on: true, freq: 1000, gain: 2, q: 1 },
+      { id: "high", filter: "highshelf", on: true, freq: 4000, gain: 4.5, q: null },
+    ]);
+    expect(LEGACY_EQ3).toEqual({ lowFreq: 200, mid1Freq: 1000, mid1Q: 1, highFreq: 4000 });
+  });
+
+  it("配列の中の type: \"eq3\" は、id と on を保って eq として読む", () => {
+    const old = [
+      { id: "eq3", type: "eq3", on: true, params: { low: -6, mid: 2, high: 0 } },
+      { id: "comp", type: "comp", on: false, params: { ...FX_DEFAULTS.comp } },
+    ];
+    expect(readFxChain(old)).toEqual([
+      { id: "eq3", type: "eq", on: true, params: eqFromLegacy({ low: -6, mid: 2, high: 0 }) },
+      { id: "comp", type: "comp", on: false, params: { ...FX_DEFAULTS.comp } },
+    ]);
+  });
+
+  it("eq3 の欠けたゲインは 0、数でないゲインは壊れた保存", () => {
+    expect(readFxChain([{ id: "e", type: "eq3", on: true, params: {} }])).toEqual([
+      { id: "e", type: "eq", on: true, params: eqFromLegacy({ low: 0, mid: 0, high: 0 }) },
+    ]);
+    expect(readFxChain([{ id: "e", type: "eq3", on: true, params: { low: "3" } }])).toBeNull();
+  });
+
+  it("配列になる前の { eq, comp } も同じ読み替えになる", () => {
+    expect(fxChainFromLegacy(legacy)[0]).toEqual({ id: "eq", type: "eq", on: true, params: eqFromLegacy(legacy.eq) });
+  });
+
+  it("新しい形は往復しても変わらない（読む → 丸める → 読む）", () => {
+    const chain: FxItem[] = [
+      { id: "eq", type: "eq", on: true, params: { ...FX_DEFAULTS.eq, hpOn: 1, hpFreq: 150, mid2Freq: 2990, mid2Gain: 12, mid2Q: 3.2, lpOn: 1, lpFreq: 9000 } },
+    ];
+    const json = JSON.parse(JSON.stringify(chain)) as unknown;
+    const read = readFxChain(json);
+    expect(read).toEqual(chain);
+    expect(normalizeFxChain(read!)).toEqual(chain);
+    expect(readFxChain(JSON.parse(JSON.stringify(normalizeFxChain(read!))))).toEqual(chain);
+  });
+});
+
+describe("対数のつまみ（#246）", () => {
+  it("両端は範囲の両端、真ん中は相乗平均（20Hz〜20kHz なら約 632Hz）", () => {
+    expect(logKnobPos(20, EQ_FREQ_RANGE)).toBe(0);
+    expect(logKnobPos(20000, EQ_FREQ_RANGE)).toBe(LOG_KNOB_STEPS);
+    expect(logKnobValue(0, EQ_FREQ_RANGE)).toBeCloseTo(20, 6);
+    expect(logKnobValue(LOG_KNOB_STEPS, EQ_FREQ_RANGE)).toBeCloseTo(20000, 6);
+    expect(logKnobValue(LOG_KNOB_STEPS / 2, EQ_FREQ_RANGE)).toBeCloseTo(Math.sqrt(20 * 20000), 6);
+    /* 100Hz / 1kHz / 10kHz が等間隔に並ぶ。 */
+    const d1 = logKnobPos(1000, EQ_FREQ_RANGE) - logKnobPos(100, EQ_FREQ_RANGE);
+    const d2 = logKnobPos(10000, EQ_FREQ_RANGE) - logKnobPos(1000, EQ_FREQ_RANGE);
+    expect(Math.abs(d1 - d2)).toBeLessThanOrEqual(1);
+  });
+
+  it("範囲の外は端に寄せる", () => {
+    expect(logKnobPos(5, EQ_FREQ_RANGE)).toBe(0);
+    expect(logKnobPos(50000, EQ_FREQ_RANGE)).toBe(LOG_KNOB_STEPS);
+    expect(logKnobValue(-3, EQ_FREQ_RANGE)).toBeCloseTo(20, 6);
+  });
+
+  /* 戻らないと、矢印キーで 1 目盛り動かしても値が元に丸められて進めなくなる。 */
+  it("つまみ → 丸めた Hz → つまみ で同じ位置に戻る（全目盛り）", () => {
+    const q = FX_RANGES.eq.mid1Q;
+    for (let pos = 0; pos <= LOG_KNOB_STEPS; pos++) {
+      expect(logKnobPos(roundKnob(logKnobValue(pos, EQ_FREQ_RANGE)), EQ_FREQ_RANGE)).toBe(pos);
+      expect(logKnobPos(roundKnob(logKnobValue(pos, q)), q)).toBe(pos);
+    }
+  });
+
+  it("周波数の表示", () => {
+    expect(formatHz(80)).toBe("80 Hz");
+    expect(formatHz(999.6)).toBe("1000 Hz");
+    expect(formatHz(2990)).toBe("2.99 kHz");
+    expect(formatHz(12000)).toBe("12.0 kHz");
+    expect(roundKnob(2994.44)).toBe(2994);
+    expect(roundKnob(87.4321)).toBe(87.43);
+    expect(roundKnob(0.123456)).toBe(0.1235);
   });
 });

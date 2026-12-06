@@ -124,9 +124,9 @@ import { clamp } from "../lib/time";
 import { MIN_CLIP, keepTrimOnResize, retimeTrim, trimEndTo, trimStartTo } from "../lib/trim";
 import { encodeWav } from "../lib/wav";
 import { deliverBlob, deliverWav, recordToWebm, renderMix, webmSupported } from "./bounce";
-import { connectRoom, insertFxChain, scheduleFades } from "./graph";
+import { connectRoom, eqResponse, insertFxChain, scheduleFades } from "./graph";
 import { MeterTaps, meterAnalyser, readAnalyser } from "./meters";
-import { cloneFxChain, findFx, normalizeFxChain, type FxItem } from "../lib/fx";
+import { cloneFxChain, findFx, normalizeFxChain, type EqParams, type FxItem } from "../lib/fx";
 import { renderDrums } from "./drums";
 import { renderMidi } from "./midi";
 import { slicePhrase, stretchInWorker } from "./stretch";
@@ -514,6 +514,8 @@ export class Engine {
   });
   private selectedId: string | null = null;
   private fxId: string | null = null;
+  /** AudioContext ができる前に EQ のグラフを描くときの、計算用のコンテキスト（`eqResponse`）。 */
+  private responseCtx: BaseAudioContext | null = null;
   private drumsId: string | null = null;
   private rollId: string | null = null;
   private stretchId: string | null = null;
@@ -4301,6 +4303,16 @@ export class Engine {
     const comp = host && findFx(host.chain, "comp");
     if (!host || !comp?.on) return 0;
     return host.units.get(comp.id)?.reduction?.() ?? 0;
+  }
+
+  /**
+   * EQ の合成の周波数特性（振幅の倍率）を `freqs`（Hz）ごとに返す（#246。FX パネルのグラフ）。
+   * 鳴らすのと同じ設定の BiquadFilterNode で測る（`graph.ts` の `eqResponse`）。まだ
+   * AudioContext が無いときは、そのためだけに作らず、計算用の小さな OfflineAudioContext を使う。
+   */
+  eqResponse(params: EqParams, freqs: Float32Array<ArrayBuffer>): Float32Array<ArrayBuffer> {
+    const ctx = this.ctx ?? (this.responseCtx ??= new OfflineAudioContext(1, 1, 48000));
+    return eqResponse(ctx, params, freqs);
   }
 
   /** エフェクトの ON/OFF。素通しを保証するため、OFF は配線ごと外す。 */

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { defaultFxChain, type FxItem } from "../lib/fx";
-import { insertFxChain, type FxUnit } from "./graph";
+import { defaultFxChain, eqFromLegacy, FX_DEFAULTS, type FxItem } from "../lib/fx";
+import { insertFxChain, PASS_Q_DB, type FxUnit } from "./graph";
 
 /* Web Audio の代わり。ノードは「種類」と「どこへ繋がっているか」だけを覚える。
    insertFxChain が見るのは connect / disconnect と AudioParam の value だけ。 */
@@ -29,7 +29,7 @@ function fakeCtx() {
     return node;
   };
   const ctx = {
-    createBiquadFilter: () => make("biquad", ["frequency", "gain", "Q"]),
+    createBiquadFilter: () => Object.assign(make("biquad", ["frequency", "gain", "Q"]), { type: "lowpass" }),
     createDynamicsCompressor: () => make("comp", ["threshold", "ratio", "attack", "release", "knee"]),
     /* コンプのユニットの中のメイクアップ（#247）。今のところ GainNode を作るのはここだけ。 */
     createGain: () => make("makeup", ["gain"]),
@@ -55,7 +55,7 @@ const wire = (ctx: BaseAudioContext, e: ReturnType<typeof ends>, chain: FxItem[]
 const value = (node: FakeNode, param: string) => (node[param] as { value: number }).value;
 
 const eq = (over: Partial<FxItem> = {}): FxItem =>
-  ({ id: "eq3", type: "eq3", on: true, params: { low: -6, mid: 2, high: 1 }, ...over }) as FxItem;
+  ({ id: "eq", type: "eq", on: true, params: eqFromLegacy({ low: -6, mid: 2, high: 1 }), ...over }) as FxItem;
 const comp = (over: Partial<FxItem> = {}): FxItem =>
   ({ id: "comp", type: "comp", on: true, params: { threshold: -30, ratio: 8, attack: 0.01, release: 0.4, knee: 30, makeup: 0 }, ...over }) as FxItem;
 
@@ -89,7 +89,7 @@ describe("insertFxChain", () => {
     expect(path(off.input, off.output)).toEqual(["in", "out"]);
     const live = ends();
     wire(ctx, live, chain, { keepFlat: true });
-    expect(path(live.input, live.output)).toEqual(["in", "biquad", "biquad", "biquad", "out"]);
+    expect(path(live.input, live.output)).toEqual(["in", ...Array(6).fill("biquad"), "out"]);
   });
 
   it("tail は出力の直前のノード（Room の取り出し口）", () => {
@@ -104,6 +104,10 @@ describe("insertFxChain", () => {
     const { ctx, made } = fakeCtx();
     wire(ctx, ends(), [eq(), comp()]);
     expect(made.slice(0, 3).map((n) => value(n, "gain"))).toEqual([-6, 2, 1]);
+    /* 古い 3 バンドと同じ種類・周波数・Q（#246 より前の固定値）。 */
+    expect(made.slice(0, 3).map((n) => n.type)).toEqual(["lowshelf", "peaking", "highshelf"]);
+    expect(made.slice(0, 3).map((n) => value(n, "frequency"))).toEqual([200, 1000, 4000]);
+    expect(value(made[1], "Q")).toBe(1);
     expect(["threshold", "ratio", "attack", "release", "knee"].map((p) => value(made[3], p))).toEqual([-30, 8, 0.01, 0.4, 30]);
     expect(value(made[4], "gain")).toBe(1);
   });
@@ -114,16 +118,16 @@ describe("insertFxChain", () => {
     const units = new Map<string, FxUnit>();
     const opts = { units, keepFlat: true };
     let w = wire(ctx, e, [eq(), comp()], opts);
-    expect(made).toHaveLength(5);
+    expect(made).toHaveLength(8);
     for (const on of [false, true, false, true]) {
       w.disconnect();
       w = wire(ctx, e, [eq(), comp({ on })], opts);
       expect(path(e.input, e.output)).toEqual(
-        on ? ["in", "biquad", "biquad", "biquad", "comp", "makeup", "out"] : ["in", "biquad", "biquad", "biquad", "out"],
+        on ? ["in", ...Array(6).fill("biquad"), "comp", "makeup", "out"] : ["in", ...Array(6).fill("biquad"), "out"],
       );
     }
-    expect(made).toHaveLength(5);
-    expect([...units.keys()]).toEqual(["eq3", "comp"]);
+    expect(made).toHaveLength(8);
+    expect([...units.keys()]).toEqual(["eq", "comp"]);
   });
 
   it("張り直しのとき、使い回したノードにも今の値を写す", () => {
@@ -138,8 +142,8 @@ describe("insertFxChain", () => {
     expect(value(made[1], "gain")).toBeCloseTo(1.995, 3);
   });
 
-  /* PR #268 のレビュー指摘 1。既定の配列で作った EQ のノード（id "eq3"）を持った
-     トラックに、id は同じ "eq3" だが種類がコンプの配列を読み込むと、id だけで
+  /* PR #268 のレビュー指摘 1。既定の配列で作った EQ のノード（id "eq"）を持った
+     トラックに、id は同じ "eq" だが種類がコンプの配列を読み込むと、id だけで
      使い回すと EQ のノードが出てきて、再生側だけコンプが 1 つも無いグラフになる。 */
   it("id が同じでも種類が違えば使い回さず、その種類のノードを作り直す", () => {
     const { ctx, made } = fakeCtx();
@@ -147,18 +151,18 @@ describe("insertFxChain", () => {
     const units = new Map<string, FxUnit>();
     const opts = { units, keepFlat: true };
     wire(ctx, e, defaultFxChain(), opts).disconnect();
-    expect(units.get("eq3")?.type).toBe("eq3");
+    expect(units.get("eq")?.type).toBe("eq");
 
-    wire(ctx, e, [comp({ id: "eq3" })], opts);
+    wire(ctx, e, [comp({ id: "eq" })], opts);
     expect(path(e.input, e.output)).toEqual(["in", "comp", "makeup", "out"]);
-    expect(units.get("eq3")?.type).toBe("comp");
+    expect(units.get("eq")?.type).toBe("comp");
     const node = made.at(-2)!;
     expect(node.kind).toBe("comp");
     expect(value(node, "threshold")).toBe(-30);
 
     /* 書き出し側（units を渡さない）と同じ並びになる＝再生と書き出しがずれない。 */
     const off = ends();
-    wire(ctx, off, [comp({ id: "eq3" })]);
+    wire(ctx, off, [comp({ id: "eq" })]);
     expect(path(off.input, off.output)).toEqual(path(e.input, e.output));
   });
 
@@ -181,6 +185,47 @@ describe("insertFxChain", () => {
     expect(value(made[1], "gain")).toBeCloseTo(3.981, 3);
     expect(made[0].outs).toEqual(outs);
     expect(made).toHaveLength(2);
+  });
+
+  /* #246: 6 バンドの EQ。書き出し側は素通しでないバンドのノードだけを、この順に作る。 */
+  it("EQ は素通しでないバンドだけを、ハイパス → 低棚 → ピーキング × 2 → 高棚 → ローパス の順に挿す", () => {
+    const { ctx, made } = fakeCtx();
+    const e = ends();
+    const params = { ...FX_DEFAULTS.eq, hpOn: 1, hpFreq: 120, mid2Gain: 6, mid2Freq: 3000, mid2Q: 2, lpOn: 1, lpFreq: 9000 };
+    wire(ctx, e, [eq({ params } as Partial<FxItem>)]);
+    expect(path(e.input, e.output)).toEqual(["in", "biquad", "biquad", "biquad", "out"]);
+    expect(made.map((n) => n.type)).toEqual(["highpass", "peaking", "lowpass"]);
+    expect(made.map((n) => value(n, "frequency"))).toEqual([120, 3000, 9000]);
+    expect(value(made[1], "gain")).toBe(6);
+    expect(value(made[1], "Q")).toBe(2);
+    /* ハイパス / ローパスは 12dB/oct のバターワース（Q は dB で -3.01）。 */
+    expect(value(made[0], "Q")).toBeCloseTo(-3.0103, 4);
+    expect(value(made[2], "Q")).toBe(PASS_Q_DB);
+  });
+
+  /* 再生側（keepFlat）は 6 本を繋いだままにして、ON / OFF・周波数・Q はノードの値を書くだけ
+     （繋ぎ直さない）。OFF のバンドはゲイン 0 のピーキング（素通し）にする。 */
+  it("再生側の EQ は 6 本を繋いだまま、バンドの ON / OFF と周波数・Q を値だけで切り替える", () => {
+    const { ctx, made } = fakeCtx();
+    const e = ends();
+    const units = new Map<string, FxUnit>();
+    wire(ctx, e, [eq()], { units, keepFlat: true });
+    expect(made).toHaveLength(6);
+    expect(made[0].type).toBe("peaking");
+    expect(value(made[0], "gain")).toBe(0);
+    const outs = made.map((n) => [...n.outs]);
+
+    const unit = units.get("eq")!;
+    unit.set(eq({ params: { ...eqFromLegacy({ low: -6, mid: 2, high: 1 }), hpOn: 1, hpFreq: 300, mid1Freq: 2500, mid1Q: 4, lowOn: 0 } } as Partial<FxItem>));
+    expect(made[0].type).toBe("highpass");
+    expect(value(made[0], "frequency")).toBe(300);
+    /* OFF にした低棚は、ゲインを持ったままでも素通し。 */
+    expect(made[1].type).toBe("peaking");
+    expect(value(made[1], "gain")).toBe(0);
+    expect(value(made[2], "frequency")).toBe(2500);
+    expect(value(made[2], "Q")).toBe(4);
+    expect(made.map((n) => n.outs)).toEqual(outs);
+    expect(made).toHaveLength(6);
   });
 
   it("配列から消えた id のノードは units から捨てる", () => {
