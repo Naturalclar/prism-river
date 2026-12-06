@@ -4,6 +4,7 @@ import { DEFAULT_METRONOME_VOL } from "./metronome";
 import {
   BUS_NAME_MAX,
   blobSrcNames,
+  busNameIsCut,
   decodeMeta,
   defaultBusNames,
   defaultFxMeta,
@@ -481,7 +482,7 @@ describe("normalizeBusName", () => {
     expect(limitBusName(family.repeat(BUS_NAME_MAX + 1))).toBe(family.repeat(BUS_NAME_MAX));
     expect(normalizeBusName(family.repeat(BUS_NAME_MAX + 3), "keys")).toBe(family.repeat(BUS_NAME_MAX));
     expect(limitBusName(`ab${"🥁".repeat(20)}`)).toBe(`ab${"🥁".repeat(BUS_NAME_MAX - 2)}`);
-    /* 上限以内なら空白も含めて変えない（入力欄で打つたびに通すため）。 */
+    /* 上限以内なら空白も含めて変えない。 */
     expect(limitBusName(" a ")).toBe(" a ");
   });
 
@@ -491,6 +492,19 @@ describe("normalizeBusName", () => {
     expect(normalizeBusName(emoji, "keys")).toBe("🥁".repeat(BUS_NAME_MAX));
     /* 切った末尾が空白なら落とす。 */
     expect(normalizeBusName(`${"a".repeat(BUS_NAME_MAX - 1)} b`, "keys")).toBe("a".repeat(BUS_NAME_MAX - 1));
+  });
+});
+
+/* 入力欄は打つ間は切らず、確定で切ったことをログで伝える（#285）。 */
+describe("busNameIsCut", () => {
+  it("整えたあとで上限を超えるときだけ true（前後・連続の空白ぶんは数えない）", () => {
+    expect(busNameIsCut("a".repeat(BUS_NAME_MAX))).toBe(false);
+    expect(busNameIsCut(`  ${"a".repeat(BUS_NAME_MAX)}   `)).toBe(false);
+    expect(busNameIsCut(`a${"  b".repeat(5)}`)).toBe(false);
+    expect(busNameIsCut("a".repeat(BUS_NAME_MAX + 1))).toBe(true);
+    expect(busNameIsCut("🥁".repeat(BUS_NAME_MAX))).toBe(false);
+    expect(busNameIsCut("🥁".repeat(BUS_NAME_MAX + 1))).toBe(true);
+    expect(busNameIsCut("")).toBe(false);
   });
 });
 

@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import { engine } from "../audio/instance";
-import { limitBusName, type BusId } from "../audio/engine";
+import type { BusId } from "../audio/engine";
 
 /**
  * Deck のバス名（#209）。押すとその場で入力欄になり、Enter / フォーカスが外れたら確定、
- * Escape で取り消す。空で確定すると既定名に戻る（整えるのは Engine.setBusName）。
+ * Escape で取り消す。空で確定すると既定名に戻る（整えるのは Engine.setBusName）。上限（12 文字）で
+ * 切るのも確定のときだけ（#285）。
  * 名前の正本は Engine で、ここが持つのは編集中の下書きだけ。
  *
  * 入力欄の Space / Delete / Ctrl+Z は App の ownsKeys が素通しにするので、再生や
@@ -64,13 +65,11 @@ export function BusName({ bus, name, projectGen }: { bus: BusId; name: string; p
         aria-label={`${name} の新しい名前（空で既定の名前に戻す）`}
         data-testid={`busname-input-${bus}`}
         onFocus={(e) => e.currentTarget.select()}
-        /* 上限は書記素で数える（store の limitBusName。保存の読み込みと同じ規則）。
-           maxLength は UTF-16 の単位なので使わない。変換中は切らない（IME の下書きを壊さない）。 */
-        onChange={(e) => {
-          const v = e.currentTarget.value;
-          setDraft((e.nativeEvent as InputEvent).isComposing ? v : limitBusName(v));
-        }}
-        onCompositionEnd={(e) => setDraft(limitBusName(e.currentTarget.value))}
+        /* 入力中は上限で切らない（#285。トラック名・#253 と同じ）。切っていたころは、12 文字の
+           名前の途中を直そうと 1 文字打った時点で後ろが黙って消え、キャレットが末尾へ飛んでいた。
+           切るのは確定のとき（Engine.setBusName の normalizeBusName。書記素で数える）で、
+           切ったことはログに出す。切らないので IME の変換中に特別扱いする必要も無い。 */
+        onChange={(e) => setDraft(e.currentTarget.value)}
         onKeyDown={(e) => {
           /* 日本語入力の変換確定の Enter では確定しない。 */
           if (e.nativeEvent.isComposing || e.keyCode === 229) return;

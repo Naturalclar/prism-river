@@ -180,18 +180,68 @@ test("改名は Escape で取り消せ、空で確定すると既定名に戻り
   await page.keyboard.press("Enter");
   const long = "ストリングスとブラスとコ";
   await expect(button).toHaveText(long);
+  await expect(page.getByTestId("log")).toContainText(
+    `バス名を「バス 2」から「${long}」に変えました（12 文字を超えた分は切りました）`,
+  );
   await expect(button).toHaveAttribute("title", `${long}（押して名前を変える）`);
   /* 上限は書記素で数える。UTF-16 の単位（maxLength）だと絵文字は 6 個しか入らなかった。 */
   await button.click();
   await page.keyboard.insertText("🥁".repeat(20));
-  await expect(input).toHaveValue("🥁".repeat(12));
-  await page.keyboard.press("Escape");
+  /* 入力中は切らない（#285）。切るのは確定のとき。 */
+  await expect(input).toHaveValue("🥁".repeat(20));
+  await page.keyboard.press("Enter");
+  await expect(button).toHaveText("🥁".repeat(12));
+  /* 長い名前に戻して、省略の表示を見る。 */
+  await button.click();
+  await page.keyboard.insertText(long);
+  await page.keyboard.press("Enter");
   const seg = page.getByTestId("bus-winds");
   await expect(seg).toHaveAttribute("title", long);
   const clipped = (sel: string) =>
     page.locator(sel).first().evaluate((el) => el.scrollWidth > el.clientWidth);
   expect(await clipped("[data-testid=busname-winds]")).toBe(true);
   expect(await clipped("[data-testid=bus-winds] > span")).toBe(true);
+});
+
+/* #285: 上限で切るのは確定のときだけ（トラック名・#253 と同じ作法）。12 文字の名前の途中に
+   1 文字足しても、入力中は後ろが消えずキャレットも動かない。確定で 12 文字に切り、ログで伝える。
+   切った名前は履歴に 1 件で積まれ、Undo 1 回で切る前の名前に戻る。 */
+test("上限ちょうどの名前の途中に足しても入力中は切れず、確定で切ってログに出る", async ({ page }) => {
+  await load(page, [makeTone("cut.wav", 440, 1)]);
+  const button = page.getByTestId("busname-winds");
+  const input = page.getByTestId("busname-input-winds");
+  const full = "ABCDEFGHIJKL";
+  expect(full.length).toBe(12);
+  await renameByKeyboard(page, "winds", full);
+  await expect(button).toHaveText(full);
+  await expect(page.getByTestId("log")).not.toContainText("切りました");
+
+  /* 途中（F の後ろ）に 1 文字足す → 後ろの L は残り、キャレットは打った場所の直後。 */
+  await button.click();
+  await expect(input).toHaveValue(full);
+  await page.keyboard.press("Home");
+  for (let i = 0; i < 6; i++) {
+    // oxlint-disable-next-line no-await-in-loop
+    await page.keyboard.press("ArrowRight");
+  }
+  await page.keyboard.type("x");
+  await expect(input).toHaveValue("ABCDEFxGHIJKL");
+  expect(await input.evaluate((el: HTMLInputElement) => el.selectionStart)).toBe(7);
+
+  /* 確定で 12 文字に切り、切ったことをログに出す。 */
+  await page.keyboard.press("Enter");
+  await expect(button).toHaveText("ABCDEFxGHIJK");
+  await expect(page.getByTestId("log")).toContainText(
+    `バス名を「${full}」から「ABCDEFxGHIJK」に変えました（12 文字を超えた分は切りました）`,
+  );
+  await expect.poll(async () => (await savedProject(page))?.busNames?.winds).toBe("ABCDEFxGHIJK");
+
+  /* 履歴には切った名前が 1 件で積まれる: Undo 1 回で切る前の名前、Redo で切った名前。 */
+  await page.keyboard.press("Control+z");
+  await expect(button).toHaveText(full);
+  await expect(page.getByTestId("log")).toContainText("元に戻しました: バス名");
+  await page.keyboard.press("Control+Shift+z");
+  await expect(button).toHaveText("ABCDEFxGHIJK");
 });
 
 /* ゼロ幅スペースなど `\s` に入らない書式文字だけの名前は、見える文字が無いので既定名に戻す
